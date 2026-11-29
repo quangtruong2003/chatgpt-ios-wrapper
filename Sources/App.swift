@@ -44,6 +44,10 @@ struct BrowserScreen: View {
         ZStack {
             Color(white: 0.06).ignoresSafeArea()
             WebContainer(browser: browser)
+                // Keep the top safe area for the status bar, but let ChatGPT
+                // use the bottom Home Indicator inset instead of wasting it as a blank gap.
+                // The container-only region keeps keyboard avoidance intact.
+                .ignoresSafeArea(.container, edges: .bottom)
                 .accessibilityHidden(status.failure != nil)
             if let failure = status.failure {
                 VStack(spacing: 16) {

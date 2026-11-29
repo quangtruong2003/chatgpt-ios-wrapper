@@ -20,7 +20,7 @@ The IPA must be signed with a compatible installation tool before use. No jailbr
 ## Features
 
 - **Standalone web app:** opens chatgpt.com without Safari browser chrome.
-- **Native safe area:** keeps the web content away from the status bar, notch and Home indicator.
+- **Asymmetric safe area:** preserves the top inset for the status bar/notch while extending the WebView to the bottom edge, removing the blank Home Indicator gap. Keyboard avoidance remains enabled.
 - **Persistent WKWebView:** retains the same WebView during normal app switching; the wrapper does not intentionally reload on foreground transitions.
 - **Persistent website data:** uses WebKit's default data store to retain cookies and website storage.
 - **Session restoration:** remembers the last ChatGPT route and attempts to restore scroll position following a WebKit process termination or cold launch.
