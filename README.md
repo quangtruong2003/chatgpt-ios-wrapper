@@ -26,6 +26,11 @@ The IPA must be signed with a compatible installation tool before use. No jailbr
 - **Session restoration:** remembers the last ChatGPT route and attempts to restore scroll position following a WebKit process termination or cold launch.
 - **App promotion filtering:** attempts to hide banners linking to the ChatGPT App Store listing, without blocking other website content.
 - **Native gestures:** back/forward navigation and interactive keyboard dismissal.
+- **Responsive loading:** a delayed, unobtrusive progress strip for real page navigation; no loading overlay during normal chat streaming.
+- **Optimized page integration:** passive scroll tracking and bounded, incremental promotion-banner inspection instead of a full DOM scan on each content update.
+- **Recovery UI:** native retry and home actions after a navigation failure; bounded automatic recovery after repeated WebKit process termination.
+- **Native file sharing:** supported WebKit downloads open the iOS share sheet for saving to Files or sharing.
+- **Safer navigation:** external user-activated links open outside the wrapper; arbitrary external top-level redirects are blocked. Authentication compatibility requires device testing.
 - **Direct connection:** no custom proxy, API key, credential capture or third-party analytics added by the wrapper.
 
 ## Requirements
