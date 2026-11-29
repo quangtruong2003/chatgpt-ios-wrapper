@@ -443,7 +443,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
 
         let session: ASWebAuthenticationSession
-        if #available(iOS 17.0, *) {
+        if #available(iOS 17.4, *) {
             session = ASWebAuthenticationSession(
                 url: url,
                 callback: .customScheme(Self.sharedBrowserCallbackScheme),
