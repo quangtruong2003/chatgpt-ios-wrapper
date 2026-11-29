@@ -31,6 +31,12 @@ The IPA must be signed with a compatible installation tool before use. No jailbr
 - **Recovery UI:** native retry and home actions after a navigation failure; bounded automatic recovery after repeated WebKit process termination.
 - **Native file sharing:** supported WebKit downloads open the iOS share sheet for saving to Files or sharing.
 - **Safer navigation:** external user-activated links open outside the wrapper; arbitrary external top-level redirects are blocked. Authentication compatibility requires device testing.
+- **Pull to refresh:** native refresh control with light haptic feedback.
+- **Network awareness:** a compact offline banner with a retry action.
+- **Continuous position saving:** a throttled WebKit-to-native bridge stores only the scroll position and route, not chat text.
+- **Voice permissions:** media capture prompts are limited to trusted ChatGPT/OpenAI HTTPS origins.
+- **Localized native UI:** Vietnamese and English strings follow the device language.
+- **Privacy manifest:** declares the app's UserDefaults access reason and no app-level tracking or collected data.
 - **Direct connection:** no custom proxy, API key, credential capture or third-party analytics added by the wrapper.
 
 ## Requirements

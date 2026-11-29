@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import WebKit
 import Combine
+import Network
 
 @main
 struct ChatGPTWrapperApp: App {
@@ -27,6 +28,7 @@ final class BrowserStatus: ObservableObject {
     @Published var failure: String?
     @Published var download: DownloadedFile?
     @Published var notice: String?
+    @Published var isOffline = false
 }
 
 struct DownloadedFile: Identifiable {
@@ -48,17 +50,17 @@ struct BrowserScreen: View {
                     Image(systemName: "wifi.exclamationmark")
                         .font(.system(size: 35, weight: .light))
                         .foregroundStyle(.secondary)
-                    Text("Unable to load page")
+                    Text(NSLocalizedString("Unable to load page", comment: ""))
                         .font(.title3.weight(.semibold))
                     Text(failure)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    Button("Try again") { browser.retry() }
+                    Button(NSLocalizedString("Try again", comment: "")) { browser.retry() }
                         .buttonStyle(.borderedProminent)
                         .tint(.white)
                         .foregroundStyle(.black)
-                    Button("Open ChatGPT home") { browser.openHome() }
+                    Button(NSLocalizedString("Open ChatGPT home", comment: "")) { browser.openHome() }
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -68,16 +70,37 @@ struct BrowserScreen: View {
             }
         }
         .overlay(alignment: .top) {
-            if let progress = status.progress {
-                GeometryReader { geometry in
-                    Capsule()
-                        .fill(Color.primary.opacity(0.8))
-                        .frame(width: geometry.size.width * max(0.04, min(progress, 1)), height: 2)
+            VStack(spacing: 0) {
+                if status.isOffline {
+                    HStack(spacing: 8) {
+                        Image(systemName: "wifi.slash")
+                        Text(NSLocalizedString("No internet connection", comment: ""))
+                            .font(.footnote.weight(.medium))
+                        Spacer(minLength: 8)
+                        Button(NSLocalizedString("Retry", comment: "")) { browser.retry() }
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
-                .frame(height: 2)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+                if let progress = status.progress {
+                    GeometryReader { geometry in
+                        Capsule()
+                            .fill(Color.primary.opacity(0.8))
+                            .frame(width: geometry.size.width * max(0.04, min(progress, 1)), height: 2)
+                    }
+                    .frame(height: 2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+                }
             }
+            .animation(.easeInOut(duration: 0.2), value: status.isOffline)
+            .animation(.linear(duration: 0.12), value: status.progress)
         }
         .sheet(item: $status.download) { file in
             ShareSheet(url: file.url)
@@ -105,6 +128,13 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
 struct WebContainer: UIViewRepresentable {
     let browser: Browser
     func makeUIView(context: Context) -> WKWebView { browser.webView }
@@ -112,11 +142,14 @@ struct WebContainer: UIViewRepresentable {
 }
 
 @MainActor
-final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     let webView: WKWebView
     let status = BrowserStatus()
     private let home = URL(string: "https://chatgpt.com/")!
     private let defaults = UserDefaults.standard
+    private let scriptBridge = WeakScriptMessageHandler()
+    private let networkMonitor = NWPathMonitor()
+    private let networkQueue = DispatchQueue(label: "com.quangtruong.chatgptweb.network")
     private var started = false
     private var terminated = false
     private var restoring: URL?
@@ -134,10 +167,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
+        config.userContentController.add(scriptBridge, name: "chatWrapper")
         config.userContentController.addUserScript(WKUserScript(
             source: Self.pageScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
+        scriptBridge.target = self
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.isOpaque = false
@@ -147,10 +182,20 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.keyboardDismissMode = .interactive
         webView.scrollView.decelerationRate = .normal
+        webView.scrollView.alwaysBounceVertical = true
+        let refreshControl = UIRefreshControl()
+        refreshControl.tintColor = .secondaryLabel
+        refreshControl.addTarget(self, action: #selector(refreshPage), for: .valueChanged)
+        webView.scrollView.refreshControl = refreshControl
         webView.allowsBackForwardNavigationGestures = true
         observation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async { self?.remember() }
         }
+        networkMonitor.pathUpdateHandler = { [weak self] path in
+            let offline = path.status != .satisfied
+            DispatchQueue.main.async { self?.status.isOffline = offline }
+        }
+        networkMonitor.start(queue: networkQueue)
         progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async {
                 guard let self, let shown = self.status.progress else { return }
@@ -171,6 +216,29 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
     private func last() -> URL? { Self.route(defaults.string(forKey: routeKey).flatMap(URL.init(string:))) }
 
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "chatWrapper",
+              message.frameInfo.isMainFrame,
+              message.frameInfo.securityOrigin.host.lowercased() == "chatgpt.com",
+              let body = message.body as? [String: Any],
+              body["type"] as? String == "scroll",
+              let path = body["path"] as? String,
+              let y = body["y"] as? NSNumber,
+              y.doubleValue.isFinite, y.doubleValue >= 0, y.doubleValue <= 10_000_000,
+              let current = Self.route(webView.url), current.path == path else { return }
+        defaults.set(y.doubleValue, forKey: scrollKey)
+    }
+
+    @objc private func refreshPage() {
+        guard !status.isOffline else {
+            webView.scrollView.refreshControl?.endRefreshing()
+            status.notice = NSLocalizedString("You're offline. Check your connection and try again.", comment: "")
+            return
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        webView.reload()
+    }
+
     func start() {
         guard !started else { return }
         started = true
@@ -185,6 +253,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func retry() {
+        guard !status.isOffline else {
+            status.notice = NSLocalizedString("You're offline. Check your connection and try again.", comment: "")
+            return
+        }
         recentTerminations.removeAll()
         terminated = false
         let url = failedURL ?? Self.route(webView.url) ?? last() ?? home
@@ -266,6 +338,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard activeNavigation === navigation else { return }
         stopProgress()
+        webView.scrollView.refreshControl?.endRefreshing()
         remember()
         guard let url = restoring, Self.route(webView.url) == url else {
             restoring = nil
@@ -286,6 +359,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private func handleFailure(_ navigation: WKNavigation?, _ error: Error) {
         guard activeNavigation === navigation else { return }
         stopProgress()
+        webView.scrollView.refreshControl?.endRefreshing()
         let err = error as NSError
         // User navigation and WebKit's handoff to a download are not page failures.
         if (err.domain == NSURLErrorDomain && err.code == NSURLErrorCancelled)
@@ -388,6 +462,16 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         return root
     }
 
+    @available(iOS 15.0, *)
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                 decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        let host = origin.host.lowercased()
+        let trusted = host == "chatgpt.com" || host.hasSuffix(".chatgpt.com")
+            || host == "openai.com" || host.hasSuffix(".openai.com")
+        decisionHandler(trusted ? .prompt : .deny)
+    }
+
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
         guard let root = presenter() else { completionHandler(); return }
@@ -412,6 +496,20 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       addEventListener('pointerdown', touch, {passive:true, capture:true});
       addEventListener('touchstart', touch, {passive:true, capture:true});
       addEventListener('wheel', touch, {passive:true, capture:true});
+
+      let scrollSaveTimer = null;
+      addEventListener('scroll', () => {
+        if (scrollSaveTimer !== null) clearTimeout(scrollSaveTimer);
+        scrollSaveTimer = setTimeout(() => {
+          const el = find();
+          const y = el ? el.scrollTop : window.scrollY;
+          try {
+            window.webkit?.messageHandlers?.chatWrapper?.postMessage({
+              type: 'scroll', path: location.pathname, y
+            });
+          } catch (_) {}
+        }, 500);
+      }, {passive:true, capture:true});
       addEventListener('scroll', e => {
         const t = e.target;
         if (scrollPath !== location.pathname) { scroller = null; scrollPath = location.pathname; }

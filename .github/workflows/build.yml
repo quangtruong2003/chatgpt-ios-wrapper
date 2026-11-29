@@ -27,6 +27,8 @@ jobs:
           test -x "$app/ChatGPTWeb"
           file "$app/ChatGPTWeb"
           /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"
+          plutil -lint "$app/PrivacyInfo.xcprivacy"
           mkdir -p Payload dist
           cp -R "$app" Payload/
           ditto -c -k --keepParent Payload dist/ChatGPTWeb-unsigned.ipa
