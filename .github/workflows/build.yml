@@ -28,7 +28,13 @@ jobs:
           file "$app/ChatGPTWeb"
           /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"
+          mkdir -p "$app/en.lproj" "$app/vi.lproj"
+          cp Resources/PrivacyInfo.xcprivacy "$app/PrivacyInfo.xcprivacy"
+          cp Resources/en.lproj/Localizable.strings "$app/en.lproj/Localizable.strings"
+          cp Resources/vi.lproj/Localizable.strings "$app/vi.lproj/Localizable.strings"
           plutil -lint "$app/PrivacyInfo.xcprivacy"
+          test -s "$app/en.lproj/Localizable.strings"
+          test -s "$app/vi.lproj/Localizable.strings"
           mkdir -p Payload dist
           cp -R "$app" Payload/
           ditto -c -k --keepParent Payload dist/ChatGPTWeb-unsigned.ipa
