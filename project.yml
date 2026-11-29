@@ -1,0 +1,27 @@
+name: ChatGPTNativeWrapper
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  ChatGPTNativeWrapper:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+      - Assets.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.quangtruong.chatgptweb
+        PRODUCT_NAME: ChatGPTWeb
+        INFOPLIST_KEY_CFBundleDisplayName: "ChatGPT Web"
+        INFOPLIST_KEY_UIUserInterfaceStyle: Dark
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Allow voice conversations when using the microphone."
+        INFOPLIST_KEY_NSCameraUsageDescription: "Allow taking photos to attach to a chat."
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGNING_ALLOWED: NO
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"

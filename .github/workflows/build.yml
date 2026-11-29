@@ -1,0 +1,40 @@
+name: Build iOS IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare project
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          sips -z 1024 1024 artwork/icon.png --out Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
+          xcodegen generate
+      - name: Build iOS app
+        run: |
+          set -o pipefail
+          xcodebuild -project ChatGPTNativeWrapper.xcodeproj -scheme ChatGPTNativeWrapper -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Package and verify IPA
+        run: |
+          set -euo pipefail
+          app=build/Build/Products/Release-iphoneos/ChatGPTWeb.app
+          test -x "$app/ChatGPTWeb"
+          file "$app/ChatGPTWeb"
+          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist"
+          mkdir -p Payload dist
+          cp -R "$app" Payload/
+          ditto -c -k --keepParent Payload dist/ChatGPTWeb-unsigned.ipa
+          unzip -t dist/ChatGPTWeb-unsigned.ipa
+          shasum -a 256 dist/ChatGPTWeb-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChatGPTWeb-IPA
+          path: dist/ChatGPTWeb-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
