@@ -30,7 +30,7 @@ The IPA must be signed with a compatible installation tool before use. No jailbr
 - **Optimized page integration:** passive scroll tracking and bounded, incremental promotion-banner inspection instead of a full DOM scan on each content update.
 - **Recovery UI:** native retry and home actions after a navigation failure; bounded automatic recovery after repeated WebKit process termination.
 - **Native file sharing:** supported WebKit downloads open the iOS share sheet for saving to Files or sharing.
-- **Safer navigation:** external user-activated links open outside the wrapper; arbitrary external top-level redirects are blocked. Authentication compatibility requires device testing.
+- **Native in-app link browser:** tapped HTTP/HTTPS links open in Apple's `SFSafariViewController` as an iOS bottom sheet, with a close button, native Safari controls and sharing. The app does not switch to standalone Safari or show a confirmation prompt. `mailto:` and `tel:` links continue to use their native iOS handlers; arbitrary external redirects remain blocked.
 - **Pull to refresh:** native refresh control with light haptic feedback.
 - **Network awareness:** a compact offline banner with a retry action.
 - **Continuous position saving:** a throttled WebKit-to-native bridge stores only the scroll position and route, not chat text.
@@ -97,7 +97,7 @@ The source is publicly viewable. No software license has been selected yet. Chat
 
 ## Tiếng Việt
 
-ChatGPT iOS Wrapper là ứng dụng WebView không chính thức cho iPhone/iPad, giúp mở ChatGPT toàn màn hình không có thanh công cụ Safari. Bản **v1.2.0** bổ sung kéo xuống để tải lại kèm rung nhẹ, thông báo mất mạng, lưu vị trí cuộn tự động, hỗ trợ yêu cầu quyền microphone/camera từ ChatGPT và giao diện native tiếng Việt. Ứng dụng chỉ lưu route và vị trí cuộn cục bộ, không lưu nội dung tin nhắn. Tải IPA tại [GitHub Releases](https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases/latest). IPA chưa ký và cần công cụ cài đặt tương thích.
+ChatGPT iOS Wrapper là ứng dụng WebView không chính thức cho iPhone/iPad, giúp mở ChatGPT toàn màn hình không có thanh công cụ Safari. Bản **v1.2.2** bổ sung kéo xuống để tải lại kèm rung nhẹ, thông báo mất mạng, lưu vị trí cuộn tự động, hỗ trợ yêu cầu quyền microphone/camera từ ChatGPT và giao diện native tiếng Việt. Ứng dụng chỉ lưu route và vị trí cuộn cục bộ, không lưu nội dung tin nhắn. Liên kết web mở trong Safari native dạng sheet ngay trong ứng dụng. Tải IPA tại [GitHub Releases](https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases/latest). IPA chưa ký và cần công cụ cài đặt tương thích.
 
 ## Feedback
 

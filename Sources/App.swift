@@ -3,6 +3,7 @@ import UIKit
 import WebKit
 import Combine
 import Network
+import SafariServices
 
 @main
 struct ChatGPTWrapperApp: App {
@@ -382,7 +383,33 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     private func openExternal(_ url: URL) {
-        if ["https", "http", "mailto", "tel"].contains(url.scheme ?? "") {
+        let scheme = url.scheme?.lowercased() ?? ""
+
+        // Keep web links inside the app in Apple's native Safari sheet.
+        // This avoids switching to the standalone Safari app and needs no confirmation alert.
+        if scheme == "https" || scheme == "http" {
+            guard let root = presenter() else { return }
+
+            let safari = SFSafariViewController(url: url)
+            safari.dismissButtonStyle = .close
+            safari.preferredBarTintColor = UIColor(white: 0.08, alpha: 1)
+            safari.preferredControlTintColor = .white
+            safari.modalPresentationStyle = .pageSheet
+
+            if let sheet = safari.sheetPresentationController {
+                sheet.detents = [.medium(), .large()]
+                sheet.selectedDetentIdentifier = .large
+                sheet.prefersGrabberVisible = true
+                sheet.preferredCornerRadius = 22
+                sheet.prefersScrollingExpandsWhenScrolledToEdge = true
+            }
+
+            root.present(safari, animated: true)
+            return
+        }
+
+        // Non-web links still use their native iOS handlers.
+        if scheme == "mailto" || scheme == "tel" {
             UIApplication.shared.open(url)
         }
     }
