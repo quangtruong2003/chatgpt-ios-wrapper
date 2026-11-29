@@ -8,3 +8,5 @@
 "The page could not be loaded. Check your connection or try again." = "Không thể tải trang. Hãy kiểm tra kết nối hoặc thử lại.";
 "Could not prepare the download." = "Không thể chuẩn bị tệp tải xuống.";
 "Download failed. Please try again." = "Tải tệp thất bại. Vui lòng thử lại.";
+"The shared Safari session could not be completed." = "Không thể hoàn tất phiên Safari dùng chung.";
+"The shared Safari session could not be started." = "Không thể khởi chạy phiên Safari dùng chung.";

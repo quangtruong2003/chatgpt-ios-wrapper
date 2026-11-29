@@ -4,6 +4,7 @@ import WebKit
 import Combine
 import Network
 import SafariServices
+import AuthenticationServices
 
 @main
 struct ChatGPTWrapperApp: App {
@@ -147,7 +148,7 @@ struct WebContainer: UIViewRepresentable {
 }
 
 @MainActor
-final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
+final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, ASWebAuthenticationPresentationContextProviding {
     let webView: WKWebView
     let status = BrowserStatus()
     private let home = URL(string: "https://chatgpt.com/")!
@@ -165,6 +166,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var failedURL: URL?
     private var recentTerminations: [Date] = []
     private var downloads: [ObjectIdentifier: URL] = [:]
+    private var sharedBrowserSession: ASWebAuthenticationSession?
+    private static let sharedBrowserCallbackScheme = "chatgptweb-auth"
     private let routeKey = "lastChatGPTRoute"
     private let scrollKey = "lastChatGPTScroll"
 
@@ -382,29 +385,105 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             || h == "openai.com" || h.hasSuffix(".openai.com")
     }
 
+    private static func usesSharedSafariSession(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        let sharedDomains = [
+            "github.com", "facebook.com", "google.com", "appleid.apple.com",
+            "microsoftonline.com", "live.com", "linkedin.com", "x.com", "twitter.com"
+        ]
+        if sharedDomains.contains(where: { host == $0 || host.hasSuffix("." + $0) }) {
+            return true
+        }
+
+        let path = url.path.lowercased()
+        let authPathMarkers = ["/login", "/log-in", "/signin", "/sign-in", "/oauth", "/authorize", "/auth/"]
+        return authPathMarkers.contains(where: { path.contains($0) })
+    }
+
+    private func openSafariSheet(_ url: URL) {
+        guard let root = presenter() else { return }
+
+        let safari = SFSafariViewController(url: url)
+        safari.dismissButtonStyle = .close
+        safari.preferredBarTintColor = UIColor(white: 0.08, alpha: 1)
+        safari.preferredControlTintColor = .white
+        safari.modalPresentationStyle = .pageSheet
+
+        if let sheet = safari.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.selectedDetentIdentifier = .large
+            sheet.prefersGrabberVisible = true
+            sheet.preferredCornerRadius = 22
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = true
+        }
+
+        root.present(safari, animated: true)
+    }
+
+    private func openSharedSafariSession(_ url: URL) {
+        guard presenter() != nil else { return }
+
+        let completion: ASWebAuthenticationSession.CompletionHandler = { [weak self] callbackURL, error in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.sharedBrowserSession = nil
+
+                if let error {
+                    let nsError = error as NSError
+                    let wasCancelled = nsError.domain == ASWebAuthenticationSessionError.errorDomain
+                        && nsError.code == ASWebAuthenticationSessionError.canceledLogin.rawValue
+                    if !wasCancelled {
+                        self.status.notice = NSLocalizedString(
+                            "The shared Safari session could not be completed.", comment: "")
+                    }
+                } else if callbackURL != nil {
+                    // Never log or persist authentication callback URLs or tokens.
+                }
+            }
+        }
+
+        let session: ASWebAuthenticationSession
+        if #available(iOS 17.0, *) {
+            session = ASWebAuthenticationSession(
+                url: url,
+                callback: .customScheme(Self.sharedBrowserCallbackScheme),
+                completionHandler: completion
+            )
+        } else {
+            session = ASWebAuthenticationSession(
+                url: url,
+                callbackURLScheme: Self.sharedBrowserCallbackScheme,
+                completionHandler: completion
+            )
+        }
+
+        session.presentationContextProvider = self
+        // Request the normal Safari browser session, not an isolated/private one.
+        session.prefersEphemeralWebBrowserSession = false
+        sharedBrowserSession = session
+
+        if !session.start() {
+            sharedBrowserSession = nil
+            status.notice = NSLocalizedString(
+                "The shared Safari session could not be started.", comment: "")
+            // Preserve access to the link if Authentication Services is unavailable.
+            openSafariSheet(url)
+        }
+    }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        webView.window ?? presenter()?.view.window ?? UIWindow()
+    }
+
     private func openExternal(_ url: URL) {
         let scheme = url.scheme?.lowercased() ?? ""
 
-        // Keep web links inside the app in Apple's native Safari sheet.
-        // This avoids switching to the standalone Safari app and needs no confirmation alert.
         if scheme == "https" || scheme == "http" {
-            guard let root = presenter() else { return }
-
-            let safari = SFSafariViewController(url: url)
-            safari.dismissButtonStyle = .close
-            safari.preferredBarTintColor = UIColor(white: 0.08, alpha: 1)
-            safari.preferredControlTintColor = .white
-            safari.modalPresentationStyle = .pageSheet
-
-            if let sheet = safari.sheetPresentationController {
-                sheet.detents = [.medium(), .large()]
-                sheet.selectedDetentIdentifier = .large
-                sheet.prefersGrabberVisible = true
-                sheet.preferredCornerRadius = 22
-                sheet.prefersScrollingExpandsWhenScrolledToEdge = true
+            if Self.usesSharedSafariSession(url) {
+                openSharedSafariSession(url)
+            } else {
+                openSafariSheet(url)
             }
-
-            root.present(safari, animated: true)
             return
         }
 
