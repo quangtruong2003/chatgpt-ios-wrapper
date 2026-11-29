@@ -1,2 +1,93 @@
-# ChatGPT Web for iOS
-Independent WKWebView wrapper for personal use; not an official OpenAI app. Native safe area, persistent website storage, best-effort route and scroll restoration. No proxy or credential collection. Unsigned IPA; device testing and compatible signing required.
+# ChatGPT iOS Wrapper — Native WebView for iPhone & iPad
+
+An unofficial, lightweight iOS wrapper for [ChatGPT](https://chatgpt.com/) built with SwiftUI and WKWebView. Use the ChatGPT website in a standalone native window without Safari's address bar or toolbar, with safe-area layout and persistent website storage.
+
+[![Download latest IPA](https://img.shields.io/github/v/release/quangtruong2003/chatgpt-ios-wrapper?label=Download%20IPA&color=24292f)](https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases/latest)
+[![iOS](https://img.shields.io/badge/iOS-16%2B-blue)](#requirements)
+[![Swift](https://img.shields.io/badge/Swift-SwiftUI-orange)](#architecture)
+[![Build](https://github.com/quangtruong2003/chatgpt-ios-wrapper/actions/workflows/build.yml/badge.svg)](https://github.com/quangtruong2003/chatgpt-ios-wrapper/actions/workflows/build.yml)
+
+> Independent community project. Not affiliated with, endorsed by, or distributed by OpenAI. This is a web wrapper, not the official ChatGPT application.
+
+## Download ChatGPT Web IPA for iOS
+
+- [Download the latest unsigned IPA](https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases/latest/download/ChatGPTWeb-unsigned.ipa)
+- [Release notes and all versions](https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases)
+- [Official ChatGPT app](https://apps.apple.com/app/chatgpt/id6448311069)
+
+The IPA must be signed with a compatible installation tool before use. No jailbreak is required for normal developer signing.
+
+## Features
+
+- **Standalone web app:** opens chatgpt.com without Safari browser chrome.
+- **Native safe area:** keeps the web content away from the status bar, notch and Home indicator.
+- **Persistent WKWebView:** retains the same WebView during normal app switching; the wrapper does not intentionally reload on foreground transitions.
+- **Persistent website data:** uses WebKit's default data store to retain cookies and website storage.
+- **Session restoration:** remembers the last ChatGPT route and attempts to restore scroll position following a WebKit process termination or cold launch.
+- **App promotion filtering:** attempts to hide banners linking to the ChatGPT App Store listing, without blocking other website content.
+- **Native gestures:** back/forward navigation and interactive keyboard dismissal.
+- **Direct connection:** no custom proxy, API key, credential capture or third-party analytics added by the wrapper.
+
+## Requirements
+
+| Item | Requirement |
+| --- | --- |
+| Target OS | iOS / iPadOS 16.0 or newer |
+| Architecture | ARM64 |
+| Internet | Required to use ChatGPT |
+| Installation | Compatible IPA signing / sideloading tool |
+| Account | Sign in through the ChatGPT website |
+
+The deployment target is not a guarantee of runtime compatibility on every device or OS version. Xcode compilation and IPA packaging have succeeded; real-device behavior still requires testing.
+
+## Installation without a Mac
+
+1. Download the unsigned IPA from [GitHub Releases](https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases/latest).
+2. Sign and install it using an installation tool compatible with your device and iOS version, such as [Sideloadly](https://sideloadly.io/).
+3. Launch **ChatGPT Web** and sign in on the website.
+
+Standard TrollStore does not support iOS 18; see the [official TrollStore compatibility list](https://github.com/opa334/TrollStore). Apple ID signing may require periodic renewal. The project does not provide signing certificates or a signing service.
+
+## Architecture
+
+The app uses SwiftUI for its native container and WKWebView to display ChatGPT. A long-lived observable browser model owns the WebView, tracks navigation and recovers when WebKit reports that its content process has terminated.
+
+```text
+SwiftUI app
+  └── Persistent WKWebView
+       ├── Native safe-area layout
+       ├── WebKit website data store
+       ├── Local route / scroll restoration
+       └── HTTPS → chatgpt.com
+```
+
+## Build from source
+
+The project uses XcodeGen and Xcode. On macOS, install XcodeGen, generate the project and compile for a physical iOS device:
+
+```bash
+brew install xcodegen
+sips -z 1024 1024 artwork/icon.png --out Assets.xcassets/AppIcon.appiconset/AppIcon.png
+xcodegen generate
+xcodebuild -project ChatGPTNativeWrapper.xcodeproj -scheme ChatGPTNativeWrapper \
+  -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+  -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+```
+
+Alternatively, run the **Build iOS IPA** workflow in [GitHub Actions](https://github.com/quangtruong2003/chatgpt-ios-wrapper/actions/workflows/build.yml). The workflow builds, packages and checks an unsigned IPA on a macOS runner.
+
+## Privacy and limitations
+
+The wrapper connects directly to ChatGPT and does not add its own analytics or remote storage. WebKit handles website session data locally. ChatGPT's own data processing is governed by OpenAI's policies.
+
+iOS can terminate suspended apps or WebKit content processes. The wrapper cannot guarantee that RAM, drafts, exact scroll positions or ongoing requests survive termination. Banner filtering is best-effort and can stop working when the website changes. Login, voice, uploads and other website features may differ from Safari or the official app.
+
+The source is publicly viewable. No software license has been selected yet. ChatGPT and related marks belong to their respective owners; this repository does not grant trademark rights.
+
+## Tiếng Việt
+
+ChatGPT iOS Wrapper là ứng dụng WebView không chính thức cho iPhone/iPad, giúp mở ChatGPT không có thanh công cụ Safari, căn chỉnh Safe Area và hạn chế tải lại khi chuyển ứng dụng. Tải IPA tại [GitHub Releases](https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases/latest). IPA chưa ký và cần công cụ cài đặt tương thích. Các tính năng vẫn cần kiểm thử trên thiết bị thực tế.
+
+## Feedback
+
+Report reproducible bugs, including the iOS version, device model and reproduction steps, via [GitHub Issues](https://github.com/quangtruong2003/chatgpt-ios-wrapper/issues). Do not include credentials, cookies, session tokens or private conversations.
