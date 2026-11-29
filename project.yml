@@ -10,6 +10,7 @@ targets:
       - Sources
       - Assets.xcassets
     info:
+      path: Config/Info.plist
       properties:
         CFBundleURLTypes:
           - CFBundleURLName: com.quangtruong.chatgptweb.auth

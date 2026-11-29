@@ -28,6 +28,7 @@ jobs:
           file "$app/ChatGPTWeb"
           /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$app/Info.plist"
           mkdir -p "$app/en.lproj" "$app/vi.lproj"
           cp Resources/PrivacyInfo.xcprivacy "$app/PrivacyInfo.xcprivacy"
           cp Resources/en.lproj/Localizable.strings "$app/en.lproj/Localizable.strings"
