@@ -92,7 +92,7 @@ xcodebuild -project ChatGPTNativeWrapper.xcodeproj -scheme ChatGPTNativeWrapper 
   -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
 ```
 
-Alternatively, run the **Build iOS IPA** workflow in [GitHub Actions](https://github.com/quangtruong2003/chatgpt-ios-wrapper/actions/workflows/build.yml). The workflow builds, packages and checks an unsigned IPA on a macOS runner.
+Alternatively, run the **Build iOS IPA** workflow in [GitHub Actions](https://github.com/quangtruong2003/chatgpt-ios-wrapper/actions/workflows/build.yml). The workflow builds, packages and checks an unsigned IPA on a macOS runner. The iOS Simulator starts before independent checks and release compilation, so boot can overlap that work. Simulator tests are built once and run with `test-without-building`. Only Xcode SDK module caches are restored across runs, keyed by OS image, architecture, Xcode/SDK versions and project configuration; no packaged apps, simulator user data or test results are cached. Every run still executes all regression tests and the iOS UI test before uploading the IPA. Compare step durations and cache-hit logs in subsequent runs to measure the actual improvement.
 
 ## Privacy and limitations
 

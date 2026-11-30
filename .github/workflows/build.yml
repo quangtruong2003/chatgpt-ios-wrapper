@@ -7,8 +7,36 @@ jobs:
   build:
     runs-on: macos-15
     timeout-minutes: 15
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
     steps:
       - uses: actions/checkout@v4
+      - name: Start iOS Simulator early
+        id: simulator
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k in reversed(list(d)) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone")))')
+          echo "device=$device" >> "$GITHUB_OUTPUT"
+          state=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(x["state"] for v in json.load(sys.stdin)["devices"].values() for x in v if x["udid"]==sys.argv[1]))' "$device")
+          if [[ "$state" != "Booted" && "$state" != "Booting" ]]; then
+            xcrun simctl boot "$device"
+          fi
+      - name: Identify Xcode toolchain
+        id: toolchain
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          key=$( { xcodebuild -version; xcode-select -p; xcrun --sdk iphoneos --show-sdk-build-version; xcrun --sdk iphonesimulator --show-sdk-build-version; sw_vers -buildVersion; printf '%s\n' "${ImageVersion:-unknown}"; } | shasum -a 256 | cut -c1-20)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Cache Xcode SDK modules
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/ModuleCache.noindex
+            ui-test-build/ModuleCache.noindex
+          key: xcode-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('project.yml') }}
+          restore-keys: |
+            xcode-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}-
       - name: Test web interaction bridge
         run: node tests/download-bridge.test.cjs
       - name: Test native image validation
@@ -33,15 +61,28 @@ jobs:
           sips -z 1024 1024 artwork/icon.png --out Assets.xcassets/AppIcon.appiconset/AppIcon.png
           if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
           xcodegen generate
-      - name: Test actual iOS toolbar taps and drag
-        run: |
-          set -euo pipefail
-          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k in reversed(list(d)) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone")))')
-          xcodebuild -project ChatGPTNativeWrapper.xcodeproj -scheme ChatGPTNativeWrapper -configuration Debug -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -derivedDataPath ui-test-build test
       - name: Build iOS app
         run: |
           set -o pipefail
           xcodebuild -project ChatGPTNativeWrapper.xcodeproj -scheme ChatGPTNativeWrapper -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Build iOS Simulator tests
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.device }}
+        run: |
+          set -euo pipefail
+          xcodebuild -project ChatGPTNativeWrapper.xcodeproj -scheme ChatGPTNativeWrapper -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -parallel-testing-enabled NO -derivedDataPath ui-test-build build-for-testing
+      - name: Wait for iOS Simulator
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.device }}
+        run: |
+          set -euo pipefail
+          xcrun simctl bootstatus "$SIMULATOR_ID" -b
+      - name: Test actual iOS toolbar taps and drag
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.device }}
+        run: |
+          set -euo pipefail
+          xcodebuild -project ChatGPTNativeWrapper.xcodeproj -scheme ChatGPTNativeWrapper -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -parallel-testing-enabled NO -derivedDataPath ui-test-build test-without-building
       - name: Package and verify IPA
         run: |
           set -euo pipefail

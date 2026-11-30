@@ -3,3 +3,4 @@ Payload/
 dist/
 *.xcodeproj/
 Assets.xcassets/AppIcon.appiconset/AppIcon.png
+ui-test-build/
