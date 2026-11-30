@@ -52,17 +52,22 @@ final class ToolbarUITests: XCTestCase {
         paste.press(forDuration: 0.8)
         XCTAssertTrue(app.webViews.staticTexts["Waiting for text"].exists)
         XCTAssertTrue(app.webViews.staticTexts["Waiting for files"].exists)
-        // Side menu aligns row one with the originating icon whenever there
-        // is room; derive the destination from the actual capsule geometry.
-        let leftRoom = paste.frame.minX-app.frame.minX-16
-        let rightRoom = app.frame.maxX-paste.frame.maxX-16
-        let width = min(248,max(leftRoom,rightRoom))
-        let x = leftRoom >= rightRoom ? paste.frame.minX-8-width/2 : paste.frame.maxX+8+width/2
-        let top = max(app.frame.minY+8, min(app.frame.maxY-8-202, paste.frame.midY-63))
-        let y = top+36+27
+        // Text selection focuses the composer and can resize the surface for
+        // the keyboard. Resolve fresh coordinates for every hold, not just once.
         func choose(_ index: Int) {
+            let viewport = app.webViews.firstMatch.frame
+            let anchor = paste.frame
+            let leftRoom = max(0,anchor.minX-viewport.minX-16)
+            let rightRoom = max(0,viewport.maxX-anchor.maxX-16)
+            let width = min(248,max(leftRoom,rightRoom))
+            let x = leftRoom >= rightRoom ? anchor.minX-8-width/2 : anchor.maxX+8+width/2
+            let height = min(202,viewport.height-16)
+            let top = max(viewport.minY+8, min(viewport.maxY-8-height, anchor.midY-63))
+            let y = top+36+27+CGFloat(index)*54
+            XCTAssertGreaterThanOrEqual(viewport.maxY, y)
+            print("Clipboard gesture row=\(index) viewport=\(viewport) anchor=\(anchor) target=\(x),\(y)")
             let destination = app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: x-app.frame.minX, dy: y-app.frame.minY+CGFloat(index)*54))
+                .withOffset(CGVector(dx: x-app.frame.minX, dy: y-app.frame.minY))
             paste.coordinate(withNormalizedOffset: CGVector(dx: 0.5,dy: 0.5))
                 .press(forDuration: 0.9, thenDragTo: destination)
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: paste)
