@@ -179,6 +179,12 @@ struct ToolbarWebKitTest {
         web.goBack()
         try wait("back navigation") { delegate.finished }
         try require(web.url?.lastPathComponent == "one.html","Back returns to previous page")
+        try require(web.canGoForward,"Forward history is available")
+        delegate.finished=false
+        web.goForward()
+        try wait("forward navigation") { delegate.finished }
+        try require(web.url?.lastPathComponent == "two.html","Forward returns to next page")
+        try require(!web.canGoForward,"Forward is unavailable at newest history item")
         print("Real macOS WKWebView: rich-text paste, input events, screenshot, and back history: PASS")
     }
 }

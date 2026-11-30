@@ -113,6 +113,30 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertFalse(app.alerts["ChatGPT Web"].exists)
     }
 
+    func testBackAndForwardNavigation() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--toolbar-ui-test", "--navigation-ui-test"]
+        app.launch()
+        XCTAssertTrue(app.webViews.staticTexts["Page one"].waitForExistence(timeout: 12))
+        let toggle = app.buttons["toolbar.toggle"]
+        let back = app.buttons["toolbar.back"]
+        let forward = app.buttons["toolbar.forward"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        if !forward.exists || !forward.isHittable { toggle.tap() }
+        XCTAssertTrue(forward.exists)
+        XCTAssertFalse(forward.isEnabled)
+        app.webViews.buttons["Open page two"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["Page two"].waitForExistence(timeout: 8))
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: back)], timeout: 5), .completed)
+        back.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Page one"].waitForExistence(timeout: 8))
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: forward)], timeout: 5), .completed)
+        forward.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Page two"].waitForExistence(timeout: 8))
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == false"), object: forward)], timeout: 5), .completed)
+    }
+
     func testSingleTapExpansionCollapseDragAndPersistence() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -123,6 +147,7 @@ final class ToolbarUITests: XCTestCase {
         let paste = app.buttons["toolbar.paste"]
         let screenshot = app.buttons["toolbar.screenshot"]
         let back = app.buttons["toolbar.back"]
+        let forward = app.buttons["toolbar.forward"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 12))
         XCTAssertTrue(toggle.isHittable)
 
@@ -158,6 +183,8 @@ final class ToolbarUITests: XCTestCase {
             XCTAssertTrue(paste.isHittable)
             XCTAssertTrue(screenshot.isHittable)
             XCTAssertTrue(back.exists)
+            XCTAssertTrue(forward.exists)
+            XCTAssertFalse(forward.isEnabled)
             XCTAssertTrue(toggle.isHittable)
             XCTAssertFalse(app.buttons["toolbar.share"].exists)
             // Expanded toolbar must remain non-modal: the web page still receives taps.
@@ -170,7 +197,8 @@ final class ToolbarUITests: XCTestCase {
             XCTAssertLessThan(reload.frame.minY, paste.frame.minY)
             XCTAssertLessThan(paste.frame.minY, screenshot.frame.minY)
             XCTAssertLessThan(screenshot.frame.minY, back.frame.minY)
-            XCTAssertLessThan(back.frame.minY, toggle.frame.minY)
+            XCTAssertLessThan(back.frame.minY, forward.frame.minY)
+            XCTAssertLessThan(forward.frame.minY, toggle.frame.minY)
             toggle.tap()
             XCTAssertFalse(reload.isHittable)
             XCTAssertTrue(toggle.isHittable)

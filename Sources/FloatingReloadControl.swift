@@ -8,6 +8,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     private let webView: WKWebView
     var reload: () -> Void = {}
     var back: () -> Void = {}
+    var forward: () -> Void = {}
     var screenshot: () -> Void = {}
     var paste: () -> Void = {}
     var cameraBegin: () -> Void = {}
@@ -61,7 +62,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             button("arrow.clockwise", "Reload page", "toolbar.reload") { [weak self] in self?.reload() },
             button("clipboard", "Paste", "toolbar.paste") { [weak self] in self?.paste() },
             button("camera.viewfinder", "Capture screenshot", "toolbar.screenshot") { [weak self] in self?.screenshot() },
-            button("chevron.left", "Go back", "toolbar.back") { [weak self] in self?.back() }
+            button("chevron.left", "Go back", "toolbar.back") { [weak self] in self?.back() },
+            button("chevron.right", "Go forward", "toolbar.forward") { [weak self] in self?.forward() }
         ]
         cameraButton = button("camera.fill", "Hold to take photo", "toolbar.camera") {}
         cameraButton.accessibilityHint = NSLocalizedString("Hold to preview; release to attach photo", comment: "")
@@ -86,7 +88,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         pan.delegate = self
         panel.addGestureRecognizer(pan)
         refreshExpandedState()
-        updateAvailability(canBack: false, capturing: false, pasting: false)
+        updateAvailability(canBack: false, canForward: false, capturing: false, pasting: false)
     }
 
     required init?(coder: NSCoder) { return nil }
@@ -107,7 +109,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         return button
     }
 
-    func updateAvailability(canBack: Bool, capturing: Bool, pasting: Bool) {
+    func updateAvailability(canBack: Bool, canForward: Bool, capturing: Bool, pasting: Bool) {
         self.canBack = canBack
         self.capturing = capturing
         actionButtons[1].isEnabled = !pasting
@@ -118,6 +120,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         actionButtons[2].alpha = capturing ? 0.35 : 1
         actionButtons[3].isEnabled = canBack
         actionButtons[3].alpha = canBack ? 1 : 0.35
+        actionButtons[4].isEnabled = canForward
+        actionButtons[4].alpha = canForward ? 1 : 0.35
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -203,7 +207,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     private var panelHeight: CGFloat {
         guard expanded else { return min(44, bounds.height) }
-        return min(248, max(44, bounds.height - margin * 2))
+        return min(288, max(44, bounds.height - margin * 2))
     }
 
     private var geometry: FloatingToolbarLayout {
@@ -237,7 +241,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         panel.layoutIfNeeded()
         stack.frame = panel.contentView.bounds.insetBy(dx: 0, dy: expanded ? 4 : 0)
         stack.layoutIfNeeded()
-        divider.frame = CGRect(x: 10, y: stack.frame.minY + stack.bounds.height * 5 / 6,
+        divider.frame = CGRect(x: 10, y: stack.frame.minY + stack.bounds.height * 6 / 7,
                                width: panelWidth - 20, height: 1 / UIScreen.main.scale)
     }
 

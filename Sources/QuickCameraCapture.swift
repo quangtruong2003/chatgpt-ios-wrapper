@@ -3,19 +3,26 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 import OSLog
+import CoreImage
+import CoreVideo
+import CoreMedia
 
 /// Reuse a configured, stopped session between deliberate holds. All capture/session operations
 /// run on a serial queue; callbacks arrive on main. No audio input or recording.
-final class QuickCameraCapture: NSObject, AVCapturePhotoCaptureDelegate {
+final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let session = AVCaptureSession()
-    private let output = AVCapturePhotoOutput()
+    private let output = AVCaptureVideoDataOutput()
+    private let frames = DispatchQueue(label: "com.quangtruong.chatgptweb.camera-frames", qos: .userInteractive)
+    private let encoding = DispatchQueue(label: "com.quangtruong.chatgptweb.camera-encode", qos: .userInitiated)
+    private let frameLock = NSLock()
+    private var acceptingFrames = false
+    private var latestFrame: (buffer: CVPixelBuffer, time: TimeInterval)?
+    private let context = CIContext(options: [.cacheIntermediates: false])
+    private static let maximumFrameAge: TimeInterval = 0.25
     private let queue = DispatchQueue(label: "com.quangtruong.chatgptweb.quick-camera", qos: .userInitiated)
     private var generation: UUID?
     private var configured = false
-    private var activePhotoID: Int64?
     private let logger = Logger(subsystem: "com.quangtruong.chatgptweb", category: "QuickCamera")
-    private var completion: ((Data?) -> Void)?
-    private var photoData: Data?
     private var observers: [NSObjectProtocol] = []
 
     func start(orientation: AVCaptureVideoOrientation, preparePreview: @escaping () -> Bool,
@@ -51,6 +58,11 @@ final class QuickCameraCapture: NSObject, AVCapturePhotoCaptureDelegate {
                         let observer = NotificationCenter.default.addObserver(forName: name, object: self.session, queue: .main) { _ in interrupted() }
                         self.observers.append(observer)
                     }
+                    self.frameLock.lock()
+                    self.latestFrame = nil
+                    self.acceptingFrames = true
+                    self.frameLock.unlock()
+                    self.output.setSampleBufferDelegate(self, queue: self.frames)
                     let start = ProcessInfo.processInfo.systemUptime
                     self.session.startRunning()
                     let running = self.session.isRunning && !self.session.isInterrupted
@@ -73,11 +85,19 @@ final class QuickCameraCapture: NSObject, AVCapturePhotoCaptureDelegate {
             }
             session.commitConfiguration()
         }
-        if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
               let input = try? AVCaptureDeviceInput(device: device),
               session.canAddInput(input) else { return false }
         session.addInput(input)
+        // Video frames are already exposed at preview cadence. Prefer 4K
+        // for document detail, falling back to Full HD on older hardware.
+        if session.canSetSessionPreset(.hd4K3840x2160) {
+            session.sessionPreset = .hd4K3840x2160
+        } else if session.canSetSessionPreset(.hd1920x1080) {
+            session.sessionPreset = .hd1920x1080
+        } else if session.canSetSessionPreset(.high) {
+            session.sessionPreset = .high
+        }
         if (try? device.lockForConfiguration()) != nil {
             if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
             if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
@@ -86,72 +106,95 @@ final class QuickCameraCapture: NSObject, AVCapturePhotoCaptureDelegate {
         }
         guard session.canAddOutput(output) else { return false }
         session.addOutput(output)
-        output.maxPhotoQualityPrioritization = .balanced
+        output.alwaysDiscardsLateVideoFrames = true
+        // Keep sensor/video resolution rather than display-sized output buffers.
+        output.automaticallyConfiguresOutputBufferDimensions = false
+        output.deliversPreviewSizedOutputBuffers = false
+        let formats = output.availableVideoPixelFormatTypes
+        if let format = [kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                         kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                         kCVPixelFormatType_32BGRA].first(where: { formats.contains($0) }) {
+            output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: format]
+        }
         success = true
         return true
     }
 
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        // Reject stale delivery from a backed-up camera pipeline when its
+        // presentation timestamp shares the host clock.
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let hostAge = CMTimeGetSeconds(CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), pts))
+        if hostAge.isFinite, hostAge >= Self.maximumFrameAge, hostAge < 5 { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let exposureTime = (hostAge.isFinite && hostAge >= 0 && hostAge < 5) ? now - hostAge : now
+        frameLock.lock()
+        if acceptingFrames { latestFrame = (buffer, exposureTime) }
+        frameLock.unlock()
+    }
+
+    var hasFreshFrame: Bool {
+        frameLock.lock()
+        defer { frameLock.unlock() }
+        guard acceptingFrames, let frame = latestFrame else { return false }
+        return ProcessInfo.processInfo.systemUptime - frame.time <= Self.maximumFrameAge
+    }
+
+    /// Synchronously freeze the newest frame already delivered at finger-up.
+    /// The expensive conversion and session stop happen off the main thread.
+    /// Never request a second exposure after the user has moved the phone.
     func capture(_ completion: @escaping (Data?) -> Void) {
-        queue.async {
-            guard self.generation != nil, self.session.isRunning, !self.session.isInterrupted, self.completion == nil else {
-                DispatchQueue.main.async { completion(nil) }
-                return
-            }
-            self.completion = completion
-            guard self.output.availablePhotoCodecTypes.contains(.jpeg) else { self.finish(nil); return }
-            let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
-            settings.photoQualityPrioritization = .balanced
-            let id = settings.uniqueID
-            self.activePhotoID = id
-            self.output.capturePhoto(with: settings, delegate: self)
-            // A previous capture timeout must not terminate a newer hold.
-            self.queue.asyncAfter(deadline: .now() + 8) { [weak self] in
-                guard let self, self.activePhotoID == id else { return }
-                self.finish(nil)
-            }
+        frameLock.lock()
+        let frame = acceptingFrames ? latestFrame : nil
+        acceptingFrames = false
+        latestFrame = nil
+        let age = frame.map { ProcessInfo.processInfo.systemUptime - $0.time }
+        frameLock.unlock()
+        queue.async { self.cleanup() }
+        guard let frame, let age, age <= Self.maximumFrameAge else {
+            DispatchQueue.main.async { completion(nil) }
+            return
         }
-    }
-
-    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        let data = error == nil ? photo.fileDataRepresentation() : nil
-        let id = photo.resolvedSettings.uniqueID
-        queue.async {
-            guard self.activePhotoID == id else { return }
-            self.photoData = data
+        logger.info("Frozen preview frame age=\(Int(age * 1000), privacy: .public) ms")
+        encoding.async {
+            let result = Self.prepareFrame(frame.buffer, context: self.context)
+            DispatchQueue.main.async { completion(result) }
         }
-    }
-
-    func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings, error: Error?) {
-        let id = resolvedSettings.uniqueID
-        queue.async {
-            guard self.activePhotoID == id else { return }
-            self.finish(error == nil ? self.photoData : nil)
-        }
-    }
-
-    private func finish(_ data: Data?) {
-        guard let callback = completion else { return }
-        completion = nil
-        photoData = nil
-        cleanup()
-        let prepared = data.flatMap { Self.prepareJPEG($0) }
-        DispatchQueue.main.async { callback(prepared) }
     }
 
     func stop() {
-        queue.async {
-            self.completion = nil
-            self.photoData = nil
-            self.cleanup()
-        }
+        frameLock.lock()
+        acceptingFrames = false
+        latestFrame = nil
+        frameLock.unlock()
+        queue.async { self.cleanup() }
     }
 
     private func cleanup() {
         generation = nil
-        activePhotoID = nil
+        frameLock.lock()
+        acceptingFrames = false
+        latestFrame = nil
+        frameLock.unlock()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
+        output.setSampleBufferDelegate(nil, queue: nil)
         if session.isRunning { session.stopRunning() }
+        // Drain queued callbacks before a subsequent hold can enable frames.
+        frames.sync {}
+    }
+
+    static func prepareFrame(_ buffer: CVPixelBuffer, context: CIContext) -> Data? {
+        let image = CIImage(cvPixelBuffer: buffer)
+        let extent = image.extent
+        guard extent.width > 0, extent.height > 0 else { return nil }
+        let scale = min(1, 2560 / max(extent.width, extent.height))
+        let resized = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let rect = CGRect(x: 0, y: 0, width: floor(resized.extent.width), height: floor(resized.extent.height))
+        guard let cgImage = context.createCGImage(resized, from: rect) else { return nil }
+        return encodeJPEG(cgImage)
     }
 
     /// Decode with EXIF orientation applied, then re-encode without original
@@ -164,7 +207,11 @@ final class QuickCameraCapture: NSObject, AVCapturePhotoCaptureDelegate {
                 kCGImageSourceThumbnailMaxPixelSize: 2560,
                 kCGImageSourceShouldCacheImmediately: true
               ] as CFDictionary) else { return nil }
-        for quality in [0.90, 0.75, 0.55] {
+        return encodeJPEG(image)
+    }
+
+    private static func encodeJPEG(_ image: CGImage) -> Data? {
+        for quality in [0.94, 0.85, 0.70] {
             let result = NSMutableData()
             guard let destination = CGImageDestinationCreateWithData(result as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
             CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)

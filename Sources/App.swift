@@ -9,6 +9,8 @@ import QuickLook
 import UniformTypeIdentifiers
 import ImageIO
 import OSLog
+import CoreImage
+import CoreVideo
 
 @main
 struct ChatGPTWrapperApp: App {
@@ -52,6 +54,7 @@ final class BrowserStatus: ObservableObject {
     @Published var downloadProgress: Double?
     @Published var imageLoading = false
     @Published var canGoBack = false
+    @Published var canGoForward = false
     @Published var capturingScreenshot = false
     @Published var pasting = false
     @Published var canCancelDownloads = false
@@ -71,7 +74,7 @@ struct BrowserScreen: View {
     var body: some View {
         ZStack {
             Color(white: 0.06).ignoresSafeArea()
-            WebContainer(browser: browser, canBack: status.canGoBack, capturing: status.capturingScreenshot, pasting: status.pasting)
+            WebContainer(browser: browser, canBack: status.canGoBack, canForward: status.canGoForward, capturing: status.capturingScreenshot, pasting: status.pasting)
                 // Keep the top safe area for the status bar, but let ChatGPT
                 // use the bottom Home Indicator inset instead of wasting it as a blank gap.
                 // The container-only region keeps keyboard avoidance intact.
@@ -228,6 +231,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 struct WebContainer: UIViewRepresentable {
     let browser: Browser
     let canBack: Bool
+    let canForward: Bool
     let capturing: Bool
     let pasting: Bool
 
@@ -235,6 +239,7 @@ struct WebContainer: UIViewRepresentable {
         let surface = BrowserSurfaceView(webView: browser.webView)
         surface.reload = { [weak browser] in browser?.reloadFromControl() }
         surface.back = { [weak browser] in browser?.goBackFromControl() }
+        surface.forward = { [weak browser] in browser?.goForwardFromControl() }
         surface.screenshot = { [weak browser] in browser?.captureFromControl() }
         surface.paste = { [weak browser] in browser?.pasteFromControl() }
         surface.cameraBegin = { [weak browser, weak surface] in
@@ -246,7 +251,7 @@ struct WebContainer: UIViewRepresentable {
     }
 
     func updateUIView(_ surface: BrowserSurfaceView, context: Context) {
-        surface.updateAvailability(canBack: canBack, capturing: capturing, pasting: pasting)
+        surface.updateAvailability(canBack: canBack, canForward: canForward, capturing: capturing, pasting: pasting)
     }
 }
 
@@ -265,6 +270,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var observation: NSKeyValueObservation?
     private var progressObservation: NSKeyValueObservation?
     private var backObservation: NSKeyValueObservation?
+    private var forwardObservation: NSKeyValueObservation?
     private var progressTask: DispatchWorkItem?
     private var activeNavigation: WKNavigation?
     private var failedURL: URL?
@@ -316,6 +322,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.status.canGoBack = self.webView.canGoBack
+            }
+        }
+        forwardObservation = webView.observe(\.canGoForward, options: [.initial, .new]) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.status.canGoForward = self.webView.canGoForward
             }
         }
         networkMonitor.pathUpdateHandler = { [weak self] path in
@@ -516,6 +528,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         _ = webView.goBack()
     }
 
+    func goForwardFromControl() {
+        guard webView.canGoForward else { return }
+        webView.endEditing(true)
+        _ = webView.goForward()
+    }
+
     // Attachment operations use a canonical web route, including temporary-chat
     // mode. Do not compare decoded URL.path to an encoded JS pathname.
     private static func attachmentRoute(_ url: URL?) -> URL? {
@@ -682,7 +700,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                     self.cancelQuickCamera()
                     return
                 }
-                if self.cameraSurface?.cameraPreviewIsLive == true {
+                if self.cameraSurface?.cameraPreviewIsLive == true, self.quickCamera?.hasFreshFrame == true {
                     self.cameraReady = true
                     let elapsed = Int((ProcessInfo.processInfo.systemUptime - self.cameraStartedAt) * 1000)
                     self.cameraLogger.info("Camera hold-to-preview=\(elapsed, privacy: .public) ms")
@@ -704,23 +722,27 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
               !terminated, status.failure == nil else { cancelQuickCamera(); return }
         cameraReady = false
         cameraCapturing = true
-        cameraSurface?.hideCameraPreview()
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") {
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            let data = UIGraphicsImageRenderer(size: CGSize(width: 3000, height: 1500), format: format).jpegData(withCompressionQuality: 0.9) { ctx in
-                UIColor.red.setFill()
-                ctx.fill(CGRect(x: 0, y: 0, width: 3000, height: 1500))
+            cameraSurface?.hideCameraPreview()
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(kCFAllocatorDefault, 3000, 1500, kCVPixelFormatType_32BGRA,
+                                [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
+            let context = CIContext(options: [.cacheIntermediates: false])
+            let data = buffer.flatMap { frame -> Data? in
+                context.render(CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: CGRect(x: 0, y: 0, width: 3000, height: 1500)), to: frame)
+                return QuickCameraCapture.prepareFrame(frame, context: context)
             }
-            completeQuickCamera(QuickCameraCapture.prepareJPEG(data), token: token, route: route)
+            completeQuickCamera(data, token: token, route: route)
             return
         }
         #endif
         guard let camera = quickCamera else { cancelQuickCamera(); return }
+        // Freeze the frame before removing the preview or changing the UI.
         camera.capture { [weak self] data in
             self?.completeQuickCamera(data, token: token, route: route)
         }
+        cameraSurface?.hideCameraPreview()
     }
 
     private func completeQuickCamera(_ data: Data?, token: UUID, route: URL) {
@@ -829,6 +851,21 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         #if DEBUG
         guard !started else { return }
         started = true
+        if ProcessInfo.processInfo.arguments.contains("--navigation-ui-test") {
+            let fixture = """
+            <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+            <body style="font:20px -apple-system;padding:16px">
+            <p id="current">Page one</p>
+            <button id="next">Open page two</button>
+            <script>
+              const update=()=>document.getElementById('current').textContent=location.hash==='#two'?'Page two':'Page one';
+              document.getElementById('next').onclick=()=>{location.hash='two';update()};
+              addEventListener('hashchange',update);
+            </script></body></html>
+            """
+            webView.loadHTMLString(fixture, baseURL: home)
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") {
             let fixture = """
             <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
