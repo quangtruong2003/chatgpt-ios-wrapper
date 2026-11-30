@@ -94,6 +94,10 @@ xcodebuild -project ChatGPTNativeWrapper.xcodeproj -scheme ChatGPTNativeWrapper 
 
 Alternatively, run the **Build iOS IPA** workflow in [GitHub Actions](https://github.com/quangtruong2003/chatgpt-ios-wrapper/actions/workflows/build.yml). The workflow builds, packages and checks an unsigned IPA on a macOS runner. The iOS Simulator starts before independent checks and release compilation, so boot can overlap that work. Simulator tests are built once and run with `test-without-building`. Only Xcode SDK module caches are restored across runs, keyed by OS image, architecture and Xcode/SDK versions; no packaged apps, simulator user data or test results are cached. Every run still executes all regression tests and the iOS UI test before uploading the IPA. Compare step durations and cache-hit logs in subsequent runs to measure the actual improvement.
 
+### Release gate
+
+For release changes, dispatch `gh workflow run build.yml --ref main -f publish=true`, then watch the exact run to completion with `gh run watch RUN_ID --exit-status`. If CI fails, inspect the failed logs and diagnostics, fix the underlying error, run local regressions, push and dispatch again. Never remove a failing functional assertion to get a green build. The publish job runs only after all checks succeed, verifies the artifact digest, publishes a new immutable version and verifies the public IPA download. Do not report the release as finished until the entire workflow succeeds and the download is verified. Normal test-only dispatches do not publish.
+
 ## Privacy and limitations
 
 The wrapper connects directly to ChatGPT and does not add its own analytics or remote storage. WebKit handles website session data locally. ChatGPT's own data processing is governed by OpenAI's policies.

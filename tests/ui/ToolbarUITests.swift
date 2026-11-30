@@ -1,12 +1,29 @@
 import XCTest
 
 final class ToolbarUITests: XCTestCase {
+    // A busy macOS runner can launch the WebKit process slowly. Wait for the
+    // actual fixture, not a fixed sleep. On failure retain the screen and UI tree.
+    private func requireFixture(_ text: String, in app: XCUIApplication,
+                                file: StaticString = #filePath, line: UInt = #line) {
+        let marker = app.webViews.staticTexts[text]
+        guard !marker.waitForExistence(timeout: 30) else { return }
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Fixture startup failure"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        let hierarchy = XCTAttachment(string: app.debugDescription)
+        hierarchy.name = "Fixture UI hierarchy"
+        hierarchy.lifetime = .keepAlways
+        add(hierarchy)
+        XCTFail("Fixture did not become ready: \(text)", file: file, line: line)
+    }
+
     func testClipboardTextImageAndFileThroughRealToolbar() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--toolbar-ui-test", "--clipboard-ui-test"]
         app.launch()
-        XCTAssertTrue(app.webViews.staticTexts["Waiting for text"].waitForExistence(timeout: 12))
+        requireFixture("Waiting for text", in: app)
         let toggle = app.buttons["toolbar.toggle"]
         let paste = app.buttons["toolbar.paste"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
@@ -25,7 +42,7 @@ final class ToolbarUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--toolbar-ui-test", "--clipboard-ui-test", "--clipboard-image-alias-test"]
         app.launch()
-        XCTAssertTrue(app.webViews.staticTexts["Waiting for files"].waitForExistence(timeout: 12))
+        requireFixture("Waiting for files", in: app)
         let toggle = app.buttons["toolbar.toggle"]
         let paste = app.buttons["toolbar.paste"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
@@ -41,7 +58,7 @@ final class ToolbarUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--toolbar-ui-test", "--clipboard-ui-test", "--clipboard-forwarded-test"]
         app.launch()
-        XCTAssertTrue(app.webViews.staticTexts["Waiting for files"].waitForExistence(timeout: 12))
+        requireFixture("Waiting for files", in: app)
         let toggle = app.buttons["toolbar.toggle"]
         let paste = app.buttons["toolbar.paste"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
@@ -60,7 +77,7 @@ final class ToolbarUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--toolbar-ui-test", "--clipboard-ui-test", "--clipboard-file-url-test"]
         app.launch()
-        XCTAssertTrue(app.webViews.staticTexts["Waiting for files"].waitForExistence(timeout: 12))
+        requireFixture("Waiting for files", in: app)
         let toggle = app.buttons["toolbar.toggle"]
         let paste = app.buttons["toolbar.paste"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
@@ -76,7 +93,7 @@ final class ToolbarUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--toolbar-ui-test", "--quick-camera-ui-test"]
         app.launch()
-        XCTAssertTrue(app.webViews.staticTexts["Waiting for camera"].waitForExistence(timeout: 12))
+        requireFixture("Waiting for camera", in: app)
         let toggle = app.buttons["toolbar.toggle"]
         let camera = app.buttons["toolbar.camera"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
@@ -118,7 +135,7 @@ final class ToolbarUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--toolbar-ui-test", "--navigation-ui-test"]
         app.launch()
-        XCTAssertTrue(app.webViews.staticTexts["Page one"].waitForExistence(timeout: 12))
+        requireFixture("Page one", in: app)
         let toggle = app.buttons["toolbar.toggle"]
         let back = app.buttons["toolbar.back"]
         let forward = app.buttons["toolbar.forward"]

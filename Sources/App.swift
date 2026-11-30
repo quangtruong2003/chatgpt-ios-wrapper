@@ -297,7 +297,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     override init() {
         let config = WKWebViewConfiguration()
+        #if DEBUG
+        // Isolate simulator fixtures from previous WebKit tests and real logins.
+        config.websiteDataStore = ProcessInfo.processInfo.arguments.contains("--toolbar-ui-test") ? .nonPersistent() : .default()
+        #else
         config.websiteDataStore = .default()
+        #endif
         config.allowsInlineMediaPlayback = true
         config.userContentController.add(scriptBridge, name: "chatWrapper")
         config.userContentController.addUserScript(WKUserScript(
