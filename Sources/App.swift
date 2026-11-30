@@ -6,7 +6,6 @@ import Network
 import SafariServices
 import AVFoundation
 import QuickLook
-import UniformTypeIdentifiers
 
 @main
 struct ChatGPTWrapperApp: App {
@@ -67,7 +66,7 @@ struct BrowserScreen: View {
     var body: some View {
         ZStack {
             Color(white: 0.06).ignoresSafeArea()
-            WebContainer(browser: browser)
+            WebContainer(browser: browser, canBack: status.canGoBack, capturing: status.capturingScreenshot)
                 // Keep the top safe area for the status bar, but let ChatGPT
                 // use the bottom Home Indicator inset instead of wasting it as a blank gap.
                 // The container-only region keeps keyboard avoidance intact.
@@ -98,6 +97,8 @@ struct BrowserScreen: View {
             }
         }
         .overlay(alignment: .top) {
+            if status.isOffline || status.imageLoading || status.downloadCount > 0 ||
+                status.download != nil || status.progress != nil {
             VStack(spacing: 0) {
                 if status.isOffline {
                     HStack(spacing: 8) {
@@ -189,16 +190,8 @@ struct BrowserScreen: View {
             }
             .animation(.easeInOut(duration: 0.2), value: status.isOffline)
             .animation(.linear(duration: 0.12), value: status.progress)
-        }
-        .overlay {
-            FloatingReloadControl(
-                reload: { browser.reloadFromControl() },
-                back: { browser.goBackFromControl() },
-                screenshot: { browser.captureFromControl() },
-                pasteTarget: browser,
-                canBack: status.canGoBack,
-                capturing: status.capturingScreenshot
-            )
+            .allowsHitTesting(status.isOffline || status.download != nil)
+            }
         }
         .alert("ChatGPT Web", isPresented: Binding(
             get: { status.notice != nil },
@@ -220,13 +213,25 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 
 struct WebContainer: UIViewRepresentable {
     let browser: Browser
-    func makeUIView(context: Context) -> WKWebView { browser.webView }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    let canBack: Bool
+    let capturing: Bool
+
+    func makeUIView(context: Context) -> BrowserSurfaceView {
+        let surface = BrowserSurfaceView(webView: browser.webView)
+        surface.reload = { [weak browser] in browser?.reloadFromControl() }
+        surface.back = { [weak browser] in browser?.goBackFromControl() }
+        surface.screenshot = { [weak browser] in browser?.captureFromControl() }
+        surface.paste = { [weak browser] in browser?.pasteFromControl() }
+        return surface
+    }
+
+    func updateUIView(_ surface: BrowserSurfaceView, context: Context) {
+        surface.updateAvailability(canBack: canBack, capturing: capturing)
+    }
 }
 
 @MainActor
-final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, UIPasteConfigurationSupporting {
-    var pasteConfiguration: UIPasteConfiguration? = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.item.identifier])
+final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     let webView: WKWebView
     let status = BrowserStatus()
     private let home = URL(string: "https://chatgpt.com/")!
@@ -476,38 +481,27 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         _ = webView.goBack()
     }
 
-    func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
-        Self.route(webView.url) != nil && status.failure == nil && !terminated && !itemProviders.isEmpty
-    }
-
-    func paste(itemProviders: [NSItemProvider]) {
-        guard canPaste(itemProviders) else {
+    func pasteFromControl() {
+        guard Self.route(webView.url) != nil, status.failure == nil, !terminated else {
             status.notice = NSLocalizedString("Unable to paste into the message field.", comment: "")
             return
         }
-        // UIPasteControl supplies the original NSItemProviders, so WebKit receives
-        // the same text, rich text, image, URL, and file representations as iOS Paste.
+        // Clipboard is read only on an explicit toolbar tap; never monitored or saved.
+        guard let text = UIPasteboard.general.string, !text.isEmpty else {
+            status.notice = NSLocalizedString("Clipboard has no text.", comment: "")
+            return
+        }
+        guard text.utf8.count <= 1_000_000 else {
+            status.notice = NSLocalizedString("Clipboard text is too large.", comment: "")
+            return
+        }
         webView.callAsyncJavaScript(
-            "return window.__chatWrapper?.focusComposerForPaste() === true;",
-            arguments: [:], in: nil, in: .page
+            "return window.__chatWrapper?.pasteText(text) === true;",
+            arguments: ["text": text], in: nil, in: .page
         ) { [weak self] result in
             guard let self else { return }
-            guard case .success(let value) = result, (value as? Bool) == true else {
-                self.status.notice = NSLocalizedString("Unable to paste into the message field.", comment: "")
-                return
-            }
-            // Use WebKit's native responder-chain paste action. It consumes the
-            // original iOS pasteboard representations (not a text-only JS copy),
-            // preserving the system's image, file, URL, and rich-text paste behavior.
-            let handled = UIApplication.shared.sendAction(
-                #selector(UIResponderStandardEditActions.paste(_:)),
-                to: nil, from: nil, for: nil
-            )
-            if !handled {
-                self.status.notice = NSLocalizedString("Unable to paste into the message field.", comment: "")
-                return
-            }
-            self.playTapFeedback()
+            if case .success(let value) = result, (value as? Bool) == true { return }
+            self.status.notice = NSLocalizedString("Unable to paste into the message field.", comment: "")
         }
     }
 
@@ -583,50 +577,18 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         #if DEBUG
         guard !started else { return }
         started = true
-        let arguments = ProcessInfo.processInfo.arguments
-        if arguments.contains("--toolbar-paste-test-text") {
-            UIPasteboard.general.string = "Native clipboard text"
-        } else if arguments.contains("--toolbar-paste-test-image") {
-            let renderer = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8))
-            UIPasteboard.general.image = renderer.image { context in
-                UIColor.systemRed.setFill()
-                context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
-            }
-        } else if arguments.contains("--toolbar-paste-test-file") {
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("clipboard-test.txt")
-            try? Data("Clipboard file contents".utf8).write(to: file)
-            if let provider = NSItemProvider(contentsOf: file) {
-                UIPasteboard.general.setItemProviders([provider], localOnly: true,
-                                                       expirationDate: Date().addingTimeInterval(60))
-            }
-        }
         let html = """
         <!doctype html>
         <html><head><meta name="viewport" content="width=device-width,initial-scale=1">
         <style>
           body { background:#fff; color:#111; font:18px -apple-system; padding:24px; }
           button,input { display:block; width:100%; min-height:52px; margin:18px 0; font-size:18px; }
-          #prompt-textarea { min-height:72px; border:1px solid #777; padding:12px; margin:18px 0; }
           #scroll-marker { margin-top:900px; }
         </style></head><body>
-          <button id="web-touch-test" onclick="document.getElementById('web-result').textContent='Web tap received'">Tap web page</button>
+          <button id="web-touch-test" onclick="document.getElementById('web-result').textContent='Web tap received '+(++window.tapCount)">Tap web page</button>
           <p id="web-result">Waiting for web tap</p>
+          <script>window.tapCount=0;</script>
           <input id="web-input-test" aria-label="Web input test" placeholder="Type here">
-          <div id="prompt-textarea" contenteditable="true" role="textbox" aria-label="Composer">Composer</div>
-          <p id="paste-result">No paste</p>
-          <script>
-            const composer = document.getElementById('prompt-textarea');
-            composer.addEventListener('paste', event => {
-              const items = Array.from(event.clipboardData?.items || []);
-              const files = items.filter(item => item.kind === 'file');
-              const text = event.clipboardData?.getData('text/plain') || '';
-              const result = document.getElementById('paste-result');
-              if (files.some(item => item.type.startsWith('image/'))) result.textContent = 'Pasted image';
-              else if (files.length || items.some(item => item.type === 'text/uri-list')) result.textContent = 'Pasted file';
-              else if (text) result.textContent = 'Pasted text: ' + text;
-              else result.textContent = 'Pasted types: ' + Array.from(event.clipboardData?.types || []).join(',');
-            });
-          </script>
           <p id="scroll-marker">Scroll reached the bottom</p>
         </body></html>
         """
@@ -1448,8 +1410,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         return best || document.scrollingElement;
       };
       // Only the explicitly requested plain text is inserted; no submit or HTML injection.
-      const focusComposerForPaste = () => {
+      const pasteText = text => {
         if (location.protocol && location.protocol !== 'https:') return false;
+        if (typeof text !== 'string' || !text.length || text.length > 1000000) return false;
         const editor = document.querySelector('#prompt-textarea,textarea[name="prompt"]');
         if (!editor || editor.disabled || editor.readOnly || editor.getAttribute('aria-disabled') === 'true') return false;
         const editable = editor.isContentEditable;
@@ -1464,7 +1427,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
               editor.contains(selection.getRangeAt(0).startContainer) &&
               editor.contains(selection.getRangeAt(0).endContainer);
             editor.focus({preventScroll:true});
-            if (!inside) {
+            if (!inside || !selection.rangeCount ||
+                !editor.contains(selection.getRangeAt(0).startContainer) ||
+                !editor.contains(selection.getRangeAt(0).endContainer)) {
               const range = document.createRange();
               range.selectNodeContents(editor);
               range.collapse(false);
@@ -1477,16 +1442,6 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             editor.focus({preventScroll:true});
             editor.setSelectionRange(start,end);
           }
-          return true;
-        } catch (_) { return false; }
-      };
-      const pasteText = text => {
-        if (location.protocol && location.protocol !== 'https:') return false;
-        if (typeof text !== 'string' || !text.length || text.length > 1000000) return false;
-        if (!focusComposerForPaste()) return false;
-        const editor = document.querySelector('#prompt-textarea,textarea[name="prompt"]');
-        const textarea = editor?.tagName === 'TEXTAREA';
-        try {
           // WebKit insertText preserves the editor's native input/undo pipeline.
           if (document.execCommand('insertText',false,text)) return true;
           // Do not mutate a rich-text editor directly; its model may be out of sync.
@@ -1498,7 +1453,6 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       };
       window.__chatWrapper = {
         pasteText,
-        focusComposerForPaste,
         position: () => find()?.scrollTop || 0,
         restore: y => {
           const path = location.pathname;

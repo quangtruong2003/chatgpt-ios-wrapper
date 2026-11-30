@@ -8,7 +8,7 @@ final class ToolbarUITests: XCTestCase {
         app.launch()
         let toggle = app.buttons["toolbar.toggle"]
         let reload = app.buttons["toolbar.reload"]
-        let paste = app.descendants(matching: .any)["toolbar.paste"]
+        let paste = app.buttons["toolbar.paste"]
         let screenshot = app.buttons["toolbar.screenshot"]
         let back = app.buttons["toolbar.back"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 12))
@@ -18,18 +18,23 @@ final class ToolbarUITests: XCTestCase {
         let webButton = app.webViews.buttons["Tap web page"]
         XCTAssertTrue(webButton.waitForExistence(timeout: 10))
         XCTAssertTrue(webButton.isHittable)
-        webButton.tap()
-        XCTAssertTrue(app.webViews.staticTexts["Web tap received"].waitForExistence(timeout: 5))
+        func physicalTap(_ element: XCUIElement) {
+            let point = CGVector(dx: element.frame.midX - app.frame.minX,
+                                 dy: element.frame.midY - app.frame.minY)
+            app.coordinate(withNormalizedOffset: .zero).withOffset(point).tap()
+        }
+        physicalTap(webButton)
+        XCTAssertTrue(app.webViews.staticTexts["Web tap received 1"].waitForExistence(timeout: 5))
         let webInput = app.webViews.textFields["Web input test"]
         XCTAssertTrue(webInput.isHittable)
-        webInput.tap()
+        physicalTap(webInput)
         webInput.typeText("touch passthrough")
         XCTAssertEqual(webInput.value as? String, "touch passthrough")
         if reload.exists && reload.isHittable { toggle.tap() }
         XCTAssertFalse(reload.isHittable)
 
         // Single real taps, repeated; no accessibility-action shortcut.
-        for _ in 0..<3 {
+        for index in 0..<3 {
             toggle.tap()
             XCTAssertTrue(reload.waitForExistence(timeout: 3))
             XCTAssertTrue(reload.isHittable)
@@ -39,8 +44,12 @@ final class ToolbarUITests: XCTestCase {
             XCTAssertTrue(toggle.isHittable)
             XCTAssertFalse(app.buttons["toolbar.share"].exists)
             // Expanded toolbar must remain non-modal: the web page still receives taps.
-            webButton.tap()
-            XCTAssertTrue(app.webViews.staticTexts["Web tap received"].exists)
+            physicalTap(webButton)
+            XCTAssertTrue(app.webViews.staticTexts["Web tap received \(index + 2)"].waitForExistence(timeout: 5))
+            physicalTap(webInput)
+            webInput.typeText("x")
+            XCTAssertTrue((webInput.value as? String ?? "").contains("touch passthrough"))
+            XCTAssertEqual((webInput.value as? String ?? "").count, "touch passthrough".count + index + 1)
             XCTAssertLessThan(reload.frame.minY, paste.frame.minY)
             XCTAssertLessThan(paste.frame.minY, screenshot.frame.minY)
             XCTAssertLessThan(screenshot.frame.minY, back.frame.minY)
@@ -76,36 +85,15 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertGreaterThan(abs(reload.frame.midX - expandedStart.midX), 25)
         toggle.tap()
         XCTAssertFalse(reload.isHittable)
-    }
 
-    func testNativePasteSupportsTextImageAndFiles() throws {
-        assertNativePaste("--toolbar-paste-test-text", expected: "Pasted text: Native clipboard text")
-        assertNativePaste("--toolbar-paste-test-image", expected: "Pasted image")
-        assertNativePaste("--toolbar-paste-test-file", expected: "Pasted file")
-    }
-
-    private func assertNativePaste(_ launchArgument: String, expected: String,
-                                   file: StaticString = #file, line: UInt = #line) {
-        let app = XCUIApplication()
-        app.launchArguments = ["--toolbar-ui-test", launchArgument]
-        app.launch()
-
-        let composerReady = app.webViews.staticTexts["No paste"]
-        XCTAssertTrue(composerReady.waitForExistence(timeout: 10), file: file, line: line)
-
-        let toggle = app.buttons["toolbar.toggle"]
-        XCTAssertTrue(toggle.waitForExistence(timeout: 8), file: file, line: line)
-        let paste = app.descendants(matching: .any)["toolbar.paste"]
-        if !paste.isHittable { toggle.tap() }
-        XCTAssertTrue(paste.waitForExistence(timeout: 5), file: file, line: line)
-
-        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"),
-                                                object: paste)
-        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed, file: file, line: line)
-        paste.tap()
-
-        let result = app.webViews.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", expected)).firstMatch
-        XCTAssertTrue(result.waitForExistence(timeout: 10), file: file, line: line)
-        app.terminate()
+        // Verify a fresh page tap and actual scroll after relaunch and toolbar movement.
+        XCTAssertTrue(webButton.waitForExistence(timeout: 8))
+        physicalTap(webButton)
+        XCTAssertTrue(app.webViews.staticTexts["Web tap received 1"].waitForExistence(timeout: 5))
+        let scrollStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82))
+        let scrollEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.22))
+        scrollStart.press(forDuration: 0.05, thenDragTo: scrollEnd)
+        scrollStart.press(forDuration: 0.05, thenDragTo: scrollEnd)
+        XCTAssertTrue(app.webViews.staticTexts["Scroll reached the bottom"].isHittable)
     }
 }

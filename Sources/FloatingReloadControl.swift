@@ -1,34 +1,14 @@
-import SwiftUI
 import UIKit
+import WebKit
 
-/// UIKit handles button touch-up and pan cancellation directly. No competing SwiftUI
-/// gestures, and the full-size overlay passes touches outside the capsule to the web.
-struct FloatingReloadControl: UIViewRepresentable {
-    let reload: () -> Void
-    let back: () -> Void
-    let screenshot: () -> Void
-    let pasteTarget: Browser
-    let canBack: Bool
-    let capturing: Bool
-
-    func makeUIView(context: Context) -> FloatingToolbarView {
-        FloatingToolbarView(frame: .zero)
-    }
-
-    func updateUIView(_ view: FloatingToolbarView, context: Context) {
-        view.reload = reload
-        view.back = back
-        view.screenshot = screenshot
-        view.pasteTarget = pasteTarget
-        view.updateAvailability(canBack: canBack, capturing: capturing)
-    }
-}
-
-final class FloatingToolbarView: UIView {
+/// A single UIKit surface owns BOTH WKWebView and the small floating capsule.
+/// There is no full-screen toolbar overlay or independent SwiftUI hosting view.
+final class BrowserSurfaceView: UIView {
+    private let webView: WKWebView
     var reload: () -> Void = {}
     var back: () -> Void = {}
     var screenshot: () -> Void = {}
-    var pasteTarget: Browser? { didSet { pasteControl?.target = pasteTarget } }
+    var paste: () -> Void = {}
 
     private let defaults = UserDefaults.standard
     private let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterialDark))
@@ -41,39 +21,39 @@ final class FloatingToolbarView: UIView {
     private var expanded: Bool
     private var dragOrigin: CGPoint?
     private var dragTranslation: CGPoint = .zero
-    private var actionViews: [UIView] = []
-    private var screenshotButton: UIButton!
-    private var backButton: UIButton!
-    private var pasteControl: UIPasteControl!
+    private var actionButtons: [UIButton] = []
     private var toggleButton: UIButton!
     private var divider: UIView!
     private var canBack = false
     private var capturing = false
 
-    override init(frame: CGRect) {
+    init(webView: WKWebView) {
+        self.webView = webView
         let initialDefaults = UserDefaults.standard
         storedX = initialDefaults.object(forKey: "floatingReloadX") as? Double ?? 1
         storedY = initialDefaults.object(forKey: "floatingReloadY") as? Double ?? 0.6
         expanded = initialDefaults.bool(forKey: "floatingToolbarExpanded")
-        super.init(frame: frame)
+        super.init(frame: .zero)
         backgroundColor = .clear
         isOpaque = false
         panel.clipsToBounds = true
         panel.layer.cornerCurve = .continuous
         panel.layer.borderWidth = 1 / UIScreen.main.scale
         panel.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        addSubview(webView)
         addSubview(panel)
         stack.axis = .vertical
         stack.alignment = .fill
         stack.distribution = .fillEqually
         stack.spacing = 0
         panel.contentView.addSubview(stack)
-        let reloadButton = button("arrow.clockwise", "Reload page", "toolbar.reload") { [weak self] in self?.reload() }
-        pasteControl = makePasteControl()
-        screenshotButton = button("camera.viewfinder", "Capture screenshot", "toolbar.screenshot") { [weak self] in self?.screenshot() }
-        backButton = button("chevron.left", "Go back", "toolbar.back") { [weak self] in self?.back() }
-        actionViews = [reloadButton, pasteControl, screenshotButton, backButton]
-        for view in actionViews { stack.addArrangedSubview(view) }
+        actionButtons = [
+            button("arrow.clockwise", "Reload page", "toolbar.reload") { [weak self] in self?.reload() },
+            button("clipboard", "Paste text", "toolbar.paste") { [weak self] in self?.paste() },
+            button("camera.viewfinder", "Capture screenshot", "toolbar.screenshot") { [weak self] in self?.screenshot() },
+            button("chevron.left", "Go back", "toolbar.back") { [weak self] in self?.back() }
+        ]
+        for button in actionButtons { stack.addArrangedSubview(button) }
         toggleButton = button("ellipsis", "Expand toolbar", "toolbar.toggle") { [weak self] in self?.toggle() }
         stack.addArrangedSubview(toggleButton)
         divider = UIView()
@@ -90,20 +70,6 @@ final class FloatingToolbarView: UIView {
     }
 
     required init?(coder: NSCoder) { return nil }
-
-    private func makePasteControl() -> UIPasteControl {
-        let configuration = UIPasteControl.Configuration()
-        configuration.displayMode = .iconOnly
-        configuration.baseBackgroundColor = .clear
-        configuration.baseForegroundColor = .white
-        configuration.cornerStyle = .capsule
-        let control = UIPasteControl(configuration: configuration)
-        control.accessibilityLabel = NSLocalizedString("Paste", comment: "")
-        control.accessibilityHint = NSLocalizedString("Paste text, images, or files from the clipboard", comment: "")
-        control.accessibilityIdentifier = "toolbar.paste"
-        control.target = pasteTarget
-        return control
-    }
 
     private func button(_ symbol: String, _ label: String, _ identifier: String,
                         action: @escaping () -> Void) -> UIButton {
@@ -124,10 +90,10 @@ final class FloatingToolbarView: UIView {
     func updateAvailability(canBack: Bool, capturing: Bool) {
         self.canBack = canBack
         self.capturing = capturing
-        screenshotButton.isEnabled = !capturing
-        screenshotButton.alpha = capturing ? 0.35 : 1
-        backButton.isEnabled = canBack
-        backButton.alpha = canBack ? 1 : 0.35
+        actionButtons[2].isEnabled = !capturing
+        actionButtons[2].alpha = capturing ? 0.35 : 1
+        actionButtons[3].isEnabled = canBack
+        actionButtons[3].alpha = canBack ? 1 : 0.35
     }
 
     private var panelHeight: CGFloat {
@@ -144,6 +110,7 @@ final class FloatingToolbarView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 0, bounds.height > 0 else { return }
+        if webView.frame != bounds { webView.frame = bounds }
         let origin = geometry.position(x: storedX, y: storedY)
         let start = dragOrigin ?? CGPoint(x: CGFloat(origin.x), y: CGFloat(origin.y))
         let point = geometry.bounded(x: Double(start.x + dragTranslation.x),
@@ -158,19 +125,21 @@ final class FloatingToolbarView: UIView {
                                width: panelWidth - 20, height: 1 / UIScreen.main.scale)
     }
 
-    // Crucial for UIViewRepresentable inside a SwiftUI overlay:
-    // returning nil from hitTest alone can still leave the representable's
-    // hosting wrapper as the hit target. Reject points at pointInside so UIKit
-    // can continue hit-testing the WKWebView sibling underneath.
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    // The only frontmost view is the actual capsule, not a screen-sized overlay.
+    // Outside it, dispatch directly to WebKit. Gestures live on the panel only.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01, isUserInteractionEnabled,
-              panel.superview === self else { return false }
-        return UIBezierPath(roundedRect: panel.frame,
-                            cornerRadius: panel.layer.cornerRadius).contains(point)
+              bounds.contains(point) else { return nil }
+        if !panel.isHidden, UIBezierPath(roundedRect: panel.frame,
+                                        cornerRadius: panel.layer.cornerRadius).contains(point) {
+            let local = convert(point, to: panel)
+            if let hit = panel.hitTest(local, with: event) { return hit }
+        }
+        return webView.hitTest(convert(point, to: webView), with: event)
     }
 
     private func refreshExpandedState() {
-        for view in actionViews { view.isHidden = !expanded }
+        for button in actionButtons { button.isHidden = !expanded }
         divider.isHidden = !expanded
         toggleButton.setImage(UIImage(systemName: expanded ? "chevron.up" : "ellipsis"), for: .normal)
         toggleButton.accessibilityLabel = NSLocalizedString(expanded ? "Collapse toolbar" : "Expand toolbar", comment: "")
