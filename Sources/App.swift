@@ -513,7 +513,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func pasteFromControl() {
         guard !status.pasting else { return }
         guard let route = Self.route(webView.url), status.failure == nil, !terminated else {
-            status.notice = NSLocalizedString("Unable to paste into the message field.", comment: "")
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
             return
         }
         status.pasting = true
@@ -525,7 +525,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             do {
                 let payload = try await ClipboardPayload.read(providers)
                 guard Self.route(self.webView.url) == route, !self.terminated else {
-                    self.status.notice = NSLocalizedString("Page changed. Paste again in the intended chat.", comment: "")
+                    UINotificationFeedbackGenerator().notificationOccurred(.error)
                     return
                 }
                 let result: Any = try await withCheckedThrowingContinuation { continuation in
@@ -539,26 +539,20 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                         in: nil, in: .page
                     ) { result in continuation.resume(with: result) }
                 }
+                // Paste must never interrupt the composer with a native alert.
+                // A forwarded event is only a handoff; do not claim an upload.
                 switch result as? String {
                 case "ok":
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                 case "files-forwarded":
-                    self.status.notice = NSLocalizedString("Files were passed to the web editor. Check that they appear as attachments before sending.", comment: "")
+                    break
                 case "partial":
-                    self.status.notice = NSLocalizedString("Some clipboard content could not be pasted.", comment: "")
-                case "files-rejected":
-                    self.status.notice = NSLocalizedString("ChatGPT did not accept these attachments. Use the attachment menu.", comment: "")
-                case "page-changed":
-                    self.status.notice = NSLocalizedString("Page changed. Paste again in the intended chat.", comment: "")
+                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
                 default:
-                    self.status.notice = NSLocalizedString("Unable to paste into the message field.", comment: "")
+                    UINotificationFeedbackGenerator().notificationOccurred(.error)
                 }
-            } catch ClipboardPayload.Failure.tooLarge {
-                self.status.notice = NSLocalizedString("Clipboard exceeds the paste limit (16 MB of files or 1 MB of text). Use the attachment menu for larger files.", comment: "")
-            } catch ClipboardPayload.Failure.unavailable {
-                self.status.notice = NSLocalizedString("Clipboard is empty or paste access was denied.", comment: "")
             } catch {
-                self.status.notice = NSLocalizedString("Clipboard content could not be read or pasted.", comment: "")
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
         }
     }
@@ -653,7 +647,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 completion(Data("clipboard file bytes".utf8), nil)
                 return nil
             }
-            let imageOnly = ProcessInfo.processInfo.arguments.contains("--clipboard-image-alias-test")
+            let forwardedOnly = ProcessInfo.processInfo.arguments.contains("--clipboard-forwarded-test")
+            let imageOnly = forwardedOnly || ProcessInfo.processInfo.arguments.contains("--clipboard-image-alias-test")
             let fileURLOnly = ProcessInfo.processInfo.arguments.contains("--clipboard-file-url-test")
             if fileURLOnly {
                 let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("clipboard-real.txt")
@@ -701,6 +696,18 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
               };
               document.getElementById('upload-files').addEventListener('change',receive);
               document.getElementById('upload-photos').addEventListener('change',receive);
+              if (\(forwardedOnly ? "true" : "false")) {
+                document.querySelectorAll('input[type="file"]').forEach(input=>input.remove());
+                editor.addEventListener('paste', async e=>{
+                  const files=Array.from(e.clipboardData.files);
+                  if (files.length!==1 || files[0].type!=='image/png') return;
+                  e.preventDefault();
+                  const bytes=new Uint8Array(await files[0].arrayBuffer());
+                  if(bytes[0]===137 && bytes[1]===80 && bytes[2]===78 && bytes[3]===71) {
+                    document.getElementById('file-result').textContent='Image forwarded silently';
+                  }
+                });
+              }
             </script></body></html>
             """
             webView.loadHTMLString(fixture, baseURL: home)

@@ -104,7 +104,7 @@ The source is publicly viewable. No software license has been selected yet. Chat
 
 ## Tiếng Việt
 
-ChatGPT iOS Wrapper là ứng dụng WebView không chính thức cho iPhone/iPad, giúp mở ChatGPT toàn màn hình không có thanh công cụ Safari. Bản **v1.4.8** bổ sung đọc file URL có phối hợp NSFileCoordinator, fallback file provider in-place và chờ input đính kèm được tạo sau khi mở menu. Không coi việc sự kiện paste bị cancel là bằng chứng tải tệp thành công.
+ChatGPT iOS Wrapper là ứng dụng WebView không chính thức cho iPhone/iPad, giúp mở ChatGPT toàn màn hình không có thanh công cụ Safari. Bản **v1.4.9** giữ nguyên cơ chế clipboard của v1.4.8 và bỏ hộp thoại riêng khi dán; trạng thái xử lý trên toolbar và phản hồi rung vẫn được giữ. Hộp thoại cấp quyền clipboard của iOS không do app kiểm soát.
 
 ## Feedback
 
