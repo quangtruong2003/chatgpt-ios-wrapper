@@ -40,3 +40,11 @@
 
 "Expanded" = "Expanded";
 "Collapsed" = "Collapsed";
+
+"Paste" = "Paste";
+"Page changed. Paste again in the intended chat." = "Page changed. Paste again in the intended chat.";
+"Some clipboard content could not be pasted." = "Some clipboard content could not be pasted.";
+"ChatGPT did not accept these attachments. Use the attachment menu." = "ChatGPT did not accept these attachments. Use the attachment menu.";
+"Clipboard exceeds the paste limit (16 MB of files or 1 MB of text). Use the attachment menu for larger files." = "Clipboard exceeds the paste limit (16 MB of files or 1 MB of text). Use the attachment menu for larger files.";
+"Clipboard is empty or paste access was denied." = "Clipboard is empty or paste access was denied.";
+"Clipboard content could not be read or pasted." = "Clipboard content could not be read or pasted.";

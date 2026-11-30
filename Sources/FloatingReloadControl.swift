@@ -49,7 +49,7 @@ final class BrowserSurfaceView: UIView {
         panel.contentView.addSubview(stack)
         actionButtons = [
             button("arrow.clockwise", "Reload page", "toolbar.reload") { [weak self] in self?.reload() },
-            button("clipboard", "Paste text", "toolbar.paste") { [weak self] in self?.paste() },
+            button("clipboard", "Paste", "toolbar.paste") { [weak self] in self?.paste() },
             button("camera.viewfinder", "Capture screenshot", "toolbar.screenshot") { [weak self] in self?.screenshot() },
             button("chevron.left", "Go back", "toolbar.back") { [weak self] in self?.back() }
         ]

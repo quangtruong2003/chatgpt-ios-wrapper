@@ -1,0 +1,118 @@
+import Foundation
+import UIKit
+import UniformTypeIdentifiers
+
+/// Reads only on an explicit paste tap. Never writes back to the system clipboard.
+/// Files remain in memory and are delivered as actual File objects, not local paths.
+@MainActor
+enum ClipboardPayload {
+    static let maxBytes = 16 * 1024 * 1024
+    static let maxTextBytes = 1_000_000
+    enum Failure: Error { case unavailable, tooLarge, unsupported }
+    struct Payload {
+        var text = ""
+        var files: [[String: String]] = []
+    }
+
+    static func read(_ providers: [NSItemProvider]) async throws -> Payload {
+        guard !providers.isEmpty else { throw Failure.unavailable }
+        guard providers.count <= 12 else { throw Failure.tooLarge }
+        var payload = Payload()
+        var total = 0
+        for provider in providers {
+            let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
+            let name = provider.suggestedName ?? ""
+            let hasName = !URL(fileURLWithPath: name).pathExtension.isEmpty && !name.isEmpty
+            if types.contains(where: { $0.conforms(to: .fileURL) }),
+               let url = await loadURL(provider), url.isFileURL {
+                let result = try readFile(url)
+                let type = UTType(filenameExtension: url.pathExtension) ?? .data
+                try append(result, name: url.lastPathComponent, type: type, total: &total, payload: &payload)
+                continue
+            }
+            // Prefer the actual image/file representation over alternative text or URLs.
+            let binary = types.first(where: { $0.conforms(to: .image) && $0 != .image })
+                ?? types.first(where: { $0.conforms(to: .image) })
+                ?? types.first(where: {
+                    $0.conforms(to: .data) && !$0.conforms(to: .text) &&
+                    !$0.conforms(to: .url) && $0 != .data && $0 != .item
+                })
+                ?? (hasName ? types.first(where: { $0.conforms(to: .data) && !$0.conforms(to: .url) }) : nil)
+            if let type = binary {
+                let loaded = try await loadFile(provider, type: type)
+                try append(loaded.0, name: hasName ? name : loaded.1, type: type, total: &total, payload: &payload)
+            } else if provider.canLoadObject(ofClass: NSString.self) {
+                let value: String = try await withCheckedThrowingContinuation { continuation in
+                    _ = provider.loadObject(ofClass: NSString.self) { object, error in
+                        if let string = object as? String { continuation.resume(returning: string) }
+                        else { continuation.resume(throwing: error ?? Failure.unsupported) }
+                    }
+                }
+                payload.text += (payload.text.isEmpty ? "" : "\n") + value
+            } else if let url = await loadURL(provider), !url.isFileURL {
+                payload.text += (payload.text.isEmpty ? "" : "\n") + url.absoluteString
+            } else {
+                throw Failure.unsupported
+            }
+            guard payload.text.utf8.count <= maxTextBytes else { throw Failure.tooLarge }
+        }
+        guard !payload.text.isEmpty || !payload.files.isEmpty else { throw Failure.unavailable }
+        return payload
+    }
+
+    private static func loadURL(_ provider: NSItemProvider) async -> URL? {
+        guard provider.canLoadObject(ofClass: NSURL.self) else { return nil }
+        return await withCheckedContinuation { continuation in
+            _ = provider.loadObject(ofClass: NSURL.self) { object, _ in
+                continuation.resume(returning: object as? URL)
+            }
+        }
+    }
+
+    private nonisolated static func readFile(_ url: URL) throws -> Data {
+        let granted = url.startAccessingSecurityScopedResource()
+        defer { if granted { url.stopAccessingSecurityScopedResource() } }
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true, let size = values.fileSize else { throw Failure.unsupported }
+        guard size <= 16 * 1024 * 1024 else { throw Failure.tooLarge }
+        let data = try Data(contentsOf: url)
+        guard data.count <= 16 * 1024 * 1024 else { throw Failure.tooLarge }
+        return data
+    }
+
+    private static func loadFile(_ provider: NSItemProvider, type: UTType) async throws -> (Data, String) {
+        // The provider owns the temporary URL; copy bytes inside its completion.
+        do {
+            return try await withCheckedThrowingContinuation { continuation in
+                _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
+                    guard let url else { continuation.resume(throwing: error ?? Failure.unsupported); return }
+                    do { continuation.resume(returning: (try readFile(url), url.lastPathComponent)) }
+                    catch { continuation.resume(throwing: error) }
+                }
+            }
+        } catch Failure.tooLarge {
+            throw Failure.tooLarge
+        } catch {
+            let data: Data = try await withCheckedThrowingContinuation { continuation in
+                _ = provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, error in
+                    if let data { continuation.resume(returning: data) }
+                    else { continuation.resume(throwing: error ?? Failure.unsupported) }
+                }
+            }
+            guard data.count <= maxBytes else { throw Failure.tooLarge }
+            return (data, "")
+        }
+    }
+
+    private static func append(_ data: Data, name: String, type: UTType,
+                               total: inout Int, payload: inout Payload) throws {
+        guard data.count <= maxBytes - total else { throw Failure.tooLarge }
+        total += data.count
+        var filename = URL(fileURLWithPath: name.isEmpty ? "Clipboard" : name).lastPathComponent
+        if filename.isEmpty || filename == "/" || filename == "." || filename == ".." { filename = "Clipboard" }
+        if URL(fileURLWithPath: filename).pathExtension.isEmpty,
+           let ext = type.preferredFilenameExtension { filename += "." + ext }
+        payload.files.append(["name": filename, "mime": type.preferredMIMEType ?? "application/octet-stream",
+                              "base64": data.base64EncodedString()])
+    }
+}

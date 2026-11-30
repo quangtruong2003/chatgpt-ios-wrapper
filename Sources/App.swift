@@ -6,6 +6,7 @@ import Network
 import SafariServices
 import AVFoundation
 import QuickLook
+import UniformTypeIdentifiers
 
 @main
 struct ChatGPTWrapperApp: App {
@@ -481,27 +482,56 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         _ = webView.goBack()
     }
 
+    private var pasteInProgress = false
+
     func pasteFromControl() {
-        guard Self.route(webView.url) != nil, status.failure == nil, !terminated else {
+        guard !pasteInProgress else { return }
+        guard let route = Self.route(webView.url), status.failure == nil, !terminated else {
             status.notice = NSLocalizedString("Unable to paste into the message field.", comment: "")
             return
         }
-        // Clipboard is read only on an explicit toolbar tap; never monitored or saved.
-        guard let text = UIPasteboard.general.string, !text.isEmpty else {
-            status.notice = NSLocalizedString("Clipboard has no text.", comment: "")
-            return
-        }
-        guard text.utf8.count <= 1_000_000 else {
-            status.notice = NSLocalizedString("Clipboard text is too large.", comment: "")
-            return
-        }
-        webView.callAsyncJavaScript(
-            "return window.__chatWrapper?.pasteText(text) === true;",
-            arguments: ["text": text], in: nil, in: .page
-        ) { [weak self] result in
+        pasteInProgress = true
+        // Access the clipboard only in response to this button press.
+        let providers = UIPasteboard.general.itemProviders
+        Task { @MainActor [weak self] in
             guard let self else { return }
-            if case .success(let value) = result, (value as? Bool) == true { return }
-            self.status.notice = NSLocalizedString("Unable to paste into the message field.", comment: "")
+            defer { self.pasteInProgress = false }
+            do {
+                let payload = try await ClipboardPayload.read(providers)
+                guard Self.route(self.webView.url) == route, !self.terminated else {
+                    self.status.notice = NSLocalizedString("Page changed. Paste again in the intended chat.", comment: "")
+                    return
+                }
+                let result: Any = try await withCheckedThrowingContinuation { continuation in
+                    self.webView.callAsyncJavaScript(
+                        """
+                        if (location.origin !== 'https://chatgpt.com' || location.pathname !== path) return 'page-changed';
+                        return window.__chatWrapper?.pasteClipboard(text, files) ?? 'bridge-unavailable';
+                        """,
+                        arguments: ["path": route.path.isEmpty ? "/" : route.path,
+                                    "text": payload.text, "files": payload.files],
+                        in: nil, in: .page
+                    ) { result in continuation.resume(with: result) }
+                }
+                switch result as? String {
+                case "ok":
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                case "partial":
+                    self.status.notice = NSLocalizedString("Some clipboard content could not be pasted.", comment: "")
+                case "files-rejected":
+                    self.status.notice = NSLocalizedString("ChatGPT did not accept these attachments. Use the attachment menu.", comment: "")
+                case "page-changed":
+                    self.status.notice = NSLocalizedString("Page changed. Paste again in the intended chat.", comment: "")
+                default:
+                    self.status.notice = NSLocalizedString("Unable to paste into the message field.", comment: "")
+                }
+            } catch ClipboardPayload.Failure.tooLarge {
+                self.status.notice = NSLocalizedString("Clipboard exceeds the paste limit (16 MB of files or 1 MB of text). Use the attachment menu for larger files.", comment: "")
+            } catch ClipboardPayload.Failure.unavailable {
+                self.status.notice = NSLocalizedString("Clipboard is empty or paste access was denied.", comment: "")
+            } catch {
+                self.status.notice = NSLocalizedString("Clipboard content could not be read or pasted.", comment: "")
+            }
         }
     }
 
@@ -577,6 +607,49 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         #if DEBUG
         guard !started else { return }
         started = true
+        if ProcessInfo.processInfo.arguments.contains("--clipboard-ui-test") {
+            let text = NSItemProvider(object: "Native clipboard text" as NSString)
+            let image = NSItemProvider()
+            image.suggestedName = "clipboard-photo.png"
+            let png = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { ctx in
+                UIColor.red.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+            }
+            image.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { completion in
+                completion(png, nil)
+                return nil
+            }
+            let file = NSItemProvider()
+            file.suggestedName = "clipboard-note.txt"
+            file.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .all) { completion in
+                completion(Data("clipboard file bytes".utf8), nil)
+                return nil
+            }
+            UIPasteboard.general.setItemProviders([text, image, file], localOnly: true,
+                                                  expirationDate: Date().addingTimeInterval(120))
+            let fixture = """
+            <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+            <body style="font:20px -apple-system;padding:16px">
+            <div id="prompt-textarea" contenteditable="true" role="textbox" aria-label="Composer" style="border:1px solid #999;min-height:80px">Draft: </div>
+            <p id="text-result">Waiting for text</p><p id="file-result">Waiting for files</p>
+            <script>
+              const editor=document.getElementById('prompt-textarea');
+              document.execCommand=()=>false;
+              editor.addEventListener('input',()=>{document.getElementById('text-result').textContent=editor.textContent.includes('Native clipboard text')?'Text pasted':'Wrong text'});
+              editor.addEventListener('paste',async e=>{
+                const files=Array.from(e.clipboardData.files);
+                if(!files.length)return;
+                e.preventDefault();
+                const picture=files.find(f=>f.type==='image/png');
+                const note=files.find(f=>f.name==='clipboard-note.txt');
+                const correct=picture && picture.size>0 && note && (await note.text())==='clipboard file bytes';
+                document.getElementById('file-result').textContent=correct?'Image and file pasted':'Wrong file payload';
+              });
+            </script></body></html>
+            """
+            webView.loadHTMLString(fixture, baseURL: home)
+            return
+        }
         let html = """
         <!doctype html>
         <html><head><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1417,50 +1490,145 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         return best || document.scrollingElement;
       };
-      // Only the explicitly requested plain text is inserted; no submit or HTML injection.
+      // Native clipboard payloads are delivered only after a user presses Paste.
+      // Never access the actual system clipboard from page JavaScript.
+      const getPasteEditor = () => {
+        const selectors = [
+          '#prompt-textarea[contenteditable="true"],#prompt-textarea textarea,textarea#prompt-textarea',
+          '#prompt-textarea,textarea[name="prompt"]',
+          'form [contenteditable="true"][role="textbox"],form .ProseMirror[contenteditable="true"]',
+          'main [contenteditable="true"][role="textbox"]'
+        ];
+        for (const selector of selectors) {
+          const candidate = document.querySelector(selector);
+          if (candidate && !candidate.disabled && !candidate.readOnly &&
+              candidate.getAttribute('aria-disabled') !== 'true' &&
+              (candidate.isContentEditable || candidate.tagName === 'TEXTAREA') &&
+              (!candidate.getClientRects || candidate.getClientRects().length > 0)) return candidate;
+        }
+        return null;
+      };
+      const focusPasteEditor = editor => {
+        suppressFocusUntil = 0;
+        if (editor.isContentEditable) {
+          const selection = window.getSelection();
+          if (!selection) return false;
+          const inside = () => selection.rangeCount > 0 &&
+            editor.contains(selection.getRangeAt(0).startContainer) &&
+            editor.contains(selection.getRangeAt(0).endContainer);
+          const retained = inside() ? selection.getRangeAt(0).cloneRange?.() : null;
+          editor.focus({preventScroll:true});
+          if (!inside()) {
+            const range = retained || document.createRange();
+            if (!retained) { range.selectNodeContents(editor); range.collapse(false); }
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+        } else {
+          const start = editor.selectionStart ?? editor.value.length;
+          const end = editor.selectionEnd ?? start;
+          editor.focus({preventScroll:true});
+          editor.setSelectionRange(start,end);
+        }
+        return true;
+      };
+      const dispatchPaste = (editor, transfer) => {
+        const event = new ClipboardEvent('paste', {bubbles:true,cancelable:true,composed:true,clipboardData:transfer});
+        if (!event.clipboardData) return false;
+        return !editor.dispatchEvent(event);
+      };
       const pasteText = text => {
         if (location.protocol && location.protocol !== 'https:') return false;
         if (typeof text !== 'string' || !text.length || text.length > 1000000) return false;
-        const editor = document.querySelector('#prompt-textarea,textarea[name="prompt"]');
-        if (!editor || editor.disabled || editor.readOnly || editor.getAttribute('aria-disabled') === 'true') return false;
-        const editable = editor.isContentEditable;
-        const textarea = editor.tagName === 'TEXTAREA';
-        if (!editable && !textarea) return false;
-        suppressFocusUntil = 0;
+        const editor = getPasteEditor();
+        if (!editor) return false;
         try {
-          if (editable) {
-            const selection = window.getSelection();
-            if (!selection) return false;
-            const inside = selection.rangeCount > 0 &&
-              editor.contains(selection.getRangeAt(0).startContainer) &&
-              editor.contains(selection.getRangeAt(0).endContainer);
-            editor.focus({preventScroll:true});
-            if (!inside || !selection.rangeCount ||
-                !editor.contains(selection.getRangeAt(0).startContainer) ||
-                !editor.contains(selection.getRangeAt(0).endContainer)) {
-              const range = document.createRange();
-              range.selectNodeContents(editor);
-              range.collapse(false);
-              selection.removeAllRanges();
-              selection.addRange(range);
-            }
-          } else {
-            const start = editor.selectionStart ?? editor.value.length;
-            const end = editor.selectionEnd ?? start;
-            editor.focus({preventScroll:true});
-            editor.setSelectionRange(start,end);
-          }
-          // WebKit insertText preserves the editor's native input/undo pipeline.
+          if (!focusPasteEditor(editor)) return false;
+          // Rich editors such as ProseMirror can consume the paste event directly.
+          try {
+            const transfer = new DataTransfer();
+            transfer.setData('text/plain',text);
+            if (dispatchPaste(editor,transfer)) return true;
+          } catch (_) {}
           if (document.execCommand('insertText',false,text)) return true;
-          // Do not mutate a rich-text editor directly; its model may be out of sync.
-          if (!textarea) return false;
-          editor.setRangeText(text,editor.selectionStart,editor.selectionEnd,'end');
+          // On iOS a native button -> JS call need not have editing activation.
+          // Fall back to a literal insertion + input event, never HTML or submission.
+          const before = new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:'insertText',data:text});
+          if (!editor.dispatchEvent(before)) return true;
+          if (editor.tagName === 'TEXTAREA') {
+            editor.setRangeText(text,editor.selectionStart,editor.selectionEnd,'end');
+          } else {
+            const selection = window.getSelection();
+            if (!selection?.rangeCount) return false;
+            const range = selection.getRangeAt(0);
+            if (!editor.contains(range.startContainer) || !editor.contains(range.endContainer)) return false;
+            const node = document.createTextNode(text);
+            range.deleteContents();
+            range.insertNode(node);
+            range.setStartAfter(node);
+            range.collapse(true);
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
           editor.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:text}));
           return true;
         } catch (_) { return false; }
       };
+      const pasteFiles = files => {
+        const editor = getPasteEditor();
+        if (!editor || !Array.isArray(files) || !files.length || files.length > 12) return false;
+        try {
+          const transfer = new DataTransfer();
+          let size = 0;
+          for (const item of files) {
+            if (typeof item.base64 !== 'string' || typeof item.name !== 'string' || typeof item.mime !== 'string') return false;
+            const raw = atob(item.base64);
+            size += raw.length;
+            if (size > 16*1024*1024) return false;
+            const bytes = Uint8Array.from(raw,c=>c.charCodeAt(0));
+            transfer.items.add(new File([bytes],item.name,{type:item.mime}));
+          }
+          if (transfer.files.length !== files.length || !focusPasteEditor(editor)) return false;
+          // Allow the site's paste/attachment handler to consume the file payload.
+          if (dispatchPaste(editor,transfer)) return true;
+          // If the paste handler did not claim it, use an unambiguous file input
+          // associated with the composer, never unrelated fields elsewhere on the page.
+          let parent = editor;
+          for (let depth=0; parent && depth<6; depth++,parent=parent.parentElement) {
+            if (parent.matches('main,body,html,[role="main"]')) break;
+            const inputs = Array.from(parent.querySelectorAll('input[type="file"]:not([disabled])'));
+            const compatible = inputs.filter(input => {
+              if (files.length>1 && !input.multiple) return false;
+              const accepted = input.accept.toLowerCase().split(',').map(x=>x.trim()).filter(Boolean);
+              return !accepted.length || files.every(file=>accepted.some(a=>a==='*/*' ||
+                (a.startsWith('.') ? file.name.toLowerCase().endsWith(a) :
+                a.endsWith('/*') ? file.mime.toLowerCase().startsWith(a.slice(0,-1)) : file.mime.toLowerCase()===a)));
+            });
+            if (compatible.length===1) {
+              compatible[0].files = transfer.files;
+              compatible[0].dispatchEvent(new Event('input',{bubbles:true}));
+              compatible[0].dispatchEvent(new Event('change',{bubbles:true}));
+              return true;
+            }
+            if (compatible.length>1) return false;
+          }
+          return false;
+        } catch (_) { return false; }
+      };
+      const pasteClipboard = (text, files) => {
+        if (location.protocol && location.protocol !== 'https:') return 'page-changed';
+        const hasText = typeof text==='string' && text.length>0;
+        const hasFiles = Array.isArray(files) && files.length>0;
+        if (!hasText && !hasFiles) return 'empty';
+        const textOK = !hasText || pasteText(text);
+        const fileOK = !hasFiles || pasteFiles(files);
+        if (textOK && fileOK) return 'ok';
+        if ((hasText && textOK) || (hasFiles && fileOK)) return 'partial';
+        return hasFiles ? 'files-rejected' : 'no-editor';
+      };
       window.__chatWrapper = {
         pasteText,
+        pasteClipboard,
         position: () => find()?.scrollTop || 0,
         restore: y => {
           const path = location.pathname;

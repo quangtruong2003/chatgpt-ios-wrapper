@@ -40,6 +40,7 @@ struct ToolbarWebKitTest {
             .replacingOccurrences(of: "\\\\", with: "\\")
             .replacingOccurrences(of: "if (location.hostname !== 'chatgpt.com') return;", with: "")
             .replacingOccurrences(of: "if (location.protocol && location.protocol !== 'https:') return false;", with: "")
+            .replacingOccurrences(of: "if (location.protocol && location.protocol !== 'https:') return 'page-changed';", with: "")
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController.addUserScript(WKUserScript(source:script,injectionTime:.atDocumentEnd,forMainFrameOnly:true))
@@ -74,6 +75,16 @@ struct ToolbarWebKitTest {
         try require(value == "Hello Việt Nam <b>","Preserves selection and literal text")
         try require((try js(web,"return window.inputs > 0 && !document.querySelector('#prompt-textarea b');") as? Bool) == true,"Input event and no HTML insertion")
 
+        // Force WebKit's native edit command to fail as on the affected iPhone.
+        _ = try js(web,"document.execCommand=()=>false; return true;")
+        let fallback = try js(web,"return window.__chatWrapper.pasteText(text);",arguments:["text":" + fallback"])
+        try require((fallback as? Bool) == true,"Contenteditable fallback works without execCommand")
+        let fallbackText = try js(web,"return document.querySelector('#prompt-textarea').textContent;") as? String
+        try require(fallbackText == "Hello Việt Nam <b> + fallback","Fallback preserves draft and inserts literal text")
+        _ = try js(web,"document.querySelector('#prompt-textarea').addEventListener('paste', e=>{ if(e.clipboardData.files.length){ window.received=Array.from(e.clipboardData.files).map(f=>f.name+':'+f.size).join(','); e.preventDefault(); } }); return true;")
+        let attached = try js(web,"return window.__chatWrapper.pasteClipboard('',files);",arguments:["files":[["name":"photo.png","mime":"image/png","base64":"AQID"],["name":"note.txt","mime":"text/plain","base64":"YWJj"]]])
+        try require((attached as? String) == "ok","Synthetic paste delivers file objects")
+        try require((try js(web,"return window.received;") as? String) == "photo.png:3,note.txt:3","Both file names and byte sizes match")
         let snapshot = WKSnapshotConfiguration()
         snapshot.rect = web.bounds
         snapshot.afterScreenUpdates = true

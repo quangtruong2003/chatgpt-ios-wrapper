@@ -40,3 +40,11 @@
 
 "Expanded" = "Đã mở rộng";
 "Collapsed" = "Đã thu gọn";
+
+"Paste" = "Dán nội dung";
+"Page changed. Paste again in the intended chat." = "Trang đã thay đổi. Hãy dán lại trong cuộc trò chuyện mong muốn.";
+"Some clipboard content could not be pasted." = "Một phần nội dung clipboard không thể dán.";
+"ChatGPT did not accept these attachments. Use the attachment menu." = "ChatGPT không nhận các tệp này. Hãy dùng menu đính kèm.";
+"Clipboard exceeds the paste limit (16 MB of files or 1 MB of text). Use the attachment menu for larger files." = "Clipboard vượt giới hạn dán (16 MB tệp hoặc 1 MB văn bản). Hãy dùng menu đính kèm với tệp lớn.";
+"Clipboard is empty or paste access was denied." = "Clipboard trống hoặc chưa được cấp quyền dán.";
+"Clipboard content could not be read or pasted." = "Không thể đọc hoặc dán nội dung clipboard.";

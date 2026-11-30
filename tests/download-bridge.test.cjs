@@ -167,7 +167,7 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
     getAttribute:()=>null,
     setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;},
     setRangeText(text,start,end){this.value=this.value.slice(0,start)+text+this.value.slice(end);this.selectionStart=this.selectionEnd=start+text.length;},
-    dispatchEvent(e){assert.equal(e.type,'input');inputEvents++;}
+    dispatchEvent(e){if(e.type==='input') inputEvents++; return true;}
   });
   sandbox.InputEvent=class{constructor(type,options){this.type=type;Object.assign(this,options);}};
   sandbox.document.querySelector=()=>field;
