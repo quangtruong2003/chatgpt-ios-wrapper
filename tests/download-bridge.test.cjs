@@ -94,6 +94,15 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   assert.equal(open(asset),'original');
   await sandbox.navigator.clipboard.writeText('copy test');
   assert.equal(messages.at(-1).text,'copy test');
+  const imageItem={types:['text/plain','image/png'],getType:async type=>{
+    assert.equal(type,'image/png','image wins over text representation');
+    return {size:68,type:'image/png'};
+  }};
+  await assert.rejects(()=>sandbox.navigator.clipboard.write([imageItem]));
+  tap();
+  await sandbox.navigator.clipboard.write([imageItem]);
+  assert.equal(messages.at(-1).type,'copyImage');
+  assert.equal(messages.at(-1).base64,png64);
   await sandbox.navigator.share({url:'https://example.com/'});
   assert.equal(messages.at(-1).type,'share');
   const emit = (type, target, extra={}) => (listeners[type] || []).forEach(fn=>fn({type,target,isTrusted:true,...extra}));

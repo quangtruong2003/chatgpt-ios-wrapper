@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import UniformTypeIdentifiers
+import ImageIO
 
 /// Reads only on an explicit paste tap. Never writes back to the system clipboard.
 /// Files remain in memory and are delivered as actual File objects, not local paths.
@@ -12,6 +13,66 @@ enum ClipboardPayload {
     struct Payload {
         var text = ""
         var files: [[String: String]] = []
+    }
+
+    // Read concrete pasteboard representations too: Safari/Photos may expose
+    // image bytes or UIImage alongside a URL or text alternative.
+    static func providersForPasteboard(_ board: UIPasteboard) -> [NSItemProvider] {
+        let providers = board.itemProviders
+        let items = board.items
+        if items.count == 1, let image = concreteImageProvider(items[0], name: providers.first?.suggestedName) {
+            return [image]
+        }
+        if items.count <= 1, providers.count <= 1, board.hasImages,
+           let image = board.image, let data = image.pngData() {
+            return [imageProvider(data, type: .png, name: "Clipboard.png")]
+        }
+        if items.count == providers.count {
+            return zip(items, providers).map { item, provider in
+                concreteImageProvider(item, name: provider.suggestedName) ?? provider
+            }
+        }
+        return providers
+    }
+
+    private static func imageProvider(_ data: Data, type: UTType, name: String?) -> NSItemProvider {
+        let provider = NSItemProvider()
+        let stem = name.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? "Clipboard"
+        provider.suggestedName = stem + "." + (type.preferredFilenameExtension ?? "png")
+        provider.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .all) { completion in
+            completion(data, nil)
+            return nil
+        }
+        return provider
+    }
+
+    private static func concreteImageProvider(_ item: [String: Any], name: String?) -> NSItemProvider? {
+        for key in item.keys.sorted() {
+            guard let type = UTType(key), type.conforms(to: .image) else { continue }
+            if let data = item[key] as? Data, !data.isEmpty,
+               let source = CGImageSourceCreateWithData(data as CFData, nil),
+               let identifier = CGImageSourceGetType(source),
+               let actual = UTType(identifier as String), actual.conforms(to: .image) {
+                return imageProvider(data, type: actual, name: name)
+            }
+            if let image = item[key] as? UIImage, let data = image.pngData() {
+                return imageProvider(data, type: .png, name: nil)
+            }
+        }
+        // Some producers supply a data URL as the alternate string representation.
+        // Do not fetch arbitrary external URLs or convert ordinary copied links.
+        for value in item.values {
+            guard let string = value as? String, string.hasPrefix("data:image/"),
+                  let comma = string.firstIndex(of: ","),
+                  string[..<comma].hasSuffix(";base64"),
+                  string.utf8.count <= 22_369_624,
+                  let data = Data(base64Encoded: String(string[string.index(after: comma)...])),
+                  let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let identifier = CGImageSourceGetType(source),
+                  let actual = UTType(identifier as String), actual.conforms(to: .image) else { continue }
+            return imageProvider(data, type: actual, name: nil)
+        }
+        return nil
     }
 
     static func read(_ providers: [NSItemProvider]) async throws -> Payload {
@@ -39,8 +100,24 @@ enum ClipboardPayload {
                 })
                 ?? (hasName ? types.first(where: { $0.conforms(to: .data) && !$0.conforms(to: .url) }) : nil)
             if let type = binary {
-                let loaded = try await loadFile(provider, type: type)
-                try append(loaded.0, name: hasName ? name : loaded.1, type: type, total: &total, payload: &payload)
+                do {
+                    let loaded = try await loadFile(provider, type: type)
+                    if type.conforms(to: .image) {
+                        guard let source = CGImageSourceCreateWithData(loaded.0 as CFData, nil),
+                              let identifier = CGImageSourceGetType(source),
+                              let actual = UTType(identifier as String), actual.conforms(to: .image) else { throw Failure.unsupported }
+                        try append(loaded.0, name: hasName ? name : loaded.1, type: actual, total: &total, payload: &payload)
+                    } else {
+                        try append(loaded.0, name: hasName ? name : loaded.1, type: type, total: &total, payload: &payload)
+                    }
+                } catch Failure.tooLarge { throw Failure.tooLarge }
+                catch {
+                    guard type.conforms(to: .image), let png = await loadImage(provider) else { throw error }
+                    try append(png, name: "Clipboard.png", type: .png, total: &total, payload: &payload)
+                }
+            } else if provider.canLoadObject(ofClass: UIImage.self) {
+                guard let png = await loadImage(provider) else { throw Failure.unsupported }
+                try append(png, name: "Clipboard.png", type: .png, total: &total, payload: &payload)
             } else if provider.canLoadObject(ofClass: NSString.self) {
                 let value: String = try await withCheckedThrowingContinuation { continuation in
                     _ = provider.loadObject(ofClass: NSString.self) { object, error in
@@ -58,6 +135,16 @@ enum ClipboardPayload {
         }
         guard !payload.text.isEmpty || !payload.files.isEmpty else { throw Failure.unavailable }
         return payload
+    }
+
+    private static func loadImage(_ provider: NSItemProvider) async -> Data? {
+        guard provider.canLoadObject(ofClass: UIImage.self) else { return nil }
+        let image: UIImage? = await withCheckedContinuation { continuation in
+            _ = provider.loadObject(ofClass: UIImage.self) { object, _ in
+                continuation.resume(returning: object as? UIImage)
+            }
+        }
+        return image?.pngData()
     }
 
     private static func loadURL(_ provider: NSItemProvider) async -> URL? {

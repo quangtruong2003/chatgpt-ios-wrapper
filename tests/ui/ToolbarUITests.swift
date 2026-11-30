@@ -18,6 +18,22 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertFalse(app.alerts["ChatGPT Web"].exists)
     }
 
+    func testImageWithTextAliasUsesPhotoUploadInsteadOfText() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--toolbar-ui-test", "--clipboard-ui-test", "--clipboard-image-alias-test"]
+        app.launch()
+        XCTAssertTrue(app.webViews.staticTexts["Waiting for files"].waitForExistence(timeout: 12))
+        let toggle = app.buttons["toolbar.toggle"]
+        let paste = app.buttons["toolbar.paste"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        if !paste.isHittable { toggle.tap() }
+        XCTAssertTrue(paste.isHittable)
+        paste.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Image pasted without URL"].waitForExistence(timeout: 12))
+        XCTAssertFalse(app.alerts["ChatGPT Web"].exists)
+    }
+
     func testSingleTapExpansionCollapseDragAndPersistence() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

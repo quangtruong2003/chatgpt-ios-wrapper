@@ -85,6 +85,21 @@ struct ToolbarWebKitTest {
         let attached = try js(web,"return window.__chatWrapper.pasteClipboard('',files);",arguments:["files":[["name":"photo.png","mime":"image/png","base64":"AQID"],["name":"note.txt","mime":"text/plain","base64":"YWJj"]]])
         try require((attached as? String) == "ok","Synthetic paste delivers file objects")
         try require((try js(web,"return window.received;") as? String) == "photo.png:3,note.txt:3","Both file names and byte sizes match")
+        // ChatGPT-style mobile page: hidden photo/file controls outside the
+        // editor and an editor listener that cancels paste without attaching.
+        _ = try js(web,"""
+            const photo=document.createElement('input');
+            photo.type='file'; photo.id='upload-photos'; photo.accept='image/*'; photo.multiple=true; photo.hidden=true;
+            const general=document.createElement('input');
+            general.type='file'; general.id='upload-files'; general.multiple=true; general.hidden=true;
+            document.body.append(photo,general);
+            window.uploaded=[];
+            for(const input of [photo,general]) input.addEventListener('change',e=>window.uploaded.push(input.id+':'+Array.from(input.files).map(f=>f.name+':'+f.size).join(',')));
+            return true;
+            """)
+        try require((try js(web,"return window.__chatWrapper.pasteClipboard('',files);",arguments:["files":[["name":"photo.png","mime":"image/png","base64":"AQID"]]]) as? String) == "ok","Photo upload route")
+        try require((try js(web,"return window.__chatWrapper.pasteClipboard('',files);",arguments:["files":[["name":"note.txt","mime":"text/plain","base64":"YWJj"]]]) as? String) == "ok","File upload route")
+        try require((try js(web,"return window.uploaded.join('|');") as? String) == "upload-photos:photo.png:3|upload-files:note.txt:3","Real file input change events preserve bytes and names")
         let snapshot = WKSnapshotConfiguration()
         snapshot.rect = web.bounds
         snapshot.afterScreenUpdates = true

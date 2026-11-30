@@ -7,6 +7,7 @@ import SafariServices
 import AVFoundation
 import QuickLook
 import UniformTypeIdentifiers
+import ImageIO
 
 @main
 struct ChatGPTWrapperApp: App {
@@ -408,6 +409,20 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         case "haptic":
             playTapFeedback()
 
+        case "copyImage":
+            guard let encoded = body["base64"] as? String, encoded.utf8.count <= 22_369_624,
+                  let data = Data(base64Encoded: encoded), !data.isEmpty, data.count <= 16 * 1024 * 1024,
+                  let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let identifier = CGImageSourceGetType(source),
+                  let type = UTType(identifier as String), type.conforms(to: .image),
+                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+                  let width = props[kCGImagePropertyPixelWidth as String] as? NSNumber,
+                  let height = props[kCGImagePropertyPixelHeight as String] as? NSNumber,
+                  width.doubleValue > 0, height.doubleValue > 0,
+                  width.doubleValue * height.doubleValue <= 60_000_000 else { return }
+            UIPasteboard.general.setItems([[type.identifier: data]])
+            playTapFeedback()
+
         case "copy":
             guard let text = body["text"] as? String,
                   !text.isEmpty, text.utf8.count <= 1_000_000 else { return }
@@ -492,7 +507,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         pasteInProgress = true
         // Access the clipboard only in response to this button press.
-        let providers = UIPasteboard.general.itemProviders
+        let providers = ClipboardPayload.providersForPasteboard(UIPasteboard.general)
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.pasteInProgress = false }
@@ -625,26 +640,45 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 completion(Data("clipboard file bytes".utf8), nil)
                 return nil
             }
-            UIPasteboard.general.setItemProviders([text, image, file], localOnly: true,
-                                                  expirationDate: Date().addingTimeInterval(120))
+            let imageOnly = ProcessInfo.processInfo.arguments.contains("--clipboard-image-alias-test")
+            if imageOnly {
+                // Real pasteboard dictionary: one image with a competing text URL.
+                UIPasteboard.general.setItems([[UTType.png.identifier: png,
+                    UTType.utf8PlainText.identifier: "https://example.invalid/image.png"]],
+                    options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+            } else {
+                UIPasteboard.general.setItemProviders([text, image, file], localOnly: true,
+                                                      expirationDate: Date().addingTimeInterval(120))
+            }
             let fixture = """
             <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
             <body style="font:20px -apple-system;padding:16px">
             <div id="prompt-textarea" contenteditable="true" role="textbox" aria-label="Composer" style="border:1px solid #999;min-height:80px">Draft: </div>
             <p id="text-result">Waiting for text</p><p id="file-result">Waiting for files</p>
+            <input id="upload-files" type="file" multiple hidden>
+            <input id="upload-photos" type="file" accept="image/*" multiple hidden>
+            <input type="file" accept="image/*" capture="environment" hidden>
             <script>
               const editor=document.getElementById('prompt-textarea');
               document.execCommand=()=>false;
               editor.addEventListener('input',()=>{document.getElementById('text-result').textContent=editor.textContent.includes('Native clipboard text')?'Text pasted':'Wrong text'});
-              editor.addEventListener('paste',async e=>{
-                const files=Array.from(e.clipboardData.files);
-                if(!files.length)return;
-                e.preventDefault();
+              // Simulate an editor which cancels paste but does NOT attach files.
+              editor.addEventListener('paste',e=>{if(e.clipboardData.files.length)e.preventDefault()});
+              const receive=async e=>{
+                const files=Array.from(e.target.files);
                 const picture=files.find(f=>f.type==='image/png');
                 const note=files.find(f=>f.name==='clipboard-note.txt');
-                const correct=picture && picture.size>0 && note && (await note.text())==='clipboard file bytes';
-                document.getElementById('file-result').textContent=correct?'Image and file pasted':'Wrong file payload';
-              });
+                const result=document.getElementById('file-result');
+                const bytes=picture?new Uint8Array(await picture.arrayBuffer()):[];
+                const validPNG=bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71;
+                if(validPNG && files.length===1 && editor.textContent==='Draft: ' && e.target.id==='upload-photos') {
+                  result.textContent='Image pasted without URL';
+                } else if(validPNG && note && (await note.text())==='clipboard file bytes' && e.target.id==='upload-files') {
+                  result.textContent='Image and file pasted';
+                } else result.textContent='Wrong file payload';
+              };
+              document.getElementById('upload-files').addEventListener('change',receive);
+              document.getElementById('upload-photos').addEventListener('change',receive);
             </script></body></html>
             """
             webView.loadHTMLString(fixture, baseURL: home)
@@ -1378,9 +1412,21 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       };
       const writeNativeClipboardItems = async items => {
         const item = Array.from(items || [])[0];
-        if (!item || !Array.from(item.types || []).includes('text/plain')) {
-          throw new TypeError('Only plain text can be copied from this page.');
+        if (!item) throw new TypeError('No clipboard item.');
+        const types = Array.from(item.types || []);
+        const imageType = types.find(type=>type.startsWith('image/'));
+        if (imageType) {
+          // Preserve the image even when ClipboardItem also contains text/URL.
+          if (!(navigator.userActivation?.isActive || performance.now()-lastFileGesture<1500)) {
+            throw new Error('Image copy requires a user action.');
+          }
+          const blob = await item.getType(imageType);
+          if (!blob.size || blob.size>maxImageBytes) throw new Error('Image is too large.');
+          const base64 = await readImage(blob);
+          if (!postNative({type:'copyImage',base64})) throw new Error('Native clipboard is unavailable.');
+          return;
         }
+        if (!types.includes('text/plain')) throw new TypeError('Unsupported clipboard type.');
         const blob = await item.getType('text/plain');
         return writeNativeClipboard(await blob.text());
       };
@@ -1589,29 +1635,48 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             transfer.items.add(new File([bytes],item.name,{type:item.mime}));
           }
           if (transfer.files.length !== files.length || !focusPasteEditor(editor)) return false;
-          // Allow the site's paste/attachment handler to consume the file payload.
-          if (dispatchPaste(editor,transfer)) return true;
-          // If the paste handler did not claim it, use an unambiguous file input
-          // associated with the composer, never unrelated fields elsewhere on the page.
-          let parent = editor;
-          for (let depth=0; parent && depth<6; depth++,parent=parent.parentElement) {
-            if (parent.matches('main,body,html,[role="main"]')) break;
-            const inputs = Array.from(parent.querySelectorAll('input[type="file"]:not([disabled])'));
-            const compatible = inputs.filter(input => {
-              if (files.length>1 && !input.multiple) return false;
-              const accepted = input.accept.toLowerCase().split(',').map(x=>x.trim()).filter(Boolean);
-              return !accepted.length || files.every(file=>accepted.some(a=>a==='*/*' ||
-                (a.startsWith('.') ? file.name.toLowerCase().endsWith(a) :
-                a.endsWith('/*') ? file.mime.toLowerCase().startsWith(a.slice(0,-1)) : file.mime.toLowerCase()===a)));
-            });
-            if (compatible.length===1) {
-              compatible[0].files = transfer.files;
-              compatible[0].dispatchEvent(new Event('input',{bubbles:true}));
-              compatible[0].dispatchEvent(new Event('change',{bubbles:true}));
-              return true;
-            }
-            if (compatible.length>1) return false;
+          // Prefer ChatGPT's actual upload input. A rich editor can cancel a
+          // synthetic paste without handling its files, so cancellation alone
+          // is not proof of an upload. Multiple mobile inputs are normal.
+          const allImages = files.every(file=>file.mime.startsWith('image/'));
+          const compatible = input => {
+            if (!input || input.disabled || input.hasAttribute('capture') ||
+                (files.length>1 && !input.multiple)) return false;
+            const accepted = (input.accept || '').toLowerCase().split(',').map(x=>x.trim()).filter(Boolean);
+            return !accepted.length || files.every(file=>accepted.some(a=>a==='*/*' ||
+              (a.startsWith('.') ? file.name.toLowerCase().endsWith(a) :
+              a.endsWith('/*') ? file.mime.toLowerCase().startsWith(a.slice(0,-1)) : file.mime.toLowerCase()===a)));
+          };
+          const known = allImages ? ['input#upload-photos[type="file"]','input#upload-files[type="file"]']
+                                 : ['input#upload-files[type="file"]'];
+          let chosen = null;
+          for (const selector of known) {
+            const inputs = Array.from(document.querySelectorAll(selector)).filter(compatible);
+            if (inputs.length===1) { chosen=inputs[0]; break; }
           }
+          if (!chosen) {
+            // Limit the generic search to the active composer's form/nearby DOM.
+            let parent = editor.parentElement;
+            for (let depth=0; parent && depth<8; depth++,parent=parent.parentElement) {
+              if (parent.matches('main,body,html,[role="main"]')) break;
+              const candidates = Array.from(parent.querySelectorAll('input[type="file"]')).filter(compatible);
+              // Prefer unrestricted multi-file controls, avoiding camera capture.
+              const general = candidates.filter(input=>!input.accept.trim());
+              const photo = candidates.filter(input=>input.accept.trim().toLowerCase()==='image/*');
+              if (allImages && photo.length===1) { chosen=photo[0]; break; }
+              if (general.length===1) { chosen=general[0]; break; }
+              if (candidates.length===1) { chosen=candidates[0]; break; }
+            }
+          }
+          if (chosen) {
+            chosen.files = transfer.files;
+            if (chosen.files.length !== files.length) return false;
+            chosen.dispatchEvent(new Event('input',{bubbles:true}));
+            chosen.dispatchEvent(new Event('change',{bubbles:true}));
+            return true;
+          }
+          // Only use paste when no actual upload input can be identified.
+          if (dispatchPaste(editor,transfer)) return true;
           return false;
         } catch (_) { return false; }
       };
