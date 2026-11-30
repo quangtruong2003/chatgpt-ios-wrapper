@@ -159,5 +159,47 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   assert.equal(click(linked).defaultPrevented,true);
   assert.equal(messages.at(-1).type,'openURL');
   assert.equal(fetchCalls,2);
-  console.log('Download, external link, native image bridge, fallback, copy/share, composer focus and haptic regression checks: PASS');
+  // The production paste helper must preserve text/selection and never submit.
+  const paste=sandbox.window.__chatWrapper.pasteText;
+  let field=editor, inputEvents=0, nativeInsert=false;
+  Object.assign(editor,{
+    tagName:'TEXTAREA',isContentEditable:false,value:'Hello world',selectionStart:6,selectionEnd:11,
+    getAttribute:()=>null,
+    setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;},
+    setRangeText(text,start,end){this.value=this.value.slice(0,start)+text+this.value.slice(end);this.selectionStart=this.selectionEnd=start+text.length;},
+    dispatchEvent(e){assert.equal(e.type,'input');inputEvents++;}
+  });
+  sandbox.InputEvent=class{constructor(type,options){this.type=type;Object.assign(this,options);}};
+  sandbox.document.querySelector=()=>field;
+  sandbox.document.execCommand=(cmd,_ui,text)=>{
+    if(cmd!=='insertText'||!nativeInsert)return false;
+    editor.setRangeText(text,editor.selectionStart,editor.selectionEnd);
+    inputEvents++;return true;
+  };
+  assert.equal(paste('Việt Nam'),true);
+  assert.equal(editor.value,'Hello Việt Nam');
+  assert.equal(inputEvents,1);
+  nativeInsert=true;
+  assert.equal(paste(' <tag>'),true);
+  assert.equal(editor.value,'Hello Việt Nam <tag>');
+  assert.equal(inputEvents,2);
+  editor.readOnly=true;
+  assert.equal(paste('blocked'),false);
+  editor.readOnly=false;
+  assert.equal(paste(''),false);
+  assert.equal(paste('x'.repeat(1000001)),false);
+  field=null;
+  assert.equal(paste('no editor'),false);
+  field=editor;
+  editor.isContentEditable=true;editor.tagName='DIV';
+  const end={};
+  const range={startContainer:end,endContainer:end,selectNodeContents(){},collapse(){}};
+  editor.contains=node=>node===end;
+  sandbox.window.getSelection=()=>({rangeCount:1,getRangeAt:()=>range});
+  nativeInsert=false;
+  assert.equal(paste('no unsafe DOM fallback'),false);
+  nativeInsert=true;
+  assert.equal(paste(' plain'),true);
+  assert.equal(editor.value,'Hello Việt Nam <tag> plain');
+  console.log('Download, links, image preview, copy/share, composer focus, haptic and paste regression checks: PASS');
 })().catch(error => {console.error(error); process.exitCode = 1;});

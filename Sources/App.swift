@@ -34,6 +34,8 @@ final class BrowserStatus: ObservableObject {
     @Published var downloadCount = 0
     @Published var downloadProgress: Double?
     @Published var imageLoading = false
+    @Published var canGoBack = false
+    @Published var capturingScreenshot = false
     @Published var notice: String?
     @Published var isOffline = false
 }
@@ -81,7 +83,15 @@ struct BrowserScreen: View {
             }
         }
         .overlay {
-            FloatingReloadControl { browser.reloadFromControl() }
+            FloatingReloadControl(
+                reload: { browser.reloadFromControl() },
+                back: { browser.goBackFromControl() },
+                screenshot: { browser.captureFromControl() },
+                paste: { browser.pasteFromControl() },
+                share: { browser.sharePageFromControl() },
+                canBack: status.canGoBack,
+                capturing: status.capturingScreenshot
+            )
         }
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
@@ -214,6 +224,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var restoring: URL?
     private var observation: NSKeyValueObservation?
     private var progressObservation: NSKeyValueObservation?
+    private var backObservation: NSKeyValueObservation?
     private var progressTask: DispatchWorkItem?
     private var activeNavigation: WKNavigation?
     private var failedURL: URL?
@@ -259,6 +270,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         webView.allowsBackForwardNavigationGestures = true
         observation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async { self?.remember() }
+        }
+        backObservation = webView.observe(\.canGoBack, options: [.initial, .new]) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.status.canGoBack = self.webView.canGoBack
+            }
         }
         networkMonitor.pathUpdateHandler = { [weak self] path in
             let offline = path.status != .satisfied
@@ -436,6 +453,68 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         lastHapticAt = now
         tapFeedback.impactOccurred()
         tapFeedback.prepare()
+    }
+
+    func goBackFromControl() {
+        guard webView.canGoBack else { return }
+        webView.endEditing(true)
+        _ = webView.goBack()
+    }
+
+    func pasteFromControl() {
+        guard Self.route(webView.url) != nil, status.failure == nil, !terminated else {
+            status.notice = NSLocalizedString("Unable to paste into the message field.", comment: "")
+            return
+        }
+        // Clipboard is read only on an explicit toolbar tap; never monitored or saved.
+        guard let text = UIPasteboard.general.string, !text.isEmpty else {
+            status.notice = NSLocalizedString("Clipboard has no text.", comment: "")
+            return
+        }
+        guard text.utf8.count <= 1_000_000 else {
+            status.notice = NSLocalizedString("Clipboard text is too large.", comment: "")
+            return
+        }
+        webView.callAsyncJavaScript(
+            "return window.__chatWrapper?.pasteText(text) === true;",
+            arguments: ["text": text], in: nil, contentWorld: .page
+        ) { [weak self] result in
+            guard let self else { return }
+            if case .success(let value) = result, (value as? Bool) == true { return }
+            self.status.notice = NSLocalizedString("Unable to paste into the message field.", comment: "")
+        }
+    }
+
+    func sharePageFromControl() {
+        // Share only the current safe route, never authentication query strings.
+        guard let url = Self.route(webView.url) else {
+            status.notice = NSLocalizedString("No page to share.", comment: "")
+            return
+        }
+        presentShareSheet(items: [url])
+    }
+
+    func captureFromControl() {
+        guard !status.capturingScreenshot else { return }
+        guard webView.window != nil, !webView.bounds.isEmpty,
+              status.failure == nil, !terminated else {
+            status.notice = NSLocalizedString("Unable to capture screenshot.", comment: "")
+            return
+        }
+        status.capturingScreenshot = true
+        let config = WKSnapshotConfiguration()
+        config.rect = webView.bounds
+        config.afterScreenUpdates = true
+        webView.takeSnapshot(with: config) { [weak self] image, error in
+            guard let self else { return }
+            self.status.capturingScreenshot = false
+            guard error == nil, let image else {
+                self.status.notice = NSLocalizedString("Unable to capture screenshot.", comment: "")
+                return
+            }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            self.presentShareSheet(items: [image])
+        }
     }
 
     func reloadFromControl() {
@@ -1296,7 +1375,50 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         return best || document.scrollingElement;
       };
+      // Only the explicitly requested plain text is inserted; no submit or HTML injection.
+      const pasteText = text => {
+        if (location.protocol && location.protocol !== 'https:') return false;
+        if (typeof text !== 'string' || !text.length || text.length > 1000000) return false;
+        const editor = document.querySelector('#prompt-textarea,textarea[name="prompt"]');
+        if (!editor || editor.disabled || editor.readOnly || editor.getAttribute('aria-disabled') === 'true') return false;
+        const editable = editor.isContentEditable;
+        const textarea = editor.tagName === 'TEXTAREA';
+        if (!editable && !textarea) return false;
+        suppressFocusUntil = 0;
+        try {
+          if (editable) {
+            const selection = window.getSelection();
+            if (!selection) return false;
+            const inside = selection.rangeCount > 0 &&
+              editor.contains(selection.getRangeAt(0).startContainer) &&
+              editor.contains(selection.getRangeAt(0).endContainer);
+            editor.focus({preventScroll:true});
+            if (!inside || !selection.rangeCount ||
+                !editor.contains(selection.getRangeAt(0).startContainer) ||
+                !editor.contains(selection.getRangeAt(0).endContainer)) {
+              const range = document.createRange();
+              range.selectNodeContents(editor);
+              range.collapse(false);
+              selection.removeAllRanges();
+              selection.addRange(range);
+            }
+          } else {
+            const start = editor.selectionStart ?? editor.value.length;
+            const end = editor.selectionEnd ?? start;
+            editor.focus({preventScroll:true});
+            editor.setSelectionRange(start,end);
+          }
+          // WebKit insertText preserves the editor's native input/undo pipeline.
+          if (document.execCommand('insertText',false,text)) return true;
+          // Do not mutate a rich-text editor directly; its model may be out of sync.
+          if (!textarea) return false;
+          editor.setRangeText(text,editor.selectionStart,editor.selectionEnd,'end');
+          editor.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:text}));
+          return true;
+        } catch (_) { return false; }
+      };
       window.__chatWrapper = {
+        pasteText,
         position: () => find()?.scrollTop || 0,
         restore: y => {
           const path = location.pathname;

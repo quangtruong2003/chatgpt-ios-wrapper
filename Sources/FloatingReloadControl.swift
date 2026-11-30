@@ -1,87 +1,100 @@
 import SwiftUI
 import UIKit
 
-/// A single floating reload affordance. Drag and tap are mutually exclusive,
-/// and the drag uses global coordinates so moving the control cannot distort its gesture.
+/// Five actions in one compact floating capsule. Each cell has an exclusive
+/// drag/tap recognizer: moving any cell never invokes its action.
 struct FloatingReloadControl: View {
     let reload: () -> Void
+    let back: () -> Void
+    let screenshot: () -> Void
+    let paste: () -> Void
+    let share: () -> Void
+    let canBack: Bool
+    let capturing: Bool
 
     @AppStorage("floatingReloadX") private var storedX = 1.0
     @AppStorage("floatingReloadY") private var storedY = 0.60
+    @AppStorage("floatingToolbarExpanded") private var expanded = false
     @GestureState private var dragOffset: CGSize = .zero
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private let diameter: CGFloat = 48
-    private let margin: CGFloat = 8
+    private let width: CGFloat = 44
+    private let margin: CGFloat = 6
 
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
-            let inset = diameter / 2 + margin
-            let travelX = max(0, size.width - 2 * inset)
-            let travelY = max(0, size.height - 2 * inset)
-            let origin = CGPoint(
-                x: min(inset, size.width / 2) + travelX * CGFloat(clamp(storedX)),
-                y: min(inset, size.height / 2) + travelY * CGFloat(clamp(storedY))
+            let rowHeight = min(40, max(24, (size.height - 2 * margin - 8) / 6))
+            let height = expanded ? rowHeight * 6 + 8 : 44
+            let layout = FloatingToolbarLayout(
+                width: Double(size.width), height: Double(size.height),
+                panelWidth: Double(width), panelHeight: Double(height), margin: Double(margin)
             )
-            let displayed = CGPoint(
-                x: bounded(origin.x + dragOffset.width, length: size.width, inset: inset),
-                y: bounded(origin.y + dragOffset.height, length: size.height, inset: inset)
-            )
-
-            Circle()
-                .fill(.ultraThinMaterial)
-                .overlay {
-                    Circle().strokeBorder(.white.opacity(0.20), lineWidth: 1)
+            let origin = layout.position(x: storedX, y: storedY)
+            let point = layout.bounded(x: origin.x + Double(dragOffset.width),
+                                       y: origin.y + Double(dragOffset.height))
+            VStack(spacing: 0) {
+                if expanded {
+                    cell("arrow.clockwise", "Reload page", height: rowHeight, enabled: true, layout: layout, action: reload)
+                    cell("clipboard", "Paste text", height: rowHeight, enabled: true, layout: layout, action: paste)
+                    cell("camera.viewfinder", "Capture screenshot", height: rowHeight, enabled: !capturing, layout: layout, action: screenshot)
+                    cell("chevron.left", "Go back", height: rowHeight, enabled: canBack, layout: layout, action: back)
+                    cell("square.and.arrow.up", "Share current page", height: rowHeight, enabled: true, layout: layout, action: share)
+                    Divider().padding(.horizontal, 9)
+                        .frame(height: 1)
+                    cell("chevron.up.2", "Collapse toolbar", height: rowHeight - 1, enabled: true, layout: layout, action: toggle)
+                } else {
+                    cell("ellipsis", "Expand toolbar", height: 44, enabled: true, layout: layout, action: toggle)
                 }
-                .overlay {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.primary)
-                }
-                .frame(width: diameter, height: diameter)
-                .shadow(color: .black.opacity(0.28), radius: 4, x: 0, y: 2)
-                .contentShape(Circle())
-                .position(displayed)
-                .gesture(
-                    DragGesture(minimumDistance: 8, coordinateSpace: .global)
-                        .updating($dragOffset) { value, state, _ in
-                            state = value.translation
-                        }
-                        .exclusively(before: TapGesture())
-                        .onEnded { result in
-                            switch result {
-                            case .first(let drag):
-                                if travelX > 0 {
-                                    storedX = clamp(Double((origin.x + drag.translation.width - inset) / travelX))
-                                }
-                                if travelY > 0 {
-                                    storedY = clamp(Double((origin.y + drag.translation.height - inset) / travelY))
-                                }
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            case .second:
-                                activate()
-                            }
-                        }
-                )
-                .accessibilityLabel(Text(NSLocalizedString("Reload page", comment: "")))
-                .accessibilityHint(Text(NSLocalizedString("Drag to move; tap to reload", comment: "")))
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { activate() }
+            }
+            .padding(.vertical, expanded ? 4 : 0)
+            .frame(width: width, height: height)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay { Capsule().strokeBorder(.white.opacity(0.20), lineWidth: 1).allowsHitTesting(false) }
+            .shadow(color: .black.opacity(0.25), radius: 4, x: 0, y: 2)
+            .position(x: CGFloat(point.x), y: CGFloat(point.y))
         }
     }
 
-    private func activate() {
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        reload()
+    private func cell(_ symbol: String, _ label: String, height: CGFloat, enabled: Bool,
+                      layout: FloatingToolbarLayout, action: @escaping () -> Void) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(Color.primary.opacity(enabled ? 1 : 0.30))
+            .frame(width: width, height: height)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                    .updating($dragOffset) { value, state, _ in state = value.translation }
+                    .exclusively(before: TapGesture())
+                    .onEnded { result in
+                        switch result {
+                        case .first(let drag):
+                            let next = layout.moved(x: storedX, y: storedY,
+                                dx: Double(drag.translation.width), dy: Double(drag.translation.height))
+                            storedX = next.x
+                            storedY = next.y
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        case .second:
+                            activate(enabled: enabled, action: action)
+                        }
+                    }
+            )
+            .accessibilityLabel(Text(NSLocalizedString(label, comment: "")))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityValue(Text(enabled ? "" : NSLocalizedString("Unavailable", comment: "")))
+            .accessibilityAction { activate(enabled: enabled, action: action) }
     }
 
-    private func clamp(_ value: Double) -> Double {
-        guard value.isFinite else { return 0.5 }
-        return min(1, max(0, value))
+    private func activate(enabled: Bool, action: () -> Void) {
+        guard enabled else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        action()
     }
 
-    private func bounded(_ value: CGFloat, length: CGFloat, inset: CGFloat) -> CGFloat {
-        let edge = min(inset, length / 2)
-        return min(length - edge, max(edge, value))
+    private func toggle() {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+            expanded.toggle()
+        }
     }
 }

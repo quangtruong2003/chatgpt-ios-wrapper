@@ -16,6 +16,16 @@ jobs:
           set -euo pipefail
           swiftc Sources/ImagePreviewFile.swift tests/ImagePreviewFileTest.swift -o "$RUNNER_TEMP/image-preview-test"
           "$RUNNER_TEMP/image-preview-test"
+      - name: Test floating toolbar geometry
+        run: |
+          set -euo pipefail
+          swiftc Sources/FloatingToolbarLayout.swift tests/FloatingToolbarLayoutTest.swift -o "$RUNNER_TEMP/toolbar-test"
+          "$RUNNER_TEMP/toolbar-test"
+      - name: Test toolbar with real WebKit
+        run: |
+          set -euo pipefail
+          swiftc -parse-as-library tests/ToolbarWebKitTest.swift -o "$RUNNER_TEMP/toolbar-webkit-test"
+          "$RUNNER_TEMP/toolbar-webkit-test"
       - name: Prepare project
         run: |
           xcodebuild -version

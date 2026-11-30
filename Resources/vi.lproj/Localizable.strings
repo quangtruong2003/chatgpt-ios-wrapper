@@ -24,3 +24,18 @@
 
 "Opening image…" = "Đang mở ảnh…";
 "Unable to preview this image." = "Không thể xem trước ảnh này.";
+
+"Go back" = "Quay lại";
+"Capture screenshot" = "Chụp màn hình";
+"Share current page" = "Chia sẻ trang hiện tại";
+"Collapse toolbar" = "Thu gọn thanh công cụ";
+"Expand toolbar" = "Mở thanh công cụ";
+"No page to share." = "Không có trang để chia sẻ.";
+"Unable to capture screenshot." = "Không thể chụp màn hình.";
+
+"Paste text" = "Dán văn bản";
+"Unable to paste into the message field." = "Không thể dán vào ô nhập tin nhắn.";
+"Clipboard has no text." = "Clipboard không có văn bản.";
+"Clipboard text is too large." = "Văn bản trong clipboard quá dài.";
+
+"Unavailable" = "Không khả dụng";

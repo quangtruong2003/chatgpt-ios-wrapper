@@ -1,0 +1,106 @@
+import AppKit
+import WebKit
+import Foundation
+
+@main
+@MainActor
+struct ToolbarWebKitTest {
+    enum Failure: Error { case timeout(String), assertion(String) }
+
+    static func wait(_ label: String, _ predicate: () -> Bool) throws {
+        let deadline = Date().addingTimeInterval(20)
+        while !predicate() {
+            guard Date() < deadline else { throw Failure.timeout(label) }
+            _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.025))
+        }
+    }
+
+    static func js(_ web: WKWebView, _ code: String, arguments: [String: Any] = [:]) throws -> Any {
+        var result: Result<Any, Error>?
+        web.callAsyncJavaScript(code, arguments: arguments, in: nil, contentWorld: .page) { result = $0 }
+        try wait("JavaScript") { result != nil }
+        return try result!.get()
+    }
+
+    static func require(_ condition: Bool, _ label: String) throws {
+        guard condition else { throw Failure.assertion(label) }
+    }
+
+    static func main() throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let swift = try String(contentsOfFile: "Sources/App.swift", encoding: .utf8)
+        guard let first = swift.range(of: "private static let pageScript = \"\"\"\n"),
+              let last = swift.range(of: "\n    \"\"\"", range: first.upperBound..<swift.endIndex) else {
+            throw Failure.assertion("Cannot locate production page script")
+        }
+        // The fixture is local, not a real account. Only relax the production origin
+        // checks in this test copy; all composer logic remains the actual source.
+        let script = String(swift[first.upperBound..<last.lowerBound])
+            .replacingOccurrences(of: "\\\\", with: "\\")
+            .replacingOccurrences(of: "if (location.hostname !== 'chatgpt.com') return;", with: "")
+            .replacingOccurrences(of: "if (location.protocol && location.protocol !== 'https:') return false;", with: "")
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.addUserScript(WKUserScript(source:script,injectionTime:.atDocumentEnd,forMainFrameOnly:true))
+        let web = WKWebView(frame:NSRect(x:0,y:0,width:390,height:680),configuration:config)
+        let window = NSWindow(contentRect:web.frame,styleMask:[.titled,.closable],backing:.buffered,defer:false)
+        window.contentView = web
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let one = folder.appendingPathComponent("one.html")
+        let two = folder.appendingPathComponent("two.html")
+        let fixture = """
+        <!doctype html><html><body style="background:white">
+        <main><div id="prompt-textarea" contenteditable="true" style="font:24px sans-serif">Hello world</div></main>
+        <script>window.inputs=0; document.addEventListener('input',()=>window.inputs++);</script>
+        </body></html>
+        """
+        try fixture.write(to:one,atomically:true,encoding:.utf8)
+        try "<html><body>Second page</body></html>".write(to:two,atomically:true,encoding:.utf8)
+        let delegate = LoadDelegate()
+        web.navigationDelegate = delegate
+        web.loadFileURL(one,allowingReadAccessTo:folder)
+        try wait("first page") { delegate.finished }
+        try require((try js(web,"return typeof window.__chatWrapper?.pasteText === 'function'") as? Bool) == true,"Production paste helper is present")
+        _ = try js(web,"const e=document.querySelector('#prompt-textarea'); e.focus(); const r=document.createRange(); r.setStart(e.firstChild,6); r.setEnd(e.firstChild,11); const s=getSelection(); s.removeAllRanges(); s.addRange(r); return true;")
+        let inserted = try js(web,"return window.__chatWrapper.pasteText(text);",arguments:["text":"Việt Nam <b>"])
+        try require((inserted as? Bool) == true,"WebKit insertText")
+        let value = try js(web,"return document.querySelector('#prompt-textarea').textContent;") as? String
+        try require(value == "Hello Việt Nam <b>","Preserves selection and literal text")
+        try require((try js(web,"return window.inputs > 0 && !document.querySelector('#prompt-textarea b');") as? Bool) == true,"Input event and no HTML insertion")
+
+        let snapshot = WKSnapshotConfiguration()
+        snapshot.rect = web.bounds
+        snapshot.afterScreenUpdates = true
+        var image: NSImage?
+        var snapshotFinished = false
+        var snapshotError: Error?
+        web.takeSnapshot(with:snapshot) { value,error in
+            image=value; snapshotError=error; snapshotFinished=true
+        }
+        try wait("WebKit snapshot") { snapshotFinished }
+        if let snapshotError { throw snapshotError }
+        try require((image?.size.width ?? 0)>0 && (image?.size.height ?? 0)>0,"Snapshot has valid dimensions")
+
+        delegate.finished=false
+        web.loadFileURL(two,allowingReadAccessTo:folder)
+        try wait("second page") { delegate.finished }
+        try require(web.canGoBack,"Back history is available")
+        delegate.finished=false
+        web.goBack()
+        try wait("back navigation") { delegate.finished }
+        try require(web.url?.lastPathComponent == "one.html","Back returns to previous page")
+        print("Real macOS WKWebView: rich-text paste, input events, screenshot, and back history: PASS")
+    }
+}
+
+@MainActor
+final class LoadDelegate: NSObject, WKNavigationDelegate {
+    var finished=false
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finished=true }
+}
