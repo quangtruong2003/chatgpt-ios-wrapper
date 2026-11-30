@@ -516,9 +516,22 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         _ = webView.goBack()
     }
 
+    // Attachment operations use a canonical web route, including temporary-chat
+    // mode. Do not compare decoded URL.path to an encoded JS pathname.
+    private static func attachmentRoute(_ url: URL?) -> URL? {
+        guard let route = Self.route(url),
+              var components = URLComponents(url: route, resolvingAgainstBaseURL: false) else { return nil }
+        if components.percentEncodedPath.isEmpty { components.percentEncodedPath = "/" }
+        if let url, let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+           let temporary = items.first(where: { $0.name == "temporary-chat" }) {
+            components.queryItems = [temporary]
+        }
+        return components.url
+    }
+
     func pasteFromControl() {
         guard !status.pasting, cameraToken == nil else { return }
-        guard let route = Self.route(webView.url), status.failure == nil, !terminated else {
+        guard let route = Self.attachmentRoute(webView.url), status.failure == nil, !terminated else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return
         }
@@ -530,7 +543,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             defer { self.status.pasting = false }
             do {
                 let payload = try await ClipboardPayload.read(providers)
-                guard Self.route(self.webView.url) == route, !self.terminated else {
+                guard Self.attachmentRoute(self.webView.url) == route, !self.terminated else {
                     UINotificationFeedbackGenerator().notificationOccurred(.error)
                     return
                 }
@@ -542,14 +555,26 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     private func deliverClipboardPayload(_ payload: ClipboardPayload.Payload, route: URL) async throws {
-        guard Self.route(webView.url) == route, !terminated, status.failure == nil else { return }
+        guard Self.attachmentRoute(webView.url) == route, !terminated, status.failure == nil else { return }
         let result: Any = try await withCheckedThrowingContinuation { continuation in
             webView.callAsyncJavaScript(
                 """
-                if (location.origin !== 'https://chatgpt.com' || location.pathname !== path) return 'page-changed';
-                return window.__chatWrapper?.pasteClipboard(text, files) ?? 'bridge-unavailable';
+                const sameRoute = () => location.origin === 'https://chatgpt.com' &&
+                    location.pathname === path &&
+                    (new URLSearchParams(location.search).get('temporary-chat') ?? '') === temporary;
+                if (!sameRoute()) return 'page-changed';
+                // A new document can be between navigation and script injection.
+                // Retry only before handing bytes to the bridge, never after dispatch.
+                for (let attempt=0; attempt<20; attempt++) {
+                    if (!sameRoute()) return 'page-changed';
+                    if (typeof window.__chatWrapper?.pasteClipboard === 'function')
+                        return await window.__chatWrapper.pasteClipboard(text, files);
+                    await new Promise(resolve=>setTimeout(resolve,50));
+                }
+                return 'bridge-unavailable';
                 """,
-                arguments: ["path": route.path.isEmpty ? "/" : route.path,
+                arguments: ["path": URLComponents(url: route, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? "/",
+                            "temporary": URLComponents(url: route, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "temporary-chat" })?.value ?? "",
                             "text": payload.text, "files": payload.files],
                 in: nil, in: .page
             ) { result in continuation.resume(with: result) }
@@ -582,7 +607,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func beginQuickCamera(on surface: BrowserSurfaceView) {
         guard cameraToken == nil, !status.pasting, status.failure == nil, !terminated,
-              let route = Self.route(webView.url) else { return }
+              let route = Self.attachmentRoute(webView.url) else { return }
         let token = UUID()
         cameraToken = token
         cameraStartedAt = ProcessInfo.processInfo.systemUptime
@@ -627,7 +652,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             }
             camera.start(orientation: self.cameraOrientation, preparePreview: { [weak self, weak camera] in
                 guard let self, let camera, self.cameraToken == token,
-                      Self.route(self.webView.url) == route,
+                      Self.attachmentRoute(self.webView.url) == route,
                       UIApplication.shared.applicationState == .active,
                       let surface = self.cameraSurface else { return false }
                 surface.showCameraPreview(session: camera.session, orientation: self.cameraOrientation, ready: false)
@@ -653,7 +678,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         Task { @MainActor [weak self] in
             for _ in 0..<120 {
                 guard let self, self.cameraToken == token else { return }
-                guard Self.route(self.webView.url) == route, UIApplication.shared.applicationState == .active else {
+                guard Self.attachmentRoute(self.webView.url) == route, UIApplication.shared.applicationState == .active else {
                     self.cancelQuickCamera()
                     return
                 }
@@ -675,7 +700,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func finishQuickCamera(capture: Bool) {
         guard let token = cameraToken, let route = cameraRoute else { return }
-        guard capture, cameraReady, Self.route(webView.url) == route,
+        guard capture, cameraReady, Self.attachmentRoute(webView.url) == route,
               !terminated, status.failure == nil else { cancelQuickCamera(); return }
         cameraReady = false
         cameraCapturing = true
@@ -703,7 +728,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         cancelQuickCamera()
         guard let data, !data.isEmpty, data.count <= ClipboardPayload.maxBytes,
               UIApplication.shared.applicationState == .active,
-              Self.route(webView.url) == route, !terminated, status.failure == nil,
+              Self.attachmentRoute(webView.url) == route, !terminated, status.failure == nil,
               !status.pasting else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return
@@ -810,14 +835,15 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             <body style="font:20px -apple-system;padding:16px">
             <div id="prompt-textarea" contenteditable="true" style="min-height:60px">Keep draft</div>
             <p id="camera-result">Waiting for camera</p>
+            <button id="new-chat-test">Start new chat</button>
             <input id="upload-photos" type="file" accept="image/*" multiple hidden>
             <script>
             let count=0;
-            document.getElementById('upload-photos').addEventListener('change',async e=>{
+            const receive=async e=>{
               const file=e.target.files[0];
               const bytes=file?new Uint8Array(await file.arrayBuffer()):[];
               if(file?.type==='image/jpeg' && bytes[0]===255 && bytes[1]===216 &&
-                 document.getElementById('prompt-textarea').textContent==='Keep draft'){
+                 document.querySelector('[contenteditable]:not([hidden])').textContent==='Keep draft'){
                 const image=new Image();
                 const url=URL.createObjectURL(file);
                 image.onload=()=>{
@@ -831,6 +857,25 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 image.onerror=()=>{URL.revokeObjectURL(url);document.getElementById('camera-result').textContent='Invalid JPEG'};
                 image.src=url;
               }
+            };
+            document.getElementById('upload-photos').addEventListener('change',receive);
+            document.getElementById('new-chat-test').addEventListener('click',e=>{
+                document.getElementById('prompt-textarea').hidden=true;
+                document.getElementById('upload-photos').remove();
+                const form=document.createElement('form');
+                form.innerHTML='<div contenteditable="true" role="textbox" style="min-height:60px">Keep draft</div><button type="button" id="composer-plus-btn">+</button>';
+                document.body.append(form);
+                form.querySelector('button').addEventListener('click',()=>{
+                    const field=form.querySelector('[contenteditable]');
+                    field.replaceWith(field.cloneNode(true));
+                    setTimeout(()=>{
+                        const input=document.createElement('input');
+                        input.type='file';input.accept='image/*';input.hidden=true;
+                        input.addEventListener('change',receive);
+                        document.body.append(input);
+                    },150);
+                },{once:true});
+                e.target.textContent='New chat ready';
             });
             </script></body></html>
             """
@@ -1805,19 +1850,43 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       };
       // Native clipboard payloads are delivered only after a user presses Paste.
       // Never access the actual system clipboard from page JavaScript.
+      // ChatGPT is a SPA: new, existing and temporary chats can use different
+      // composer layouts. Resolve the current visible editor, never cache a DOM node.
+      const editorSelectors = [
+        '#prompt-textarea[contenteditable="true"],#prompt-textarea textarea,textarea#prompt-textarea,#prompt-textarea [contenteditable="true"]',
+        '#prompt-textarea,textarea[name="prompt"]',
+        '[data-testid="composer"] [contenteditable="true"],[data-testid="composer"] textarea,form .ProseMirror[contenteditable="true"]',
+        'form [contenteditable="true"][role="textbox"],form textarea',
+        'main [contenteditable="true"][role="textbox"],main .ProseMirror[contenteditable="true"]'
+      ];
+      const visible = element => !!element && element.isConnected !== false &&
+        !element.closest?.('[hidden],[inert],[aria-hidden="true"]') &&
+        (!element.getClientRects || element.getClientRects().length>0) &&
+        (!window.getComputedStyle || window.getComputedStyle(element).visibility==='visible');
+      const isPasteEditor = candidate => visible(candidate) && !candidate.disabled && !candidate.readOnly &&
+        candidate.getAttribute('aria-disabled')!=='true' &&
+        (candidate.isContentEditable || candidate.tagName==='TEXTAREA');
       const getPasteEditor = () => {
-        const selectors = [
-          '#prompt-textarea[contenteditable="true"],#prompt-textarea textarea,textarea#prompt-textarea',
-          '#prompt-textarea,textarea[name="prompt"]',
-          'form [contenteditable="true"][role="textbox"],form .ProseMirror[contenteditable="true"]',
-          'main [contenteditable="true"][role="textbox"]'
-        ];
-        for (const selector of selectors) {
-          const candidate = document.querySelector(selector);
-          if (candidate && !candidate.disabled && !candidate.readOnly &&
-              candidate.getAttribute('aria-disabled') !== 'true' &&
-              (candidate.isContentEditable || candidate.tagName === 'TEXTAREA') &&
-              (!candidate.getClientRects || candidate.getClientRects().length > 0)) return candidate;
+        for (const selector of editorSelectors) {
+          const candidates = Array.from(document.querySelectorAll(selector)).filter(isPasteEditor);
+          if (!candidates.length) continue;
+          const focused = candidates.find(node=>node===document.activeElement || node.contains(document.activeElement));
+          if (focused) return focused;
+          if (candidates.length===1) return candidates[0];
+          // Never pick the hidden or inactive composer simply because it is first.
+          // Multiple visible candidates without a focused editor are ambiguous.
+          return null;
+        }
+        return null;
+      };
+      const composerRouteKey = () => location.pathname+'|'+
+        (new URLSearchParams(location.search || '').get('temporary-chat') || '');
+      const waitForPasteEditor = async route => {
+        for (let attempt=0; attempt<40; attempt++) {
+          if (composerRouteKey()!==route) return null;
+          const editor = getPasteEditor();
+          if (editor) return editor;
+          await new Promise(resolve=>setTimeout(resolve,60));
         }
         return null;
       };
@@ -1887,97 +1956,149 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           return true;
         } catch (_) { return false; }
       };
-      const pasteFiles = async files => {
-        const editor = getPasteEditor();
-        if (!editor || !Array.isArray(files) || !files.length || files.length > 12) return false;
+      // Remember portal ownership only for the same connected composer and
+      // route, not its transient editable child. Weak keys avoid retaining old DOM.
+      const portalOwners = new WeakMap();
+      const pasteFiles = async (files, route) => {
+        if (!Array.isArray(files) || !files.length || files.length>12) return false;
         try {
           const transfer = new DataTransfer();
           let size = 0;
           for (const item of files) {
-            if (typeof item.base64 !== 'string' || typeof item.name !== 'string' || typeof item.mime !== 'string') return false;
+            if (typeof item.base64!=='string' || typeof item.name!=='string' || typeof item.mime!=='string') return false;
             const raw = atob(item.base64);
             size += raw.length;
-            if (size > 16*1024*1024) return false;
-            const bytes = Uint8Array.from(raw,c=>c.charCodeAt(0));
-            transfer.items.add(new File([bytes],item.name,{type:item.mime}));
+            if (size>16*1024*1024) return false;
+            transfer.items.add(new File([Uint8Array.from(raw,c=>c.charCodeAt(0))],item.name,{type:item.mime}));
           }
-          if (transfer.files.length !== files.length) return false;
-          // Prefer ChatGPT's actual upload input. A rich editor can cancel a
-          // synthetic paste without handling its files, so cancellation alone
-          // is not proof of an upload. Multiple mobile inputs are normal.
+          if (transfer.files.length!==files.length) return false;
           const allImages = files.every(file=>file.mime.startsWith('image/'));
           const compatible = input => {
-            if (!input || input.disabled || input.hasAttribute('capture') ||
+            if (!input || !input.isConnected || input.disabled || input.hasAttribute('capture') ||
+                input.closest('[inert],[aria-hidden="true"]') ||
+                input.parentElement?.closest('[hidden]') ||
                 (files.length>1 && !input.multiple)) return false;
             const accepted = (input.accept || '').toLowerCase().split(',').map(x=>x.trim()).filter(Boolean);
             return !accepted.length || files.every(file=>accepted.some(a=>a==='*/*' ||
               (a.startsWith('.') ? file.name.toLowerCase().endsWith(a) :
               a.endsWith('/*') ? file.mime.toLowerCase().startsWith(a.slice(0,-1)) : file.mime.toLowerCase()===a)));
           };
-          const known = allImages ? ['input#upload-photos[type="file"]','input#upload-files[type="file"]']
-                                 : ['input#upload-files[type="file"]'];
-          const findUploadInput = () => {
-          let chosen = null;
-          for (const selector of known) {
-            const inputs = Array.from(document.querySelectorAll(selector)).filter(compatible);
-            if (inputs.length===1) { chosen=inputs[0]; break; }
-          }
-          if (!chosen) {
-            // Limit the generic search to the active composer's form/nearby DOM.
-            let parent = editor.parentElement;
-            for (let depth=0; parent && depth<8; depth++,parent=parent.parentElement) {
-              if (parent.matches('main,body,html,[role="main"]')) break;
-              const candidates = Array.from(parent.querySelectorAll('input[type="file"]')).filter(compatible);
-              // Prefer unrestricted multi-file controls, avoiding camera capture.
-              const general = candidates.filter(input=>!input.accept.trim());
-              const photo = candidates.filter(input=>input.accept.trim().toLowerCase()==='image/*');
-              if (allImages && photo.length===1) { chosen=photo[0]; break; }
-              if (general.length===1) { chosen=general[0]; break; }
-              if (candidates.length===1) { chosen=candidates[0]; break; }
+          const ancestors = editor => {
+            const scopes=[];
+            for(let parent=editor.parentElement;parent && scopes.length<10;parent=parent.parentElement) {
+              if(parent.matches('main,body,html,[role="main"]')) break;
+              scopes.push(parent);
             }
-          }
-          return chosen;
+            return scopes;
           };
-          const path = location.pathname;
-          let chosen = findUploadInput();
-          // Some responsive layouts mount upload controls after opening the composer
-          // menu. Wait briefly for that UI; never click the system file picker.
-          if (!chosen) {
-            const plus = document.querySelector('button[data-testid="composer-plus-btn"]');
-            if (plus && !plus.disabled && plus.getAttribute('aria-expanded') !== 'true') {
-              plus.click();
-              for (let attempt=0; attempt<10 && !chosen; attempt++) {
-                await new Promise(resolve=>setTimeout(resolve,80));
-                if (location.pathname!==path || !editor.isConnected) return false;
-                chosen = findUploadInput();
-              }
+          const rankInput = candidates => {
+            const known = allImages ? ['upload-photos','upload-files'] : ['upload-files'];
+            for (const id of known) {
+              const matches=candidates.filter(input=>input.id===id);
+              if(matches.length===1) return matches[0];
+              if(matches.length>1) return null;
+            }
+            const general=candidates.filter(input=>!input.accept.trim());
+            const photo=candidates.filter(input=>input.accept.trim().toLowerCase()==='image/*');
+            if(allImages && photo.length===1) return photo[0];
+            if(general.length===1) return general[0];
+            return candidates.length===1 ? candidates[0] : null;
+          };
+          const uploadInputs = root => Array.from(root.querySelectorAll('input[type="file"]')).filter(compatible);
+          const findUploadInput = (editor, beforeMenu) => {
+            for(const scope of ancestors(editor)) {
+              const candidates=uploadInputs(scope);
+              if(candidates.length) return rankInput(candidates);
+            }
+            // Inputs can be rendered in a portal outside the composer.
+            // Only known upload controls, or controls mounted by our menu action.
+            const global=uploadInputs(document);
+            const known=global.filter(input=>input.id==='upload-photos' || input.id==='upload-files');
+            if(known.length) return rankInput(known);
+            const owner = editor.closest('form,[data-testid="composer"]') || editor.parentElement;
+            const owned = global.filter(input=>{
+              const match=portalOwners.get(input);
+              return match && match.route===route && match.owner===owner;
+            });
+            if(owned.length) return rankInput(owned);
+            if(beforeMenu) {
+              const mounted=rankInput(global.filter(input=>!beforeMenu.has(input)));
+              if(mounted && owner) portalOwners.set(mounted,{route,owner});
+              return mounted;
+            }
+            return null;
+          };
+          const findAttachmentMenu = editor => {
+            const exact='#composer-plus-btn,button[data-testid="composer-plus-btn"],button[data-testid="composer-attachment-button"],button[data-testid="attach-file-button"]';
+            for(const scope of ancestors(editor)) {
+              const buttons=Array.from(scope.querySelectorAll(exact)).filter(button=>visible(button)&&!button.disabled);
+              if(buttons.length===1) return buttons[0];
+              if(buttons.length>1) return null;
+            }
+            const global=Array.from(document.querySelectorAll(exact)).filter(button=>visible(button)&&!button.disabled);
+            return global.length===1 ? global[0] : null;
+          };
+          let editor=await waitForPasteEditor(route);
+          if(!editor) return false;
+          let chosen=findUploadInput(editor,null);
+          let beforeMenu=null, openedMenu=false;
+          // Home/new-chat layouts often mount the upload controls only after
+          // opening +, and React may replace the composer during that operation.
+          if(!chosen) {
+            const menu=findAttachmentMenu(editor);
+            if(menu && menu.getAttribute('aria-expanded')!=='true' && menu.getAttribute('data-state')!=='open') {
+              beforeMenu=new Set(document.querySelectorAll('input[type="file"]'));
+              menu.click();
+              openedMenu=true;
+            }
+            // Also wait if an already-open menu is still mounting its controls.
+            const attempts=menu ? 30 : 6;
+            for(let attempt=0;attempt<attempts && !chosen;attempt++) {
+              await new Promise(resolve=>setTimeout(resolve,60));
+              if(composerRouteKey()!==route) return false;
+              editor=getPasteEditor();
+              if(editor) chosen=findUploadInput(editor,beforeMenu);
             }
           }
-          if (location.pathname!==path || !editor.isConnected) return false;
-          if (chosen) {
-            chosen.files = transfer.files;
-            if (chosen.files.length !== files.length) return false;
+          if(composerRouteKey()!==route) return false;
+          editor=getPasteEditor();
+          if(!editor) return false;
+          chosen=findUploadInput(editor,beforeMenu);
+          if(chosen && compatible(chosen)) {
+            chosen.files=transfer.files;
+            if(chosen.files.length!==files.length) return false;
             chosen.dispatchEvent(new Event('input',{bubbles:true}));
             chosen.dispatchEvent(new Event('change',{bubbles:true}));
             return true;
           }
-          // Only use paste when no actual upload input can be identified.
-          // Cancellation only proves that some handler received the event.
-          // Do not report an upload success based on preventDefault alone.
-          if (focusPasteEditor(editor) && dispatchPaste(editor,transfer)) return 'forwarded';
+          // Do not retry by a second dispatch once a handler has claimed data:
+          // that would risk duplicate attachments. Close only a menu we opened.
+          if(openedMenu) {
+            const menu=findAttachmentMenu(editor);
+            if(menu && (menu.getAttribute('aria-expanded')==='true' || menu.getAttribute('data-state')==='open')) menu.click();
+            editor=getPasteEditor();
+          }
+          if(composerRouteKey()!==route || !editor) return false;
+          if(focusPasteEditor(editor) && dispatchPaste(editor,transfer)) return 'forwarded';
+          // Some layouts only handle drag/drop. No duplicate when paste was claimed.
+          const drop=new DragEvent('drop',{bubbles:true,cancelable:true,composed:true,dataTransfer:transfer});
+          if(drop.dataTransfer && !editor.dispatchEvent(drop)) return 'forwarded';
           return false;
         } catch (_) { return false; }
       };
       const pasteClipboard = async (text, files) => {
         if (location.protocol && location.protocol !== 'https:') return 'page-changed';
-        const hasText = typeof text==='string' && text.length>0;
-        const hasFiles = Array.isArray(files) && files.length>0;
-        if (!hasText && !hasFiles) return 'empty';
-        const textOK = !hasText || pasteText(text);
-        const fileOK = !hasFiles || await pasteFiles(files);
-        if (fileOK==='forwarded') return textOK ? 'files-forwarded' : 'partial';
-        if (textOK && fileOK) return 'ok';
-        if ((hasText && textOK) || (hasFiles && fileOK)) return 'partial';
+        const route=composerRouteKey();
+        const hasText=typeof text==='string' && text.length>0;
+        const hasFiles=Array.isArray(files) && files.length>0;
+        if(!hasText && !hasFiles) return 'empty';
+        if(!await waitForPasteEditor(route)) return composerRouteKey()===route ? 'no-editor' : 'page-changed';
+        const textOK=!hasText || pasteText(text);
+        const fileOK=!hasFiles || await pasteFiles(files,route);
+        if(composerRouteKey()!==route) return 'page-changed';
+        if(fileOK==='forwarded') return textOK ? 'files-forwarded' : 'partial';
+        if(textOK && fileOK) return 'ok';
+        if((hasText && textOK) || (hasFiles && fileOK)) return 'partial';
         return hasFiles ? 'files-rejected' : 'no-editor';
       };
       window.__chatWrapper = {

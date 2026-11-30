@@ -100,6 +100,17 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
         camera.press(forDuration: 1.2)
         XCTAssertTrue(app.webViews.staticTexts["Camera photo attached 2"].waitForExistence(timeout: 10))
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: paste)], timeout: 5), .completed)
+        let newChat = app.webViews.buttons["Start new chat"]
+        XCTAssertTrue(newChat.isHittable)
+        newChat.tap()
+        XCTAssertTrue(app.webViews.buttons["New chat ready"].waitForExistence(timeout: 5))
+        camera.press(forDuration: 1.2)
+        XCTAssertTrue(app.webViews.staticTexts["Camera photo attached 3"].waitForExistence(timeout: 12))
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: paste)], timeout: 5), .completed)
+        camera.press(forDuration: 1.2)
+        XCTAssertTrue(app.webViews.staticTexts["Camera photo attached 4"].waitForExistence(timeout: 12))
+        XCTAssertFalse(app.alerts["ChatGPT Web"].exists)
     }
 
     func testSingleTapExpansionCollapseDragAndPersistence() throws {

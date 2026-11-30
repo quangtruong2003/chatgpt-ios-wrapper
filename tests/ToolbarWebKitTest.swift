@@ -117,6 +117,47 @@ struct ToolbarWebKitTest {
             """)
         try require((try js(web,"return await window.__chatWrapper.pasteClipboard('',files);",arguments:["files":[["name":"late.pdf","mime":"application/pdf","base64":"AQID"]]]) as? String) == "ok","Delayed upload input is discovered")
         try require((try js(web,"return window.delayedUpload;") as? String) == "late.pdf:3","Delayed input receives actual bytes")
+        // New-chat SPA layout: stale hidden editor + a newly mounted composer.
+        // The + control uses an ID instead of data-testid and replaces the
+        // active editor while creating a portal file input.
+        _ = try js(web,"""
+            document.querySelector('#upload-files').remove();
+            document.querySelector('[data-testid="composer-plus-btn"]').remove();
+            document.querySelector('#prompt-textarea').hidden=true;
+            const form=document.createElement('form');
+            form.innerHTML='<div id="prompt-textarea" contenteditable="true">New draft</div><button id="composer-plus-btn" type="button">+</button>';
+            document.querySelector('main').append(form);
+            form.querySelector('button').addEventListener('click',()=>{
+                const editor=form.querySelector('[contenteditable]');
+                editor.replaceWith(editor.cloneNode(true));
+                setTimeout(()=>{
+                    const input=document.createElement('input');
+                    input.type='file'; input.accept='image/*'; input.hidden=true;
+                    input.addEventListener('change',e=>window.newChatUpload=Array.from(e.target.files).map(f=>f.name+':'+f.size).join(','));
+                    document.body.append(input);
+                },150);
+            });
+            return true;
+            """)
+        try require((try js(web,"return await window.__chatWrapper.pasteClipboard('',files);",arguments:["files":[["name":"new-chat.jpg","mime":"image/jpeg","base64":"AQID"]]]) as? String) == "ok","New-chat composer remount and portal upload")
+        try require((try js(web,"return window.newChatUpload;") as? String) == "new-chat.jpg:3","New-chat input gets actual bytes")
+        try require((try js(web,"return document.querySelector('form [contenteditable]').textContent;") as? String) == "New draft","New-chat draft preserved")
+        try require((try js(web,"return await window.__chatWrapper.pasteClipboard('',files);",arguments:["files":[["name":"second.jpg","mime":"image/jpeg","base64":"AQID"]]]) as? String) == "ok","Reuse portal in same composer")
+        try require((try js(web,"return window.newChatUpload;") as? String) == "second.jpg:3","Repeated attachment receives fresh bytes")
+        // A delayed editor after an SPA transition must not lose the payload.
+        _ = try js(web,"""
+            document.querySelector('form').remove();
+            document.querySelector('input[type=file]').remove();
+            setTimeout(()=>{
+                const form=document.createElement('form');
+                form.innerHTML='<textarea name="prompt">Fresh draft</textarea><input type="file" hidden>';
+                form.querySelector('input').addEventListener('change',e=>window.freshUpload=e.target.files[0].name);
+                document.querySelector('main').append(form);
+            },150);
+            return true;
+            """)
+        try require((try js(web,"return await window.__chatWrapper.pasteClipboard('',files);",arguments:["files":[["name":"fresh.pdf","mime":"application/pdf","base64":"AQID"]]]) as? String) == "ok","Wait for newly mounted editor")
+        try require((try js(web,"return window.freshUpload;") as? String) == "fresh.pdf","Fresh composer gets actual file")
         let snapshot = WKSnapshotConfiguration()
         snapshot.rect = web.bounds
         snapshot.afterScreenUpdates = true

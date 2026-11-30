@@ -48,7 +48,7 @@ class MockFileReader {
   readAsDataURL() { this.result='data:image/png;base64,'+png64; this.onload(); }
 }
 const sandbox = {
-  URL, Promise, Proxy, Reflect, HTMLElement: MockHTMLElement, AbortController,
+  URL, URLSearchParams, Promise, Proxy, Reflect, HTMLElement: MockHTMLElement, AbortController,
   FileReader:MockFileReader,
   fetch:async(url,options)=>{
     fetchCalls++;
@@ -180,6 +180,7 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   });
   sandbox.InputEvent=class{constructor(type,options){this.type=type;Object.assign(this,options);}};
   sandbox.document.querySelector=()=>field;
+  sandbox.document.querySelectorAll=()=>field?[field]:[];
   sandbox.document.execCommand=(cmd,_ui,text)=>{
     if(cmd!=='insertText'||!nativeInsert)return false;
     editor.setRangeText(text,editor.selectionStart,editor.selectionEnd);
