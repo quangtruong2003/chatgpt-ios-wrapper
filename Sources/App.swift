@@ -8,6 +8,7 @@ import AVFoundation
 import QuickLook
 import UniformTypeIdentifiers
 import ImageIO
+import OSLog
 
 @main
 struct ChatGPTWrapperApp: App {
@@ -573,6 +574,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var cameraRoute: URL?
     private weak var cameraSurface: BrowserSurfaceView?
     private var quickCamera: QuickCameraCapture?
+    private var cameraStartedAt: TimeInterval = 0
+    private let cameraLogger = Logger(subsystem: "com.quangtruong.chatgptweb", category: "QuickCamera")
     private var cameraReady = false
     private var cameraCapturing = false
     private var cameraOrientation: AVCaptureVideoOrientation = .portrait
@@ -582,6 +585,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
               let route = Self.route(webView.url) else { return }
         let token = UUID()
         cameraToken = token
+        cameraStartedAt = ProcessInfo.processInfo.systemUptime
         cameraRoute = route
         cameraSurface = surface
         cameraReady = false
@@ -613,7 +617,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
                 return
             }
-            let camera = QuickCameraCapture()
+            let camera = self.quickCamera ?? QuickCameraCapture()
             self.quickCamera = camera
             // Don't let a hung camera service leave the preview blocking the chat.
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
@@ -621,13 +625,25 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                       !self.cameraCapturing else { return }
                 self.cancelQuickCamera()
             }
-            camera.start(orientation: self.cameraOrientation, interrupted: { [weak self] in
+            camera.start(orientation: self.cameraOrientation, preparePreview: { [weak self, weak camera] in
+                guard let self, let camera, self.cameraToken == token,
+                      Self.route(self.webView.url) == route,
+                      UIApplication.shared.applicationState == .active,
+                      let surface = self.cameraSurface else { return false }
+                surface.showCameraPreview(session: camera.session, orientation: self.cameraOrientation, ready: false)
+                return true
+            }, interrupted: { [weak self] in
                 guard let self, self.cameraToken == token else { return }
                 self.cancelQuickCamera()
+                self.quickCamera = nil
             }) { [weak self] running in
-                guard let self, self.cameraToken == token else { camera.stop(); return }
-                guard running else { self.cancelQuickCamera(); return }
-                self.cameraSurface?.showCameraPreview(session: camera.session, orientation: self.cameraOrientation, ready: false)
+                // A stale callback must not stop the reused session of a new hold.
+                guard let self, self.cameraToken == token else { return }
+                guard running else {
+                    self.cancelQuickCamera()
+                    self.quickCamera = nil
+                    return
+                }
                 self.waitForCameraPreview(token: token, route: route)
             }
         }
@@ -635,7 +651,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     private func waitForCameraPreview(token: UUID, route: URL) {
         Task { @MainActor [weak self] in
-            for _ in 0..<40 {
+            for _ in 0..<120 {
                 guard let self, self.cameraToken == token else { return }
                 guard Self.route(self.webView.url) == route, UIApplication.shared.applicationState == .active else {
                     self.cancelQuickCamera()
@@ -643,11 +659,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 }
                 if self.cameraSurface?.cameraPreviewIsLive == true {
                     self.cameraReady = true
+                    let elapsed = Int((ProcessInfo.processInfo.systemUptime - self.cameraStartedAt) * 1000)
+                    self.cameraLogger.info("Camera hold-to-preview=\(elapsed, privacy: .public) ms")
                     self.cameraSurface?.showCameraPreview(session: nil, orientation: self.cameraOrientation, ready: true)
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     return
                 }
-                try? await Task.sleep(nanoseconds: 50_000_000)
+                try? await Task.sleep(nanoseconds: 16_666_667)
             }
             guard let self, self.cameraToken == token else { return }
             self.cancelQuickCamera()
@@ -710,8 +728,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         cameraCapturing = false
         cameraSurface?.hideCameraPreview()
         cameraSurface = nil
+        // Release hardware immediately; retain only the configured graph.
         quickCamera?.stop()
-        quickCamera = nil
     }
 
     func captureFromControl() {

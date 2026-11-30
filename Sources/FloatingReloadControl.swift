@@ -66,7 +66,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         cameraButton = button("camera.fill", "Hold to take photo", "toolbar.camera") {}
         cameraButton.accessibilityHint = NSLocalizedString("Hold to preview; release to attach photo", comment: "")
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(cameraHold(_:)))
-        hold.minimumPressDuration = 0.18
+        hold.minimumPressDuration = 0.10
         hold.numberOfTouchesRequired = 1
         hold.allowableMovement = 24
         hold.cancelsTouchesInView = true

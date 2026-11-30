@@ -104,7 +104,7 @@ The source is publicly viewable. No software license has been selected yet. Chat
 
 ## Tiếng Việt
 
-ChatGPT iOS Wrapper là ứng dụng WebView không chính thức cho iPhone/iPad, giúp mở ChatGPT toàn màn hình không có thanh công cụ Safari. Bản **v1.5.1** nâng cấp Quick Camera: chờ preview thật, lấy nét/phơi sáng/cân bằng trắng tự động, JPEG chuẩn hóa hướng và loại bỏ metadata gốc, tối đa 2560 px cạnh dài, xử lý session bị gián đoạn và ngăn chạm xuyên preview. Không ghi ảnh vào thư viện, không sửa clipboard, không tự gửi. Lần đầu cần cấp quyền camera; nếu thả trước khi camera sẵn sàng thì hủy thao tác. Giữ nguyên Silent Paste.
+ChatGPT iOS Wrapper là ứng dụng WebView không chính thức cho iPhone/iPad, giúp mở ChatGPT toàn màn hình không có thanh công cụ Safari. Bản **v1.5.2** tối ưu thời gian mở camera: tái sử dụng capture session đã cấu hình nhưng đã dừng, gắn preview trước khi startRunning, giảm ngưỡng giữ xuống 100 ms. Không giữ camera hoạt động ngoài thao tác giữ/chụp. Log QuickCamera chỉ ghi thời gian khởi động, không ghi nội dung ảnh. Kế thừa v1.5.1: nâng cấp Quick Camera: chờ preview thật, lấy nét/phơi sáng/cân bằng trắng tự động, JPEG chuẩn hóa hướng và loại bỏ metadata gốc, tối đa 2560 px cạnh dài, xử lý session bị gián đoạn và ngăn chạm xuyên preview. Không ghi ảnh vào thư viện, không sửa clipboard, không tự gửi. Lần đầu cần cấp quyền camera; nếu thả trước khi camera sẵn sàng thì hủy thao tác. Giữ nguyên Silent Paste.
 
 ## Feedback
 
