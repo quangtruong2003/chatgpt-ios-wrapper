@@ -4,6 +4,7 @@ import WebKit
 import Combine
 import Network
 import SafariServices
+import AVFoundation
 
 @main
 struct ChatGPTWrapperApp: App {
@@ -15,6 +16,7 @@ struct ChatGPTWrapperApp: App {
             BrowserScreen(browser: browser, status: browser.status)
                 .preferredColorScheme(.dark)
                 .onAppear { browser.start() }
+                .task { await browser.preparePermissions() }
                 .onChange(of: phase) { value in
                     if value == .active { browser.recover() }
                     else { browser.save() }
@@ -75,6 +77,9 @@ struct BrowserScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(white: 0.06))
             }
+        }
+        .overlay {
+            FloatingReloadControl { browser.reloadFromControl() }
         }
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
@@ -210,6 +215,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var lastExternalOpenAt = Date.distantPast
     private let routeKey = "lastChatGPTRoute"
     private let scrollKey = "lastChatGPTScroll"
+    private let tapFeedback = UIImpactFeedbackGenerator(style: .light)
+    private var lastHapticAt = Date.distantPast
+    private var pendingMediaRequests: [AVMediaType: Task<Bool, Never>] = [:]
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -286,11 +294,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                   let url = URL(string: raw), Self.directDownloadURL(url) else { return }
             startFileDownload(URLRequest(url: url))
 
+        case "haptic":
+            playTapFeedback()
+
         case "copy":
             guard let text = body["text"] as? String,
                   !text.isEmpty, text.utf8.count <= 1_000_000 else { return }
             UIPasteboard.general.string = text
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            playTapFeedback()
 
         case "share":
             var items: [Any] = []
@@ -344,6 +355,49 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             }
             root.present(activity, animated: true)
         }
+    }
+
+    private func playTapFeedback() {
+        let now = Date()
+        guard now.timeIntervalSince(lastHapticAt) >= 0.08 else { return }
+        lastHapticAt = now
+        tapFeedback.impactOccurred()
+        tapFeedback.prepare()
+    }
+
+    func reloadFromControl() {
+        guard !status.isOffline else {
+            status.notice = NSLocalizedString("You're offline. Check your connection and try again.", comment: "")
+            return
+        }
+        if status.failure != nil || terminated {
+            retry()
+        } else if webView.url == nil {
+            openHome()
+        } else {
+            webView.endEditing(true)
+            webView.reload()
+        }
+    }
+
+    // Ask iOS once on first use/launch; its actual authorization state is the source of truth.
+    private func permission(for media: AVMediaType) async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: media) {
+        case .authorized: return true
+        case .denied, .restricted: return false
+        case .notDetermined:
+            if let pending = pendingMediaRequests[media] { return await pending.value }
+            let request = Task { await AVCaptureDevice.requestAccess(for: media) }
+            pendingMediaRequests[media] = request
+            let granted = await request.value
+            pendingMediaRequests[media] = nil
+            return granted
+        @unknown default: return false
+        }
+    }
+
+    func preparePermissions() async {
+        _ = await permission(for: .audio)
     }
 
     @objc private func refreshPage() {
@@ -784,10 +838,38 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                  initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
                  decisionHandler: @escaping (WKPermissionDecision) -> Void) {
-        let host = origin.host.lowercased()
-        let trusted = host == "chatgpt.com" || host.hasSuffix(".chatgpt.com")
-            || host == "openai.com" || host.hasSuffix(".openai.com")
-        decisionHandler(trusted ? .prompt : .deny)
+        func trustedOrigin(_ value: WKSecurityOrigin) -> Bool {
+            let host = value.host.lowercased()
+            return value.protocol == "https" &&
+                (host == "chatgpt.com" || host.hasSuffix(".chatgpt.com") ||
+                 host == "openai.com" || host.hasSuffix(".openai.com"))
+        }
+        guard trustedOrigin(origin), trustedOrigin(frame.securityOrigin),
+              let current = webView.url, Self.internalURL(current) else {
+            decisionHandler(.deny)
+            return
+        }
+        let required: [AVMediaType]
+        switch type {
+        case .microphone: required = [.audio]
+        case .camera: required = [.video]
+        case .cameraAndMicrophone: required = [.audio, .video]
+        @unknown default: decisionHandler(.deny); return
+        }
+        Task { @MainActor in
+            for media in required {
+                guard await permission(for: media) else {
+                    decisionHandler(.deny)
+                    return
+                }
+            }
+            guard let current = webView.url, Self.internalURL(current) else {
+                decisionHandler(.deny)
+                return
+            }
+            // The OS already granted the specific capability. Don't prompt again per capture.
+            decisionHandler(.grant)
+        }
     }
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
@@ -820,6 +902,65 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           return true;
         } catch (_) { return false; }
       };
+
+      // Keep functional composer buttons from focusing the text editor on iOS.
+      // Preserve normal click dispatch, native file pickers, and deliberate text editing.
+      const promptSelector = '#prompt-textarea,textarea[name="prompt"],[contenteditable="true"][role="textbox"]';
+      const actionSelector = 'button,[role="button"],[role="menuitem"],[role="tab"],a[href]';
+      const interactiveSelector = actionSelector + ',input,textarea,[contenteditable="true"],select,[role="checkbox"],[role="switch"]';
+      const targetElement = event => {
+        const node = event.target;
+        return node && typeof node.closest === 'function' ? node : node?.parentElement;
+      };
+      const composerControl = node => {
+        if (!node || node.closest(promptSelector) || node.closest('input,textarea,select,[contenteditable="true"]')) return false;
+        const control = node.closest(actionSelector);
+        if (!control) return false;
+        let parent = control.parentElement;
+        // Search only the nearby composer/form, not the entire page.
+        for (let i = 0; parent && i < 6; i++, parent = parent.parentElement) {
+          if (parent.matches('main,body,html,[role="main"]')) break;
+          if (parent.querySelector(promptSelector)) return true;
+        }
+        return false;
+      };
+      let suppressFocusUntil = 0;
+      const focusGesture = event => {
+        if (!event.isTrusted) return;
+        const node = targetElement(event);
+        if (!node) return;
+        if (node.closest(promptSelector) || node.closest('input,textarea,select,[contenteditable="true"]')) {
+          suppressFocusUntil = 0;
+          return;
+        }
+        if (composerControl(node)) {
+          const editor = document.querySelector(promptSelector);
+          // Don't disturb an editor that is already focused.
+          if (editor && (document.activeElement === editor || editor.contains(document.activeElement))) return;
+          suppressFocusUntil = performance.now() + 1000;
+          if (event.type === 'mousedown' && event.cancelable) event.preventDefault();
+        }
+      };
+      addEventListener('pointerdown', focusGesture, {capture:true, passive:true});
+      addEventListener('touchstart', focusGesture, {capture:true, passive:true});
+      addEventListener('mousedown', focusGesture, {capture:true, passive:false});
+      try {
+        const nativeFocus = HTMLElement.prototype.focus;
+        HTMLElement.prototype.focus = function(...args) {
+          if (performance.now() < suppressFocusUntil && this.matches(promptSelector)) return;
+          return nativeFocus.apply(this,args);
+        };
+      } catch (_) {}
+      addEventListener('focusin', event => {
+        if (performance.now() < suppressFocusUntil && targetElement(event)?.matches(promptSelector)) {
+          event.target.blur();
+        }
+      }, {capture:true});
+      addEventListener('click', event => {
+        if (!event.isTrusted) return;
+        const node = targetElement(event);
+        if (node?.closest(interactiveSelector)) postNative({type:'haptic'});
+      }, {capture:true, passive:true});
 
       // Some web UI buttons open a download via window.open after a click instead of
       // creating a conventional link. Forward explicit HTTP(S) file URLs only.

@@ -37,7 +37,10 @@ The IPA must be signed with a compatible installation tool before use. No jailbr
 - **Pull to refresh:** native refresh control with light haptic feedback.
 - **Network awareness:** a compact offline banner with a retry action.
 - **Continuous position saving:** a throttled WebKit-to-native bridge stores only the scroll position and route, not chat text.
-- **Voice permissions:** media capture prompts are limited to trusted ChatGPT/OpenAI HTTPS origins.
+- **Voice permissions:** request microphone access once on launch if undecided; reuse iOS authorization for trusted HTTPS ChatGPT/OpenAI media capture, with camera access requested only when used. File/photo pickers stay under iOS control.
+- **Composer focus protection:** taps on nearby composer action buttons suppress unintended editor focus, while intentional text editing is preserved.
+- **Haptic feedback:** light native feedback on trusted interactive web taps.
+- **Floating reload control:** draggable circular control with normalized position stored locally. Only a release without a drag reloads the current page.
 - **Localized native UI:** Vietnamese and English strings follow the device language.
 - **Privacy manifest:** declares the app's UserDefaults access reason and no app-level tracking or collected data.
 - **Direct connection:** no custom proxy, API key, credential capture or third-party analytics added by the wrapper.
@@ -100,7 +103,7 @@ The source is publicly viewable. No software license has been selected yet. Chat
 
 ## Tiếng Việt
 
-ChatGPT iOS Wrapper là ứng dụng WebView không chính thức cho iPhone/iPad, giúp mở ChatGPT toàn màn hình không có thanh công cụ Safari. Bản **v1.2.5** bổ sung kéo xuống để tải lại kèm rung nhẹ, thông báo mất mạng, lưu vị trí cuộn tự động, hỗ trợ yêu cầu quyền microphone/camera từ ChatGPT và giao diện native tiếng Việt. Ứng dụng chỉ lưu route và vị trí cuộn cục bộ, không lưu nội dung tin nhắn. Liên kết ngoài, kể cả `target=_blank`, mở trong Safari Sheet. Nút chia sẻ của ChatGPT được nối với bảng chia sẻ iOS; thao tác sao chép được nối trực tiếp với clipboard hệ thống. Tải IPA tại [GitHub Releases](https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases/latest). IPA chưa ký và cần công cụ cài đặt tương thích.
+ChatGPT iOS Wrapper là ứng dụng WebView không chính thức cho iPhone/iPad, giúp mở ChatGPT toàn màn hình không có thanh công cụ Safari. Bản **v1.3.0** bổ sung kéo xuống để tải lại kèm rung nhẹ, thông báo mất mạng, lưu vị trí cuộn tự động, hỗ trợ yêu cầu quyền microphone/camera từ ChatGPT và giao diện native tiếng Việt. Ứng dụng lưu route, vị trí cuộn và vị trí nút reload cục bộ, không lưu nội dung tin nhắn. Liên kết ngoài, kể cả `target=_blank`, mở trong Safari Sheet. Nút chia sẻ của ChatGPT được nối với bảng chia sẻ iOS; thao tác sao chép được nối trực tiếp với clipboard hệ thống. Tải IPA tại [GitHub Releases](https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases/latest). IPA chưa ký và cần công cụ cài đặt tương thích.
 
 ## Feedback
 

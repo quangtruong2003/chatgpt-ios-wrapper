@@ -18,3 +18,6 @@
 "Dismiss" = "Đóng";
 "Downloaded file is no longer available." = "Tệp đã tải không còn tồn tại.";
 "File downloaded, but could not be saved to Downloads. Open it to save a copy." = "Đã tải tệp nhưng không thể lưu vào Downloads. Hãy mở tệp để lưu bản sao.";
+
+"Reload page" = "Tải lại trang";
+"Drag to move; tap to reload" = "Kéo để di chuyển; chạm để tải lại";

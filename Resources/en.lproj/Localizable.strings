@@ -18,3 +18,6 @@
 "Dismiss" = "Dismiss";
 "Downloaded file is no longer available." = "Downloaded file is no longer available.";
 "File downloaded, but could not be saved to Downloads. Open it to save a copy." = "File downloaded, but could not be saved to Downloads. Open it to save a copy.";
+
+"Reload page" = "Reload page";
+"Drag to move; tap to reload" = "Drag to move; tap to reload";

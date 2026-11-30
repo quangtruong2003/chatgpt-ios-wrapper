@@ -7,8 +7,26 @@ assert.ok(match, 'injected script must exist');
 const source = match[1].replace(/\\\\/g, '\\');
 const messages = [], forwarded = [], listeners = {};
 let clock = 10000;
+class MockHTMLElement {
+  constructor(kind, parent=null) { this.kind=kind; this.parentElement=parent; this.focusCount=0; }
+  matches(selector) {
+    if (this.kind==='prompt') return selector.includes('#prompt-textarea') || selector.includes('[contenteditable="true"]');
+    if (this.kind==='button') return selector.includes('button');
+    return this.kind==='main' && selector.includes('main');
+  }
+  closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector) || null; }
+  querySelector(selector) { return this.kind==='composer' && selector.includes('#prompt-textarea') ? editor : null; }
+  contains(node) { return node===this; }
+  focus() { this.focusCount++; }
+  blur() {}
+}
+const main = new MockHTMLElement('main');
+const composer = new MockHTMLElement('composer',main);
+const editor = new MockHTMLElement('prompt',composer);
+const button = new MockHTMLElement('button',composer);
+const outsideButton = new MockHTMLElement('button',main);
 const sandbox = {
-  URL, Promise, Proxy, Reflect,
+  URL, Promise, Proxy, Reflect, HTMLElement: MockHTMLElement,
   location: {hostname:'chatgpt.com', pathname:'/', href:'https://chatgpt.com/'},
   navigator: {userActivation:{isActive:false}},
   performance:{now:()=>clock},
@@ -17,7 +35,7 @@ const sandbox = {
     webkit:{messageHandlers:{chatWrapper:{postMessage:m=>messages.push(m)}}},
     getSelection:()=>'', scrollY:0
   },
-  document: {readyState:'loading', addEventListener(){}, execCommand(){return false}},
+  document: {readyState:'loading', activeElement:null, querySelector:()=>editor, addEventListener(){}, execCommand(){return false}},
   addEventListener(name, fn) {(listeners[name] ||= []).push(fn);},
   setTimeout, clearTimeout
 };
@@ -43,5 +61,31 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   assert.equal(messages.at(-1).text,'copy test');
   await sandbox.navigator.share({url:'https://example.com/'});
   assert.equal(messages.at(-1).type,'share');
-  console.log('Download routing, copy/share regression checks: PASS');
+  const emit = (type, target, extra={}) => (listeners[type] || []).forEach(fn=>fn({type,target,isTrusted:true,...extra}));
+  let prevented = false;
+  emit('pointerdown',button);
+  emit('mousedown',button,{cancelable:true,preventDefault:()=>{prevented=true;}});
+  assert.equal(prevented,true,'composer action should prevent default mouse focus');
+  editor.focus();
+  assert.equal(editor.focusCount,0,'composer action must block programmatic focus');
+  emit('click',button);
+  assert.equal(messages.at(-1).type,'haptic');
+  emit('pointerdown',editor);
+  editor.focus();
+  assert.equal(editor.focusCount,1,'intentional editor touch must allow focus');
+  emit('pointerdown',outsideButton);
+  editor.focus();
+  assert.equal(editor.focusCount,2,'unrelated button must not block focus');
+  emit('pointerdown',button);
+  clock+=1100;
+  editor.focus();
+  assert.equal(editor.focusCount,3,'focus guard must expire');
+  sandbox.document.activeElement=editor;
+  emit('pointerdown',button);
+  editor.focus();
+  assert.equal(editor.focusCount,4,'existing editing session should remain intact');
+  const count=messages.length;
+  emit('click',button,{isTrusted:false});
+  assert.equal(messages.length,count,'synthetic taps should not create haptics');
+  console.log('Download routing, copy/share, composer focus and haptic regression checks: PASS');
 })().catch(error => {console.error(error); process.exitCode = 1;});
