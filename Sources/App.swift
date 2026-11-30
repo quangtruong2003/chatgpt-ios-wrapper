@@ -274,7 +274,6 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         webView.backgroundColor = UIColor(white: 0.06, alpha: 1)
         webView.underPageBackgroundColor = webView.backgroundColor
         webView.scrollView.backgroundColor = webView.backgroundColor
-        webView.pasteConfiguration = pasteConfiguration
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.keyboardDismissMode = .interactive
         webView.scrollView.decelerationRate = .normal
@@ -497,7 +496,17 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 self.status.notice = NSLocalizedString("Unable to paste into the message field.", comment: "")
                 return
             }
-            self.webView.paste(itemProviders: itemProviders)
+            // Use WebKit's native responder-chain paste action. It consumes the
+            // original iOS pasteboard representations (not a text-only JS copy),
+            // preserving the system's image, file, URL, and rich-text paste behavior.
+            let handled = UIApplication.shared.sendAction(
+                #selector(UIResponderStandardEditActions.paste(_:)),
+                to: nil, from: nil, for: nil
+            )
+            if !handled {
+                self.status.notice = NSLocalizedString("Unable to paste into the message field.", comment: "")
+                return
+            }
             self.playTapFeedback()
         }
     }
