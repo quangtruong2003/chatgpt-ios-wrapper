@@ -37,6 +37,48 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertFalse(app.alerts["ChatGPT Web"].exists)
     }
 
+    func testHoldPasteSelectsOnlyOneClipboardItem() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--toolbar-ui-test", "--clipboard-ui-test"]
+        app.launch()
+        requireFixture("Waiting for text", in: app)
+        let toggle = app.buttons["toolbar.toggle"]
+        let paste = app.buttons["toolbar.paste"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        if !paste.isHittable { toggle.tap() }
+        XCTAssertTrue(paste.isHittable)
+        // Releasing on the original icon cancels, never triggers paste-all.
+        paste.press(forDuration: 0.8)
+        XCTAssertTrue(app.webViews.staticTexts["Waiting for text"].exists)
+        XCTAssertTrue(app.webViews.staticTexts["Waiting for files"].exists)
+        // Side menu aligns row one with the originating icon whenever there
+        // is room; derive the destination from the actual capsule geometry.
+        let leftRoom = paste.frame.minX-app.frame.minX-16
+        let rightRoom = app.frame.maxX-paste.frame.maxX-16
+        let width = min(248,max(leftRoom,rightRoom))
+        let x = leftRoom >= rightRoom ? paste.frame.minX-8-width/2 : paste.frame.maxX+8+width/2
+        let top = max(app.frame.minY+8, min(app.frame.maxY-8-202, paste.frame.midY-63))
+        let y = top+36+27
+        func choose(_ index: Int) {
+            let destination = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: x-app.frame.minX, dy: y-app.frame.minY+CGFloat(index)*54))
+            paste.coordinate(withNormalizedOffset: CGVector(dx: 0.5,dy: 0.5))
+                .press(forDuration: 0.9, thenDragTo: destination)
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: paste)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
+        }
+        choose(1)
+        XCTAssertTrue(app.webViews.staticTexts["Image pasted without URL"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.webViews.staticTexts["Waiting for text"].exists, "Image selection does not paste the other items")
+        choose(0)
+        XCTAssertTrue(app.webViews.staticTexts["Text pasted"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.webViews.staticTexts["Image pasted without URL"].exists, "Text selection does not attach files")
+        choose(2)
+        XCTAssertTrue(app.webViews.staticTexts["Selected file pasted"].waitForExistence(timeout: 12))
+        XCTAssertFalse(app.alerts["ChatGPT Web"].exists)
+    }
+
     func testImageWithTextAliasUsesPhotoUploadInsteadOfText() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -104,12 +146,20 @@ final class ToolbarUITests: XCTestCase {
         // Release before the simulated camera is ready: no attachment.
         camera.press(forDuration: 0.25)
         XCTAssertTrue(app.webViews.staticTexts["Waiting for camera"].exists)
-        // Drag well outside the capture zone: explicit cancellation.
+        // Horizontal slide away cancels; vertical slides are now zoom.
+        let cancelX: CGFloat = camera.frame.midX > app.frame.midX ? 0.08 : 0.92
+        let cancelY = (camera.frame.midY-app.frame.minY)/app.frame.height
         camera.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .press(forDuration: 0.8, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)))
+            .press(forDuration: 0.8, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: cancelX, dy: cancelY)))
         XCTAssertTrue(app.webViews.staticTexts["Waiting for camera"].exists)
-        camera.press(forDuration: 1.2)
+        // Swipe vertically into the free space from the capsule and release.
+        let center = (app.buttons["toolbar.reload"].frame.minY + toggle.frame.maxY)/2
+        let zoomY = max(0.05, min(0.95, cancelY + (center > app.frame.midY ? -0.28 : 0.28)))
+        let zoomX = (camera.frame.midX-app.frame.minX)/app.frame.width
+        camera.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.8, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: zoomX, dy: zoomY)))
         XCTAssertTrue(app.webViews.staticTexts["Camera photo attached 1"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.webViews.staticTexts["Zoom applied"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.alerts["ChatGPT Web"].exists)
         XCTAssertTrue(camera.isHittable)
         let paste = app.buttons["toolbar.paste"]

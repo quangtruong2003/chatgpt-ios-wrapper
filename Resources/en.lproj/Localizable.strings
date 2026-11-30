@@ -62,3 +62,12 @@
 "Camera preview" = "Camera preview";
 
 "Go forward" = "Go forward";
+
+"Slide up to zoom · Release to capture" = "Slide up to zoom · Release to capture";
+"Slide down to zoom · Release to capture" = "Slide down to zoom · Release to capture";
+"Tap to paste all; hold and slide to select" = "Tap to paste all; hold and slide to select";
+"Clipboard" = "Clipboard";
+"Image" = "Image";
+"File" = "File";
+"Link" = "Link";
+"Text" = "Text";

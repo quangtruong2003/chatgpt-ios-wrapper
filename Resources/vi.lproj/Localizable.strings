@@ -62,3 +62,12 @@
 "Camera preview" = "Xem trước camera";
 
 "Go forward" = "Tiến tới";
+
+"Slide up to zoom · Release to capture" = "Vuốt lên để zoom · Thả để chụp";
+"Slide down to zoom · Release to capture" = "Vuốt xuống để zoom · Thả để chụp";
+"Tap to paste all; hold and slide to select" = "Chạm để dán tất cả; giữ và rê để chọn";
+"Clipboard" = "Clipboard";
+"Image" = "Ảnh";
+"File" = "Tệp";
+"Link" = "Liên kết";
+"Text" = "Văn bản";

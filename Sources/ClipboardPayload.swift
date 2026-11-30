@@ -15,6 +15,82 @@ enum ClipboardPayload {
         var files: [[String: String]] = []
     }
 
+    struct Choice {
+        var title: String
+        var subtitle: String
+        var symbol: String
+        var thumbnail: UIImage? = nil
+    }
+
+    static func describe(_ provider: NSItemProvider, index: Int) -> Choice {
+        let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
+        let rawName = provider.suggestedName ?? ""
+        let name = URL(fileURLWithPath: rawName).lastPathComponent
+        let isNamedFile = !rawName.isEmpty && !URL(fileURLWithPath: rawName).pathExtension.isEmpty
+        let isImage = types.contains { $0.conforms(to: .image) }
+        let isFile = types.contains { $0.conforms(to: .fileURL) } || isNamedFile ||
+            types.contains { $0.conforms(to: .data) && !$0.conforms(to: .text) && !$0.conforms(to: .url) && $0 != .data && $0 != .item }
+        let kind = isImage ? "Image" : (isFile ? "File" : (types.contains { $0.conforms(to: .url) } ? "Link" : "Text"))
+        let label = NSLocalizedString(kind, comment: "")
+        return Choice(title: rawName.isEmpty ? label : String(name.prefix(120)),
+                      subtitle: "\(index+1) · \(label)",
+                      symbol: isImage ? "photo" : (isFile ? "doc" : (kind == "Link" ? "link" : "text.alignleft")))
+    }
+
+    /// Preview only after a deliberate hold, with bounded thumbnails and no
+    /// persistence. A representation is never treated as a separate item.
+    static func preview(_ provider: NSItemProvider, choice: Choice) async -> Choice {
+        var result = choice
+        if choice.symbol == "photo",
+           let imageType = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true }) {
+            let thumbnail: UIImage? = await withCheckedContinuation { continuation in
+                _ = provider.loadDataRepresentation(forTypeIdentifier: imageType) { data, _ in
+                    guard let data, data.count <= maxBytes else { continuation.resume(returning: nil); return }
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let value: UIImage? = autoreleasepool {
+                            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                    kCGImageSourceCreateThumbnailWithTransform: true,
+                                    kCGImageSourceThumbnailMaxPixelSize: 56
+                                  ] as CFDictionary) else { return nil }
+                            return UIImage(cgImage: image, scale: 2, orientation: .up)
+                        }
+                        continuation.resume(returning: value)
+                    }
+                }
+            }
+            result.thumbnail = thumbnail
+        } else if choice.symbol == "text.alignleft" || choice.symbol == "link" {
+            let text: String? = await withCheckedContinuation { continuation in
+                if provider.canLoadObject(ofClass: NSString.self) {
+                    _ = provider.loadObject(ofClass: NSString.self) { object, _ in
+                        continuation.resume(returning: (object as? String).map { String($0.prefix(140)) })
+                    }
+                } else if provider.canLoadObject(ofClass: NSURL.self) {
+                    _ = provider.loadObject(ofClass: NSURL.self) { object, _ in
+                        guard let url = object as? URL, !url.isFileURL else { continuation.resume(returning: nil); return }
+                        continuation.resume(returning: String(url.absoluteString.prefix(140)))
+                    }
+                } else { continuation.resume(returning: nil) }
+            }
+            if let text {
+                let snippet = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+                if !snippet.isEmpty { result.title = String(snippet.prefix(120)) }
+            }
+        } else if choice.symbol == "doc", provider.suggestedName == nil,
+                  provider.canLoadObject(ofClass: NSURL.self) {
+            let name: String? = await withCheckedContinuation { continuation in
+                _ = provider.loadObject(ofClass: NSURL.self) { object, _ in
+                    guard let url = object as? URL, url.isFileURL else { continuation.resume(returning: nil); return }
+                    continuation.resume(returning: String(url.lastPathComponent.prefix(120)))
+                }
+            }
+            if let name, !name.isEmpty { result.title = name }
+        }
+        return result
+    }
+
     // Read concrete pasteboard representations too: Safari/Photos may expose
     // image bytes or UIImage alongside a URL or text alternative.
     static func providersForPasteboard(_ board: UIPasteboard) -> [NSItemProvider] {

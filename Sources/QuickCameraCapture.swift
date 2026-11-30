@@ -24,14 +24,20 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private let queue = DispatchQueue(label: "com.quangtruong.chatgptweb.quick-camera", qos: .userInitiated)
     private var generation: UUID?
     private var configured = false
+    private var cameraDevice: AVCaptureDevice?
+    private let zoomLock = NSLock()
+    private var pendingZoom: (factor: CGFloat, callback: (CGFloat) -> Void)?
+    private var zoomScheduled = false
+    // These values are read only after the session has reported ready.
+    private var availableZoom: CGFloat = 1
     private let logger = Logger(subsystem: "com.quangtruong.chatgptweb", category: "QuickCamera")
     private var observers: [NSObjectProtocol] = []
 
     func start(orientation: AVCaptureVideoOrientation, preparePreview: @escaping () -> Bool,
-               interrupted: @escaping () -> Void, ready: @escaping (Bool) -> Void) {
+               interrupted: @escaping () -> Void, ready: @escaping (Bool, CGFloat) -> Void) {
         queue.async {
             guard self.generation == nil else {
-                DispatchQueue.main.async { ready(false) }
+                DispatchQueue.main.async { ready(false, 1) }
                 return
             }
             let generation = UUID()
@@ -41,7 +47,7 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
             if !self.configured { self.configured = self.configure() }
             guard self.configured else {
                 self.generation = nil
-                DispatchQueue.main.async { ready(false) }
+                DispatchQueue.main.async { ready(false, 1) }
                 return
             }
             if let connection = self.output.connection(with: .video), connection.isVideoOrientationSupported {
@@ -67,12 +73,17 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
                     self.output.setSampleBufferDelegate(self, queue: self.frames)
                     self.encoding.async { _ = self.context }
                     let start = ProcessInfo.processInfo.systemUptime
+                    self.resetZoom()
                     self.session.startRunning()
                     let running = self.session.isRunning && !self.session.isInterrupted
+                    if running, let device = self.cameraDevice {
+                        self.availableZoom = max(1, min(self.availableZoom, device.maxAvailableVideoZoomFactor))
+                    }
+                    let maximumZoom = self.availableZoom
                     let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
                     self.logger.info("Camera startRunning=\(elapsed, privacy: .public) ms")
                     if !running { self.cleanup() }
-                    DispatchQueue.main.async { ready(running) }
+                    DispatchQueue.main.async { ready(running, maximumZoom) }
                 }
             }
         }
@@ -92,6 +103,7 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
               let input = try? AVCaptureDeviceInput(device: device),
               session.canAddInput(input) else { return false }
         session.addInput(input)
+        cameraDevice = device
         // Video frames are already exposed at preview cadence. Prefer 4K
         // for document detail, falling back to Full HD on older hardware.
         if session.canSetSessionPreset(.hd4K3840x2160) {
@@ -121,6 +133,50 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         }
         success = true
         return true
+    }
+
+    private func resetZoom() {
+        guard let device = cameraDevice else { availableZoom = 1; return }
+        availableZoom = max(1, min(8, device.maxAvailableVideoZoomFactor))
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            device.cancelVideoZoomRamp()
+            device.videoZoomFactor = max(device.minAvailableVideoZoomFactor, min(1, device.maxAvailableVideoZoomFactor))
+        } catch { availableZoom = 1 }
+    }
+
+    /// Latest-wins queue: fast finger movements never enqueue hundreds of
+    /// device configuration locks. Zoom changes the actual capture stream.
+    func setZoom(_ factor: CGFloat, applied: @escaping (CGFloat) -> Void) {
+        guard factor.isFinite else { return }
+        zoomLock.lock()
+        pendingZoom = (factor, applied)
+        let schedule = !zoomScheduled
+        zoomScheduled = true
+        zoomLock.unlock()
+        if schedule { queue.async { self.applyPendingZoom() } }
+    }
+
+    private func applyPendingZoom() {
+        zoomLock.lock()
+        let request = pendingZoom
+        pendingZoom = nil
+        zoomScheduled = false
+        zoomLock.unlock()
+        guard let request, generation != nil, session.isRunning, let device = cameraDevice else { return }
+        frameLock.lock()
+        let active = acceptingFrames
+        frameLock.unlock()
+        guard active else { return }
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            let target = min(availableZoom, max(device.minAvailableVideoZoomFactor, request.factor))
+            if abs(device.videoZoomFactor-target) >= 0.005 { device.videoZoomFactor = target }
+            let actual = device.videoZoomFactor
+            DispatchQueue.main.async { request.callback(actual) }
+        } catch { return }
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
@@ -178,6 +234,9 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private func cleanup() {
         guard generation != nil || session.isRunning else { return }
         generation = nil
+        zoomLock.lock()
+        pendingZoom = nil
+        zoomLock.unlock()
         frameLock.lock()
         acceptingFrames = false
         latestFrame = nil

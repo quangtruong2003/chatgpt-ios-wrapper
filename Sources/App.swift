@@ -39,7 +39,7 @@ struct ChatGPTWrapperApp: App {
                 .onChange(of: phase) { value in
                     guard !Self.toolbarUITest else { return }
                     if value == .active { browser.recover() }
-                    else { browser.cancelQuickCamera(); browser.save() }
+                    else { browser.cancelClipboardPicker(); browser.cancelQuickCamera(); browser.save() }
                 }
         }
     }
@@ -242,6 +242,12 @@ struct WebContainer: UIViewRepresentable {
         surface.forward = { [weak browser] in browser?.goForwardFromControl() }
         surface.screenshot = { [weak browser] in browser?.captureFromControl() }
         surface.paste = { [weak browser] in browser?.pasteFromControl() }
+        surface.clipboardBegin = { [weak browser, weak surface] in
+            guard let surface else { return }
+            browser?.beginClipboardPicker(on: surface)
+        }
+        surface.clipboardEnd = { [weak browser] index in browser?.finishClipboardPicker(index: index) }
+        surface.cameraZoom = { [weak browser] factor in browser?.zoomQuickCamera(factor) }
         surface.cameraBegin = { [weak browser, weak surface] in
             guard let surface else { return }
             browser?.beginQuickCamera(on: surface)
@@ -329,6 +335,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             DispatchQueue.main.async {
                 self?.remember()
                 self?.refreshHistoryAvailability()
+                if let self, let route = self.clipboardRoute, Self.attachmentRoute(self.webView.url) != route {
+                    self.cancelClipboardPicker()
+                }
             }
         }
         backObservation = webView.observe(\.canGoBack, options: [.initial, .new]) { [weak self] _, _ in
@@ -568,15 +577,83 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         return components.url
     }
 
+    private var clipboardRoute: URL?
+    private weak var clipboardSurface: BrowserSurfaceView?
+    private var clipboardProviders: [NSItemProvider] = []
+    private var clipboardToken: UUID?
+    private var clipboardChangeCount = 0
+    private var clipboardPreviewTask: Task<Void, Never>?
+
+    func beginClipboardPicker(on surface: BrowserSurfaceView) {
+        guard !status.pasting, cameraToken == nil, clipboardToken == nil,
+              let route = Self.attachmentRoute(webView.url), status.failure == nil, !terminated else {
+            surface.hideClipboardPicker()
+            return
+        }
+        let token = UUID()
+        clipboardToken = token
+        clipboardSurface = surface
+        clipboardRoute = route
+        let board = UIPasteboard.general
+        let providers = ClipboardPayload.providersForPasteboard(board)
+        clipboardChangeCount = board.changeCount
+        // An iOS paste permission alert may cancel the gesture during access.
+        guard clipboardToken == token else { return }
+        clipboardProviders = providers
+        let choices = providers.enumerated().map { ClipboardPayload.describe($0.element, index: $0.offset) }
+        surface.showClipboardPicker(choices)
+        guard clipboardToken == token else { return }
+        clipboardPreviewTask = Task { @MainActor [weak self] in
+            // Load previews sequentially, rather than decoding all images at
+            // once. Selection does not depend on previews being ready.
+            for (index, provider) in providers.enumerated() {
+                guard !Task.isCancelled, self?.clipboardToken == token else { return }
+                let choice = await ClipboardPayload.preview(provider, choice: choices[index])
+                guard !Task.isCancelled, let self, self.clipboardToken == token else { return }
+                self.clipboardSurface?.updateClipboardChoice(index, choice: choice)
+            }
+        }
+    }
+
+    func finishClipboardPicker(index: Int?) {
+        guard let index, clipboardProviders.indices.contains(index),
+              let route = clipboardRoute,
+              Self.attachmentRoute(webView.url) == route,
+              UIPasteboard.general.changeCount == clipboardChangeCount,
+              UIApplication.shared.applicationState == .active,
+              !status.pasting, cameraToken == nil, !terminated, status.failure == nil else {
+            cancelClipboardPicker()
+            return
+        }
+        let provider = clipboardProviders[index]
+        cancelClipboardPicker()
+        pasteProviders([provider], route: route)
+    }
+
+    func cancelClipboardPicker() {
+        clipboardToken = nil
+        clipboardRoute = nil
+        clipboardPreviewTask?.cancel()
+        clipboardPreviewTask = nil
+        clipboardProviders.removeAll()
+        clipboardSurface?.hideClipboardPicker()
+        clipboardSurface = nil
+    }
+
     func pasteFromControl() {
-        guard !status.pasting, cameraToken == nil else { return }
+        guard !status.pasting, cameraToken == nil, clipboardToken == nil else { return }
         guard let route = Self.attachmentRoute(webView.url), status.failure == nil, !terminated else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return
         }
-        status.pasting = true
         // Access the clipboard only in response to this button press.
-        let providers = ClipboardPayload.providersForPasteboard(UIPasteboard.general)
+        pasteProviders(ClipboardPayload.providersForPasteboard(UIPasteboard.general), route: route)
+    }
+
+    private func pasteProviders(_ providers: [NSItemProvider], route: URL) {
+        guard !status.pasting, Self.attachmentRoute(webView.url) == route,
+              !terminated, status.failure == nil else { return }
+        status.pasting = true
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.status.pasting = false }
@@ -648,9 +725,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var cameraReady = false
     private var cameraCapturing = false
     private var cameraOrientation: AVCaptureVideoOrientation = .portrait
+    #if DEBUG
+    private var cameraTestZoom: CGFloat = 1
+    #endif
 
     func beginQuickCamera(on surface: BrowserSurfaceView) {
-        guard cameraToken == nil, !status.pasting, status.failure == nil, !terminated,
+        guard cameraToken == nil, clipboardToken == nil, !status.pasting, status.failure == nil, !terminated,
               let route = Self.attachmentRoute(webView.url) else { return }
         let token = UUID()
         cameraToken = token
@@ -668,10 +748,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         surface.showCameraPreview(session: nil, orientation: cameraOrientation, ready: false)
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") {
+            cameraTestZoom = 1
             // Deterministic simulator fixture; model a cold-start delay.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self, weak surface] in
                 guard let self, self.cameraToken == token else { return }
                 self.cameraReady = true
+                surface?.setCameraZoomMaximum(8)
                 surface?.showCameraPreview(session: nil, orientation: self.cameraOrientation, ready: true)
             }
             return
@@ -705,7 +787,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 guard let self, self.cameraToken == token else { return }
                 self.cancelQuickCamera()
                 self.quickCamera = nil
-            }) { [weak self] running in
+            }) { [weak self] running, maximumZoom in
                 // A stale callback must not stop the reused session of a new hold.
                 guard let self, self.cameraToken == token else { return }
                 guard running else {
@@ -713,6 +795,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                     self.quickCamera = nil
                     return
                 }
+                self.cameraSurface?.setCameraZoomMaximum(maximumZoom)
                 self.waitForCameraPreview(token: token, route: route)
             }
         }
@@ -742,6 +825,21 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
     }
 
+    func zoomQuickCamera(_ factor: CGFloat) {
+        guard cameraReady, !cameraCapturing, let token = cameraToken else { return }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") {
+            cameraTestZoom = factor
+            cameraSurface?.showAppliedZoom(factor)
+            return
+        }
+        #endif
+        quickCamera?.setZoom(factor) { [weak self] actual in
+            guard let self, self.cameraToken == token, self.cameraReady else { return }
+            self.cameraSurface?.showAppliedZoom(actual)
+        }
+    }
+
     func finishQuickCamera(capture: Bool) {
         guard let token = cameraToken, let route = cameraRoute else { return }
         guard capture, cameraReady, Self.attachmentRoute(webView.url) == route,
@@ -751,6 +849,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") {
             cameraSurface?.hideCameraPreview()
+            webView.evaluateJavaScript("document.getElementById('camera-zoom-result').textContent='\(cameraTestZoom > 1.05 ? "Zoom applied" : "Normal zoom")'") { _, _ in }
             var buffer: CVPixelBuffer?
             CVPixelBufferCreate(kCFAllocatorDefault, 3000, 1500, kCVPixelFormatType_32BGRA,
                                 [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
@@ -921,6 +1020,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             <body style="font:20px -apple-system;padding:16px">
             <div id="prompt-textarea" contenteditable="true" style="min-height:60px">Keep draft</div>
             <p id="camera-result">Waiting for camera</p>
+            <p id="camera-zoom-result">Normal zoom</p>
             <button id="new-chat-test">Start new chat</button>
             <input id="upload-photos" type="file" accept="image/*" multiple hidden>
             <script>
@@ -1029,6 +1129,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                   result.textContent='Real file pasted';
                 } else if(validPNG && files.length===1 && editor.textContent==='Draft: ' && e.target.id==='upload-photos') {
                   result.textContent='Image pasted without URL';
+                } else if(note && files.length===1 && (await note.text())==='clipboard file bytes' && e.target.id==='upload-files') {
+                  result.textContent='Selected file pasted';
                 } else if(validPNG && note && (await note.text())==='clipboard file bytes' && e.target.id==='upload-files') {
                   result.textContent='Image and file pasted';
                 } else result.textContent='Wrong file payload';
@@ -1151,6 +1253,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        cancelClipboardPicker()
         cancelQuickCamera()
         stopProgress()
         activeNavigation = nil
@@ -1159,6 +1262,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        cancelClipboardPicker()
         cancelQuickCamera()
         activeNavigation = navigation
         status.failure = nil
