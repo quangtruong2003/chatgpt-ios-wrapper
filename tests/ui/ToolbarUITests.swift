@@ -8,7 +8,7 @@ final class ToolbarUITests: XCTestCase {
         app.launch()
         let toggle = app.buttons["toolbar.toggle"]
         let reload = app.buttons["toolbar.reload"]
-        let paste = app.buttons["toolbar.paste"]
+        let paste = app.descendants(matching: .any)["toolbar.paste"]
         let screenshot = app.buttons["toolbar.screenshot"]
         let back = app.buttons["toolbar.back"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 12))
@@ -76,5 +76,36 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertGreaterThan(abs(reload.frame.midX - expandedStart.midX), 25)
         toggle.tap()
         XCTAssertFalse(reload.isHittable)
+    }
+
+    func testNativePasteSupportsTextImageAndFiles() throws {
+        assertNativePaste("--toolbar-paste-test-text", expected: "Pasted text: Native clipboard text")
+        assertNativePaste("--toolbar-paste-test-image", expected: "Pasted image")
+        assertNativePaste("--toolbar-paste-test-file", expected: "Pasted file")
+    }
+
+    private func assertNativePaste(_ launchArgument: String, expected: String,
+                                   file: StaticString = #file, line: UInt = #line) {
+        let app = XCUIApplication()
+        app.launchArguments = ["--toolbar-ui-test", launchArgument]
+        app.launch()
+
+        let composerReady = app.webViews.staticTexts["No paste"]
+        XCTAssertTrue(composerReady.waitForExistence(timeout: 10), file: file, line: line)
+
+        let toggle = app.buttons["toolbar.toggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8), file: file, line: line)
+        let paste = app.descendants(matching: .any)["toolbar.paste"]
+        if !paste.isHittable { toggle.tap() }
+        XCTAssertTrue(paste.waitForExistence(timeout: 5), file: file, line: line)
+
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"),
+                                                object: paste)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed, file: file, line: line)
+        paste.tap()
+
+        let result = app.webViews.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", expected)).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 10), file: file, line: line)
+        app.terminate()
     }
 }

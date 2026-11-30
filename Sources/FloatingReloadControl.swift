@@ -7,7 +7,7 @@ struct FloatingReloadControl: UIViewRepresentable {
     let reload: () -> Void
     let back: () -> Void
     let screenshot: () -> Void
-    let paste: () -> Void
+    let pasteTarget: Browser
     let canBack: Bool
     let capturing: Bool
 
@@ -19,7 +19,7 @@ struct FloatingReloadControl: UIViewRepresentable {
         view.reload = reload
         view.back = back
         view.screenshot = screenshot
-        view.paste = paste
+        view.pasteTarget = pasteTarget
         view.updateAvailability(canBack: canBack, capturing: capturing)
     }
 }
@@ -28,7 +28,7 @@ final class FloatingToolbarView: UIView {
     var reload: () -> Void = {}
     var back: () -> Void = {}
     var screenshot: () -> Void = {}
-    var paste: () -> Void = {}
+    var pasteTarget: Browser? { didSet { pasteControl?.target = pasteTarget } }
 
     private let defaults = UserDefaults.standard
     private let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterialDark))
@@ -41,7 +41,10 @@ final class FloatingToolbarView: UIView {
     private var expanded: Bool
     private var dragOrigin: CGPoint?
     private var dragTranslation: CGPoint = .zero
-    private var actionButtons: [UIButton] = []
+    private var actionViews: [UIView] = []
+    private var screenshotButton: UIButton!
+    private var backButton: UIButton!
+    private var pasteControl: UIPasteControl!
     private var toggleButton: UIButton!
     private var divider: UIView!
     private var canBack = false
@@ -65,13 +68,12 @@ final class FloatingToolbarView: UIView {
         stack.distribution = .fillEqually
         stack.spacing = 0
         panel.contentView.addSubview(stack)
-        actionButtons = [
-            button("arrow.clockwise", "Reload page", "toolbar.reload") { [weak self] in self?.reload() },
-            button("clipboard", "Paste text", "toolbar.paste") { [weak self] in self?.paste() },
-            button("camera.viewfinder", "Capture screenshot", "toolbar.screenshot") { [weak self] in self?.screenshot() },
-            button("chevron.left", "Go back", "toolbar.back") { [weak self] in self?.back() }
-        ]
-        for button in actionButtons { stack.addArrangedSubview(button) }
+        let reloadButton = button("arrow.clockwise", "Reload page", "toolbar.reload") { [weak self] in self?.reload() }
+        pasteControl = makePasteControl()
+        screenshotButton = button("camera.viewfinder", "Capture screenshot", "toolbar.screenshot") { [weak self] in self?.screenshot() }
+        backButton = button("chevron.left", "Go back", "toolbar.back") { [weak self] in self?.back() }
+        actionViews = [reloadButton, pasteControl, screenshotButton, backButton]
+        for view in actionViews { stack.addArrangedSubview(view) }
         toggleButton = button("ellipsis", "Expand toolbar", "toolbar.toggle") { [weak self] in self?.toggle() }
         stack.addArrangedSubview(toggleButton)
         divider = UIView()
@@ -88,6 +90,20 @@ final class FloatingToolbarView: UIView {
     }
 
     required init?(coder: NSCoder) { return nil }
+
+    private func makePasteControl() -> UIPasteControl {
+        let configuration = UIPasteControl.Configuration()
+        configuration.displayMode = .iconOnly
+        configuration.baseBackgroundColor = .clear
+        configuration.baseForegroundColor = .white
+        configuration.cornerStyle = .capsule
+        let control = UIPasteControl(configuration: configuration)
+        control.accessibilityLabel = NSLocalizedString("Paste", comment: "")
+        control.accessibilityHint = NSLocalizedString("Paste text, images, or files from the clipboard", comment: "")
+        control.accessibilityIdentifier = "toolbar.paste"
+        control.target = pasteTarget
+        return control
+    }
 
     private func button(_ symbol: String, _ label: String, _ identifier: String,
                         action: @escaping () -> Void) -> UIButton {
@@ -108,10 +124,10 @@ final class FloatingToolbarView: UIView {
     func updateAvailability(canBack: Bool, capturing: Bool) {
         self.canBack = canBack
         self.capturing = capturing
-        actionButtons[2].isEnabled = !capturing
-        actionButtons[2].alpha = capturing ? 0.35 : 1
-        actionButtons[3].isEnabled = canBack
-        actionButtons[3].alpha = canBack ? 1 : 0.35
+        screenshotButton.isEnabled = !capturing
+        screenshotButton.alpha = capturing ? 0.35 : 1
+        backButton.isEnabled = canBack
+        backButton.alpha = canBack ? 1 : 0.35
     }
 
     private var panelHeight: CGFloat {
@@ -154,7 +170,7 @@ final class FloatingToolbarView: UIView {
     }
 
     private func refreshExpandedState() {
-        for button in actionButtons { button.isHidden = !expanded }
+        for view in actionViews { view.isHidden = !expanded }
         divider.isHidden = !expanded
         toggleButton.setImage(UIImage(systemName: expanded ? "chevron.up" : "ellipsis"), for: .normal)
         toggleButton.accessibilityLabel = NSLocalizedString(expanded ? "Collapse toolbar" : "Expand toolbar", comment: "")

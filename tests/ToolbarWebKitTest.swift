@@ -66,7 +66,8 @@ struct ToolbarWebKitTest {
         web.navigationDelegate = delegate
         web.loadFileURL(one,allowingReadAccessTo:folder)
         try wait("first page") { delegate.finished }
-        try require((try js(web,"return typeof window.__chatWrapper?.pasteText === 'function'") as? Bool) == true,"Production paste helper is present")
+        try require((try js(web,"return typeof window.__chatWrapper?.pasteText === 'function'") as? Bool) == true,"Production text paste helper is present")
+        try require((try js(web,"return window.__chatWrapper.focusComposerForPaste();") as? Bool) == true,"Production native multi-type paste focuses the composer")
         _ = try js(web,"const e=document.querySelector('#prompt-textarea'); e.focus(); const r=document.createRange(); r.setStart(e.firstChild,6); r.setEnd(e.firstChild,11); const s=getSelection(); s.removeAllRanges(); s.addRange(r); return true;")
         let inserted = try js(web,"return window.__chatWrapper.pasteText(text);",arguments:["text":"Việt Nam <b>"])
         try require((inserted as? Bool) == true,"WebKit insertText")

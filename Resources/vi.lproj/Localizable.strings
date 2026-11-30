@@ -31,10 +31,9 @@
 "Expand toolbar" = "Mở thanh công cụ";
 "Unable to capture screenshot." = "Không thể chụp màn hình.";
 
-"Paste text" = "Dán văn bản";
+"Paste" = "Dán nội dung";
+"Paste text, images, or files from the clipboard" = "Dán văn bản, hình ảnh hoặc tệp từ bộ nhớ tạm";
 "Unable to paste into the message field." = "Không thể dán vào ô nhập tin nhắn.";
-"Clipboard has no text." = "Clipboard không có văn bản.";
-"Clipboard text is too large." = "Văn bản trong clipboard quá dài.";
 
 "Unavailable" = "Không khả dụng";
 

@@ -31,10 +31,9 @@
 "Expand toolbar" = "Expand toolbar";
 "Unable to capture screenshot." = "Unable to capture screenshot.";
 
-"Paste text" = "Paste text";
+"Paste" = "Paste";
+"Paste text, images, or files from the clipboard" = "Paste text, images, or files from the clipboard";
 "Unable to paste into the message field." = "Unable to paste into the message field.";
-"Clipboard has no text." = "Clipboard has no text.";
-"Clipboard text is too large." = "Clipboard text is too large.";
 
 "Unavailable" = "Unavailable";
 
