@@ -585,11 +585,19 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           button,input { display:block; width:100%; min-height:52px; margin:18px 0; font-size:18px; }
           #scroll-marker { margin-top:900px; }
         </style></head><body>
-          <button id="web-touch-test" onclick="document.getElementById('web-result').textContent='Web tap received '+(++window.tapCount)">Tap web page</button>
+          <button id="web-touch-test" onclick="document.getElementById('web-input-test').blur();document.getElementById('web-result').textContent='Web tap received '+(++window.tapCount)">Tap web page</button>
           <p id="web-result">Waiting for web tap</p>
           <script>window.tapCount=0;</script>
           <input id="web-input-test" aria-label="Web input test" placeholder="Type here">
-          <p id="scroll-marker">Scroll reached the bottom</p>
+          <p id="scroll-marker">Scroll target</p>
+          <script>
+            addEventListener('scroll', () => {
+              const marker = document.getElementById('scroll-marker');
+              if (marker.getBoundingClientRect().bottom <= innerHeight && scrollY > 0) {
+                marker.textContent = 'Scroll reached the bottom';
+              }
+            }, {passive:true});
+          </script>
         </body></html>
         """
         webView.loadHTMLString(html, baseURL: URL(string: "https://chatgpt.com/"))

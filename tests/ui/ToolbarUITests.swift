@@ -59,6 +59,19 @@ final class ToolbarUITests: XCTestCase {
             XCTAssertTrue(toggle.isHittable)
         }
 
+        // Compare persistence in the same viewport geometry. Typing above opens
+        // the keyboard, which temporarily shrinks the available toolbar travel.
+        // The page button explicitly blurs the input and records a fresh tap.
+        physicalTap(webButton)
+        XCTAssertTrue(app.webViews.staticTexts["Web tap received 5"].waitForExistence(timeout: 5))
+        let keyboardGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                                     object: app.keyboards.firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for: [keyboardGone], timeout: 8), .completed)
+        // Wait for the keyboard dismissal/layout animation before measuring.
+        let settled = expectation(description: "Viewport settled")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { settled.fulfill() }
+        wait(for: [settled], timeout: 3)
+
         // Drag the collapsed button well away from the edge. It must not expand.
         let old = toggle.frame
         let destination = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.40))
@@ -92,8 +105,12 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["Web tap received 1"].waitForExistence(timeout: 5))
         let scrollStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82))
         let scrollEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.22))
-        scrollStart.press(forDuration: 0.05, thenDragTo: scrollEnd)
-        scrollStart.press(forDuration: 0.05, thenDragTo: scrollEnd)
-        XCTAssertTrue(app.webViews.staticTexts["Scroll reached the bottom"].isHittable)
+        let reached = app.webViews.staticTexts["Scroll reached the bottom"]
+        for _ in 0..<4 {
+            if reached.exists { break }
+            scrollStart.press(forDuration: 0.05, thenDragTo: scrollEnd)
+        }
+        XCTAssertTrue(reached.waitForExistence(timeout: 5))
+        XCTAssertTrue(reached.isHittable)
     }
 }
