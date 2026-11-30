@@ -33,6 +33,11 @@ jobs:
           sips -z 1024 1024 artwork/icon.png --out Assets.xcassets/AppIcon.appiconset/AppIcon.png
           if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
           xcodegen generate
+      - name: Test actual iOS toolbar taps and drag
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k in reversed(list(d)) if "iOS" in k for x in d[k] if x["name"].startswith("iPhone")))')
+          xcodebuild -project ChatGPTNativeWrapper.xcodeproj -scheme ChatGPTNativeWrapper -configuration Debug -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -derivedDataPath ui-test-build test
       - name: Build iOS app
         run: |
           set -o pipefail

@@ -1,100 +1,198 @@
 import SwiftUI
 import UIKit
 
-/// Five actions in one compact floating capsule. Each cell has an exclusive
-/// drag/tap recognizer: moving any cell never invokes its action.
-struct FloatingReloadControl: View {
+/// UIKit handles button touch-up and pan cancellation directly. No competing SwiftUI
+/// gestures, and the full-size overlay passes touches outside the capsule to the web.
+struct FloatingReloadControl: UIViewRepresentable {
     let reload: () -> Void
     let back: () -> Void
     let screenshot: () -> Void
     let paste: () -> Void
-    let share: () -> Void
     let canBack: Bool
     let capturing: Bool
 
-    @AppStorage("floatingReloadX") private var storedX = 1.0
-    @AppStorage("floatingReloadY") private var storedY = 0.60
-    @AppStorage("floatingToolbarExpanded") private var expanded = false
-    @GestureState private var dragOffset: CGSize = .zero
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func makeUIView(context: Context) -> FloatingToolbarView {
+        FloatingToolbarView(frame: .zero)
+    }
 
-    private let width: CGFloat = 44
+    func updateUIView(_ view: FloatingToolbarView, context: Context) {
+        view.reload = reload
+        view.back = back
+        view.screenshot = screenshot
+        view.paste = paste
+        view.updateAvailability(canBack: canBack, capturing: capturing)
+    }
+}
+
+final class FloatingToolbarView: UIView {
+    var reload: () -> Void = {}
+    var back: () -> Void = {}
+    var screenshot: () -> Void = {}
+    var paste: () -> Void = {}
+
+    private let defaults = UserDefaults.standard
+    private let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterialDark))
+    private let stack = UIStackView()
+    private let feedback = UIImpactFeedbackGenerator(style: .light)
+    private let panelWidth: CGFloat = 44
     private let margin: CGFloat = 6
+    private var storedX: Double
+    private var storedY: Double
+    private var expanded: Bool
+    private var dragOrigin: CGPoint?
+    private var dragTranslation: CGPoint = .zero
+    private var actionButtons: [UIButton] = []
+    private var toggleButton: UIButton!
+    private var divider: UIView!
+    private var canBack = false
+    private var capturing = false
 
-    var body: some View {
-        GeometryReader { geometry in
-            let size = geometry.size
-            let rowHeight = min(40, max(24, (size.height - 2 * margin - 8) / 6))
-            let height = expanded ? rowHeight * 6 + 8 : 44
-            let layout = FloatingToolbarLayout(
-                width: Double(size.width), height: Double(size.height),
-                panelWidth: Double(width), panelHeight: Double(height), margin: Double(margin)
-            )
-            let origin = layout.position(x: storedX, y: storedY)
-            let point = layout.bounded(x: origin.x + Double(dragOffset.width),
-                                       y: origin.y + Double(dragOffset.height))
-            VStack(spacing: 0) {
-                if expanded {
-                    cell("arrow.clockwise", "Reload page", height: rowHeight, enabled: true, layout: layout, action: reload)
-                    cell("clipboard", "Paste text", height: rowHeight, enabled: true, layout: layout, action: paste)
-                    cell("camera.viewfinder", "Capture screenshot", height: rowHeight, enabled: !capturing, layout: layout, action: screenshot)
-                    cell("chevron.left", "Go back", height: rowHeight, enabled: canBack, layout: layout, action: back)
-                    cell("square.and.arrow.up", "Share current page", height: rowHeight, enabled: true, layout: layout, action: share)
-                    Divider().padding(.horizontal, 9)
-                        .frame(height: 1)
-                    cell("chevron.up.2", "Collapse toolbar", height: rowHeight - 1, enabled: true, layout: layout, action: toggle)
-                } else {
-                    cell("ellipsis", "Expand toolbar", height: 44, enabled: true, layout: layout, action: toggle)
-                }
-            }
-            .padding(.vertical, expanded ? 4 : 0)
-            .frame(width: width, height: height)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay { Capsule().strokeBorder(.white.opacity(0.20), lineWidth: 1).allowsHitTesting(false) }
-            .shadow(color: .black.opacity(0.25), radius: 4, x: 0, y: 2)
-            .position(x: CGFloat(point.x), y: CGFloat(point.y))
-        }
+    override init(frame: CGRect) {
+        let initialDefaults = UserDefaults.standard
+        storedX = initialDefaults.object(forKey: "floatingReloadX") as? Double ?? 1
+        storedY = initialDefaults.object(forKey: "floatingReloadY") as? Double ?? 0.6
+        expanded = initialDefaults.bool(forKey: "floatingToolbarExpanded")
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        panel.clipsToBounds = true
+        panel.layer.cornerCurve = .continuous
+        panel.layer.borderWidth = 1 / UIScreen.main.scale
+        panel.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        addSubview(panel)
+        stack.axis = .vertical
+        stack.alignment = .fill
+        stack.distribution = .fillEqually
+        stack.spacing = 0
+        panel.contentView.addSubview(stack)
+        actionButtons = [
+            button("arrow.clockwise", "Reload page", "toolbar.reload") { [weak self] in self?.reload() },
+            button("clipboard", "Paste text", "toolbar.paste") { [weak self] in self?.paste() },
+            button("camera.viewfinder", "Capture screenshot", "toolbar.screenshot") { [weak self] in self?.screenshot() },
+            button("chevron.left", "Go back", "toolbar.back") { [weak self] in self?.back() }
+        ]
+        for button in actionButtons { stack.addArrangedSubview(button) }
+        toggleButton = button("ellipsis", "Expand toolbar", "toolbar.toggle") { [weak self] in self?.toggle() }
+        stack.addArrangedSubview(toggleButton)
+        divider = UIView()
+        divider.backgroundColor = UIColor.white.withAlphaComponent(0.18)
+        divider.isUserInteractionEnabled = false
+        panel.contentView.addSubview(divider)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(didPan(_:)))
+        pan.cancelsTouchesInView = true
+        pan.delaysTouchesBegan = false
+        pan.maximumNumberOfTouches = 1
+        panel.addGestureRecognizer(pan)
+        refreshExpandedState()
+        updateAvailability(canBack: false, capturing: false)
     }
 
-    private func cell(_ symbol: String, _ label: String, height: CGFloat, enabled: Bool,
-                      layout: FloatingToolbarLayout, action: @escaping () -> Void) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(Color.primary.opacity(enabled ? 1 : 0.30))
-            .frame(width: width, height: height)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 8, coordinateSpace: .global)
-                    .updating($dragOffset) { value, state, _ in state = value.translation }
-                    .exclusively(before: TapGesture())
-                    .onEnded { result in
-                        switch result {
-                        case .first(let drag):
-                            let next = layout.moved(x: storedX, y: storedY,
-                                dx: Double(drag.translation.width), dy: Double(drag.translation.height))
-                            storedX = next.x
-                            storedY = next.y
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        case .second:
-                            activate(enabled: enabled, action: action)
-                        }
-                    }
-            )
-            .accessibilityLabel(Text(NSLocalizedString(label, comment: "")))
-            .accessibilityAddTraits(.isButton)
-            .accessibilityValue(Text(enabled ? "" : NSLocalizedString("Unavailable", comment: "")))
-            .accessibilityAction { activate(enabled: enabled, action: action) }
+    required init?(coder: NSCoder) { return nil }
+
+    private func button(_ symbol: String, _ label: String, _ identifier: String,
+                        action: @escaping () -> Void) -> UIButton {
+        let button = UIButton(type: .system)
+        button.tintColor = .white
+        button.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold), forImageIn: .normal)
+        button.setImage(UIImage(systemName: symbol), for: .normal)
+        button.accessibilityLabel = NSLocalizedString(label, comment: "")
+        button.accessibilityIdentifier = identifier
+        button.addAction(UIAction { [weak self] _ in
+            guard let self, self.dragOrigin == nil else { return }
+            self.feedback.impactOccurred()
+            action()
+        }, for: .touchUpInside)
+        return button
     }
 
-    private func activate(enabled: Bool, action: () -> Void) {
-        guard enabled else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        action()
+    func updateAvailability(canBack: Bool, capturing: Bool) {
+        self.canBack = canBack
+        self.capturing = capturing
+        actionButtons[2].isEnabled = !capturing
+        actionButtons[2].alpha = capturing ? 0.35 : 1
+        actionButtons[3].isEnabled = canBack
+        actionButtons[3].alpha = canBack ? 1 : 0.35
+    }
+
+    private var panelHeight: CGFloat {
+        guard expanded else { return min(44, bounds.height) }
+        return min(208, max(44, bounds.height - margin * 2))
+    }
+
+    private var geometry: FloatingToolbarLayout {
+        FloatingToolbarLayout(width: Double(bounds.width), height: Double(bounds.height),
+                              panelWidth: Double(panelWidth), panelHeight: Double(panelHeight),
+                              margin: Double(margin))
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let origin = geometry.position(x: storedX, y: storedY)
+        let start = dragOrigin ?? CGPoint(x: CGFloat(origin.x), y: CGFloat(origin.y))
+        let point = geometry.bounded(x: Double(start.x + dragTranslation.x),
+                                     y: Double(start.y + dragTranslation.y))
+        panel.bounds = CGRect(x: 0, y: 0, width: panelWidth, height: panelHeight)
+        panel.center = CGPoint(x: CGFloat(point.x), y: CGFloat(point.y))
+        panel.layer.cornerRadius = panelWidth / 2
+        panel.layoutIfNeeded()
+        stack.frame = panel.contentView.bounds.insetBy(dx: 0, dy: expanded ? 4 : 0)
+        stack.layoutIfNeeded()
+        divider.frame = CGRect(x: 10, y: stack.frame.minY + stack.bounds.height * 4 / 5,
+                               width: panelWidth - 20, height: 1 / UIScreen.main.scale)
+    }
+
+    // UIKit's default hit testing would capture the whole screen. Only our visible
+    // capsule is interactive; the underlying WKWebView receives all other touches.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha > 0.01, isUserInteractionEnabled else { return nil }
+        let local = convert(point, to: panel)
+        guard panel.bounds.contains(local) else { return nil }
+        return panel.hitTest(local, with: event) ?? panel
+    }
+
+    private func refreshExpandedState() {
+        for button in actionButtons { button.isHidden = !expanded }
+        divider.isHidden = !expanded
+        toggleButton.setImage(UIImage(systemName: expanded ? "chevron.up" : "ellipsis"), for: .normal)
+        toggleButton.accessibilityLabel = NSLocalizedString(expanded ? "Collapse toolbar" : "Expand toolbar", comment: "")
+        toggleButton.accessibilityValue = NSLocalizedString(expanded ? "Expanded" : "Collapsed", comment: "")
+        setNeedsLayout()
     }
 
     private func toggle() {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-            expanded.toggle()
+        expanded.toggle()
+        defaults.set(expanded, forKey: "floatingToolbarExpanded")
+        refreshExpandedState()
+        // Lay out the new buttons synchronously: one tap changes the actual hit regions.
+        layoutIfNeeded()
+    }
+
+    @objc private func didPan(_ recognizer: UIPanGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            dragOrigin = panel.center
+            dragTranslation = recognizer.translation(in: self)
+            setNeedsLayout()
+        case .changed:
+            dragTranslation = recognizer.translation(in: self)
+            setNeedsLayout()
+        case .ended:
+            let delta = recognizer.translation(in: self)
+            let next = geometry.moved(x: storedX, y: storedY, dx: Double(delta.x), dy: Double(delta.y))
+            storedX = next.x
+            storedY = next.y
+            defaults.set(storedX, forKey: "floatingReloadX")
+            defaults.set(storedY, forKey: "floatingReloadY")
+            dragOrigin = nil
+            dragTranslation = .zero
+            feedback.impactOccurred()
+            setNeedsLayout()
+        case .cancelled, .failed:
+            dragOrigin = nil
+            dragTranslation = .zero
+            setNeedsLayout()
+        default: break
         }
     }
 }

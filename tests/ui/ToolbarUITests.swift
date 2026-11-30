@@ -1,0 +1,65 @@
+import XCTest
+
+final class ToolbarUITests: XCTestCase {
+    func testSingleTapExpansionCollapseDragAndPersistence() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--toolbar-ui-test"]
+        app.launch()
+        let toggle = app.buttons["toolbar.toggle"]
+        let reload = app.buttons["toolbar.reload"]
+        let paste = app.buttons["toolbar.paste"]
+        let screenshot = app.buttons["toolbar.screenshot"]
+        let back = app.buttons["toolbar.back"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 12))
+        XCTAssertTrue(toggle.isHittable)
+        if reload.exists && reload.isHittable { toggle.tap() }
+        XCTAssertFalse(reload.isHittable)
+
+        // Single real taps, repeated; no accessibility-action shortcut.
+        for _ in 0..<3 {
+            toggle.tap()
+            XCTAssertTrue(reload.waitForExistence(timeout: 3))
+            XCTAssertTrue(reload.isHittable)
+            XCTAssertTrue(paste.isHittable)
+            XCTAssertTrue(screenshot.isHittable)
+            XCTAssertTrue(back.exists)
+            XCTAssertTrue(toggle.isHittable)
+            XCTAssertFalse(app.buttons["toolbar.share"].exists)
+            XCTAssertLessThan(reload.frame.minY, paste.frame.minY)
+            XCTAssertLessThan(paste.frame.minY, screenshot.frame.minY)
+            XCTAssertLessThan(screenshot.frame.minY, back.frame.minY)
+            XCTAssertLessThan(back.frame.minY, toggle.frame.minY)
+            toggle.tap()
+            XCTAssertFalse(reload.isHittable)
+            XCTAssertTrue(toggle.isHittable)
+        }
+
+        // Drag the collapsed button well away from the edge. It must not expand.
+        let old = toggle.frame
+        let destination = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.40))
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: destination)
+        XCTAssertFalse(reload.isHittable)
+        XCTAssertGreaterThan(abs(toggle.frame.midX - old.midX), 25)
+        let moved = toggle.frame
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        XCTAssertFalse(reload.isHittable)
+        XCTAssertEqual(toggle.frame.midX, moved.midX, accuracy: 6)
+        XCTAssertEqual(toggle.frame.midY, moved.midY, accuracy: 6)
+        toggle.tap()
+        XCTAssertTrue(reload.waitForExistence(timeout: 3))
+        XCTAssertTrue(reload.isHittable)
+        // Drag from a real action button. It must not perform the action or collapse.
+        let expandedStart = reload.frame
+        reload.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.35)))
+        XCTAssertTrue(reload.isHittable)
+        XCTAssertTrue(toggle.isHittable)
+        XCTAssertGreaterThan(abs(reload.frame.midX - expandedStart.midX), 25)
+        toggle.tap()
+        XCTAssertFalse(reload.isHittable)
+    }
+}

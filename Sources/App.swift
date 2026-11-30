@@ -12,13 +12,26 @@ struct ChatGPTWrapperApp: App {
     @StateObject private var browser = Browser()
     @Environment(\.scenePhase) private var phase
 
+    private static var toolbarUITest: Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains("--toolbar-ui-test")
+        #else
+        return false
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
             BrowserScreen(browser: browser, status: browser.status)
                 .preferredColorScheme(.dark)
-                .onAppear { browser.start() }
-                .task { await browser.preparePermissions() }
+                .onAppear {
+                    if !Self.toolbarUITest { browser.start() }
+                }
+                .task {
+                    if !Self.toolbarUITest { await browser.preparePermissions() }
+                }
                 .onChange(of: phase) { value in
+                    guard !Self.toolbarUITest else { return }
                     if value == .active { browser.recover() }
                     else { browser.save() }
                 }
@@ -81,17 +94,6 @@ struct BrowserScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(white: 0.06))
             }
-        }
-        .overlay {
-            FloatingReloadControl(
-                reload: { browser.reloadFromControl() },
-                back: { browser.goBackFromControl() },
-                screenshot: { browser.captureFromControl() },
-                paste: { browser.pasteFromControl() },
-                share: { browser.sharePageFromControl() },
-                canBack: status.canGoBack,
-                capturing: status.capturingScreenshot
-            )
         }
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
@@ -185,6 +187,16 @@ struct BrowserScreen: View {
             }
             .animation(.easeInOut(duration: 0.2), value: status.isOffline)
             .animation(.linear(duration: 0.12), value: status.progress)
+        }
+        .overlay {
+            FloatingReloadControl(
+                reload: { browser.reloadFromControl() },
+                back: { browser.goBackFromControl() },
+                screenshot: { browser.captureFromControl() },
+                paste: { browser.pasteFromControl() },
+                canBack: status.canGoBack,
+                capturing: status.capturingScreenshot
+            )
         }
         .alert("ChatGPT Web", isPresented: Binding(
             get: { status.notice != nil },
@@ -483,15 +495,6 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             if case .success(let value) = result, (value as? Bool) == true { return }
             self.status.notice = NSLocalizedString("Unable to paste into the message field.", comment: "")
         }
-    }
-
-    func sharePageFromControl() {
-        // Share only the current safe route, never authentication query strings.
-        guard let url = Self.route(webView.url) else {
-            status.notice = NSLocalizedString("No page to share.", comment: "")
-            return
-        }
-        presentShareSheet(items: [url])
     }
 
     func captureFromControl() {

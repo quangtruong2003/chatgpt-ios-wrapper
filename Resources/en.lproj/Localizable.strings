@@ -27,10 +27,8 @@
 
 "Go back" = "Go back";
 "Capture screenshot" = "Capture screenshot";
-"Share current page" = "Share current page";
 "Collapse toolbar" = "Collapse toolbar";
 "Expand toolbar" = "Expand toolbar";
-"No page to share." = "No page to share.";
 "Unable to capture screenshot." = "Unable to capture screenshot.";
 
 "Paste text" = "Paste text";
@@ -39,3 +37,6 @@
 "Clipboard text is too large." = "Clipboard text is too large.";
 
 "Unavailable" = "Unavailable";
+
+"Expanded" = "Expanded";
+"Collapsed" = "Collapsed";
