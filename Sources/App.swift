@@ -5,6 +5,7 @@ import Combine
 import Network
 import SafariServices
 import AVFoundation
+import QuickLook
 
 @main
 struct ChatGPTWrapperApp: App {
@@ -32,6 +33,7 @@ final class BrowserStatus: ObservableObject {
     @Published var download: DownloadedFile?
     @Published var downloadCount = 0
     @Published var downloadProgress: Double?
+    @Published var imageLoading = false
     @Published var notice: String?
     @Published var isOffline = false
 }
@@ -98,6 +100,16 @@ struct BrowserScreen: View {
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
                     .transition(.move(edge: .top).combined(with: .opacity))
+                }
+                if status.imageLoading {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text(NSLocalizedString("Opening image…", comment: "")).font(.footnote.weight(.medium))
+                    }
+                    .padding(12)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.top, 6)
+                    .allowsHitTesting(false)
                 }
                 if status.downloadCount > 0 {
                     HStack(spacing: 10) {
@@ -212,6 +224,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var startingDownloads = 0
     private var recentDownloadRequests: [URL: Date] = [:]
     private var lastExternalURL: URL?
+    private var pendingImageID: String?
     private var lastExternalOpenAt = Date.distantPast
     private let routeKey = "lastChatGPTRoute"
     private let scrollKey = "lastChatGPTScroll"
@@ -293,6 +306,66 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             guard let raw = body["url"] as? String, raw.utf8.count <= 16_384,
                   let url = URL(string: raw), Self.directDownloadURL(url) else { return }
             startFileDownload(URLRequest(url: url))
+
+        case "openURL":
+            guard let raw = body["url"] as? String, raw.utf8.count <= 16_384,
+                  let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  url.host != nil, url.user == nil, url.password == nil,
+                  !Self.internalURL(url) else { return }
+            if Self.directDownloadURL(url) {
+                startFileDownload(URLRequest(url: url))
+            } else {
+                openExternal(url)
+            }
+
+        case "imageLoading":
+            guard let id = body["id"] as? String, id.count <= 80 else { return }
+            pendingImageID = id
+            status.imageLoading = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+                guard let self, self.pendingImageID == id else { return }
+                self.pendingImageID = nil
+                self.status.imageLoading = false
+            }
+
+        case "imageFailed":
+            guard let id = body["id"] as? String, pendingImageID == id else { return }
+            pendingImageID = nil
+            status.imageLoading = false
+
+        case "imagePreview":
+            guard let id = body["id"] as? String, pendingImageID == id else { return }
+            pendingImageID = nil
+            status.imageLoading = false
+            guard let encoded = body["base64"] as? String, encoded.utf8.count <= 22_369_624 else {
+                status.notice = NSLocalizedString("Unable to preview this image.", comment: "")
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    let file = try await Task.detached(priority: .userInitiated) {
+                        try ImagePreviewFile.create(base64: encoded)
+                    }.value
+                    guard let root = self.presenter(), root.viewIfLoaded?.window != nil,
+                          !(root is QLPreviewController), !root.isBeingDismissed else {
+                        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                        self.status.notice = NSLocalizedString("Unable to preview this image.", comment: "")
+                        return
+                    }
+                    guard QLPreviewController.canPreview(file as NSURL) else {
+                        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                        self.status.notice = NSLocalizedString("Unable to preview this image.", comment: "")
+                        return
+                    }
+                    let preview = NativeImagePreviewController(file: file)
+                    preview.modalPresentationStyle = .fullScreen
+                    root.present(preview, animated: true)
+                    self.playTapFeedback()
+                } catch {
+                    self.status.notice = NSLocalizedString("Unable to preview this image.", comment: "")
+                }
+            }
 
         case "haptic":
             playTapFeedback()
@@ -972,18 +1045,131 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if (host === 'chatgpt.com' && ((path.startsWith('/backend-api/files/') && path.endsWith('/download')) || path === '/backend-api/estuary/content')) return true;
         return /\\.(ipa|apk|zip|rar|7z|tar|gz|xz|dmg|exe|msi|pdf|docx|xlsx|pptx|csv|epub|mobileconfig|deb|pkg)$/i.test(path);
       };
+      const isExternalWeb = url => {
+        if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return false;
+        const host = url.hostname.toLowerCase();
+        return !(url.protocol === 'https:' && (host === 'chatgpt.com' || host.endsWith('.chatgpt.com') ||
+                 host === 'openai.com' || host.endsWith('.openai.com')));
+      };
+      const routeURL = url => {
+        if (url.username || url.password) return false;
+        if (isDirectFile(url)) return postNative({type:'download', url:url.href});
+        if (isExternalWeb(url)) return postNative({type:'openURL', url:url.href});
+        return false;
+      };
       let lastFileGesture = -Infinity;
+      let imageSequence = 0;
+      let imagePending = false;
+      const maxImageBytes = 16 * 1024 * 1024;
+      const readImage = blob => new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const value = String(reader.result || '');
+          const comma = value.indexOf(',');
+          if (comma < 0) reject(new Error('Invalid image data'));
+          else resolve(value.slice(comma + 1));
+        };
+        reader.onerror = () => reject(new Error('Image read failed'));
+        reader.readAsDataURL(blob);
+      });
+      const imageCandidate = node => {
+        let image = node?.closest('img');
+        if (!image) {
+          const button = node?.closest('button,[role="button"]');
+          const images = button?.querySelectorAll?.('img');
+          if (images?.length === 1) image = images[0];
+        }
+        if (!image || !image.complete || image.naturalWidth < 96 || image.naturalHeight < 96) return null;
+        if (!image.closest('[data-message-author-role],[data-testid^="conversation-turn-"],main,[role="main"]')) return null;
+        if (image.closest('header,nav,aside,form,[role="dialog"],[contenteditable="true"],a[href]')) return null;
+        const rect = image.getBoundingClientRect();
+        if (rect.width < 72 || rect.height < 72) return null;
+        try {
+          const url = new URL(image.currentSrc || image.src, location.href);
+          if (!['https:', 'blob:', 'data:'].includes(url.protocol) || url.username || url.password) return null;
+          return {image,url};
+        } catch (_) { return null; }
+      };
+      const previewImage = async ({image,url}, id) => {
+        let timer;
+        const page = location.pathname;
+        try {
+          const controller = new AbortController();
+          timer = setTimeout(() => controller.abort(), 12000);
+          const response = await fetch(url.href, {credentials:'same-origin', referrerPolicy:'no-referrer', signal:controller.signal});
+          if (!response.ok || Number(response.headers.get('content-length') || 0) > maxImageBytes) throw new Error('Image unavailable');
+          let blob;
+          if (response.body?.getReader) {
+            const reader = response.body.getReader();
+            const parts = [];
+            let size = 0;
+            try {
+              for (;;) {
+                const {done,value} = await reader.read();
+                if (done) break;
+                size += value.byteLength;
+                if (size > maxImageBytes) {
+                  await reader.cancel();
+                  throw new Error('Image too large');
+                }
+                parts.push(value);
+              }
+            } finally { reader.releaseLock(); }
+            blob = new Blob(parts,{type:response.headers.get('content-type') || ''});
+          } else {
+            blob = await response.blob();
+          }
+          if (!blob.type.startsWith('image/') || !blob.size || blob.size > maxImageBytes) throw new Error('Unsupported image');
+          const base64 = await readImage(blob);
+          if (location.pathname !== page || !image.isConnected) throw new Error('Page changed');
+          if (!postNative({type:'imagePreview',id,base64})) throw new Error('Preview unavailable');
+        } catch (_) {
+          postNative({type:'imageFailed',id});
+          // Restore the website's own preview when native loading is unavailable.
+          if (image.isConnected && location.pathname === page) image.click();
+        } finally {
+          clearTimeout(timer);
+          imagePending = false;
+        }
+      };
       addEventListener('click', e => {
-        if (e.isTrusted) lastFileGesture = performance.now();
-      }, {capture:true, passive:true});
+        if (!e.isTrusted) return;
+        lastFileGesture = performance.now();
+        const node = targetElement(e);
+        if (!node || e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (e.button != null && e.button !== 0)) return;
+        const anchor = node.closest('a[href]');
+        if (anchor && !anchor.hasAttribute('download')) {
+          try {
+            if (routeURL(new URL(anchor.href, location.href))) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+              return;
+            }
+          } catch (_) {}
+        }
+        const candidate = imageCandidate(node);
+        if (candidate) {
+          if (imagePending) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            return;
+          }
+          const id = 'image-' + (++imageSequence) + '-' + Math.floor(performance.now());
+          if (postNative({type:'imageLoading',id})) {
+            imagePending = true;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            void previewImage(candidate,id);
+          }
+        }
+      }, {capture:true, passive:false});
       try {
         const originalOpen = window.open;
         window.open = function(url, ...args) {
           try {
-            if (typeof url === 'string' &&
+            if ((typeof url === 'string' || url instanceof URL) &&
                 (navigator.userActivation?.isActive || performance.now() - lastFileGesture < 1500)) {
-              const file = new URL(url, location.href);
-              if (isDirectFile(file) && postNative({type:'download', url:file.href})) return null;
+              if (routeURL(new URL(url, location.href))) return null;
             }
           } catch (_) {}
           return originalOpen.apply(this, [url, ...args]);

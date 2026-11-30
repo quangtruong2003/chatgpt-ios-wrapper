@@ -25,8 +25,37 @@ const composer = new MockHTMLElement('composer',main);
 const editor = new MockHTMLElement('prompt',composer);
 const button = new MockHTMLElement('button',composer);
 const outsideButton = new MockHTMLElement('button',main);
+const releaseURL = 'https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases/tag/v1.3.0';
+class MockAnchor extends MockHTMLElement {
+  constructor(href, download=false) { super('anchor',main); this.href=href; this.download=download; }
+  matches(selector) { return selector.includes('a[href]'); }
+  hasAttribute(name) { return name==='download' && this.download; }
+}
+class MockImage extends MockHTMLElement {
+  constructor(src, parent=main) {
+    super('image',parent); this.src=src; this.currentSrc=src;
+    this.complete=true; this.naturalWidth=512; this.naturalHeight=512;
+    this.isConnected=true; this.fallbackClicks=0;
+  }
+  matches(selector) { return selector==='img'; }
+  getBoundingClientRect() { return {width:256,height:256}; }
+  click() { this.fallbackClicks++; }
+}
+const png64='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aS1sAAAAASUVORK5CYII=';
+let imageFetchFails=false;
+let fetchCalls=0;
+class MockFileReader {
+  readAsDataURL() { this.result='data:image/png;base64,'+png64; this.onload(); }
+}
 const sandbox = {
-  URL, Promise, Proxy, Reflect, HTMLElement: MockHTMLElement,
+  URL, Promise, Proxy, Reflect, HTMLElement: MockHTMLElement, AbortController,
+  FileReader:MockFileReader,
+  fetch:async(url,options)=>{
+    fetchCalls++;
+    assert.equal(options.credentials,'same-origin');
+    if(imageFetchFails) throw new Error('blocked by CORS');
+    return {ok:true,headers:{get:()=>null},blob:async()=>({type:'image/png',size:68})};
+  },
   location: {hostname:'chatgpt.com', pathname:'/', href:'https://chatgpt.com/'},
   navigator: {userActivation:{isActive:false}},
   performance:{now:()=>clock},
@@ -51,9 +80,15 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   assert.equal(messages.at(-1).url,asset);
   assert.equal(open('https://example.com/report.pdf?x=1'),null);
   assert.equal(open('https://chatgpt.com/backend-api/estuary/content?id=example'),null);
-  assert.equal(open('https://github.com/example/repo/blob/main/report.pdf'),'original');
-  assert.equal(open('https://github.com/example/repo/releases/latest'),'original');
-  assert.equal(open('https://example.com/'),'original');
+  for(const url of ['https://github.com/example/repo/blob/main/report.pdf','https://github.com/example/repo/releases/latest','https://example.com/',releaseURL]) {
+    assert.equal(open(url),null);
+    assert.equal(messages.at(-1).type,'openURL');
+    assert.equal(messages.at(-1).url,url);
+  }
+  assert.equal(open(new URL(releaseURL)),null);
+  assert.equal(messages.at(-1).url,releaseURL);
+  assert.equal(open('https://chatgpt.com/c/example'),'original');
+  assert.equal(open('javascript:alert(1)'),'original');
   assert.equal(open('blob:https://chatgpt.com/example'),'original');
   clock += 2000;
   assert.equal(open(asset),'original');
@@ -87,5 +122,42 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   const count=messages.length;
   emit('click',button,{isTrusted:false});
   assert.equal(messages.length,count,'synthetic taps should not create haptics');
-  console.log('Download routing, copy/share, composer focus and haptic regression checks: PASS');
+  const click = (target,extra={}) => {
+    const event={type:'click',target,isTrusted:true,button:0,defaultPrevented:false,stopped:false,
+      preventDefault(){this.defaultPrevented=true;},stopImmediatePropagation(){this.stopped=true;},...extra};
+    for(const handler of listeners.click){handler(event); if(event.stopped) break;}
+    return event;
+  };
+  let event=click(new MockAnchor(releaseURL));
+  assert.equal(event.defaultPrevented,true);
+  assert.equal(messages.at(-1).type,'openURL');
+  assert.equal(messages.at(-1).url,releaseURL);
+  event=click(new MockAnchor(asset));
+  assert.equal(event.defaultPrevented,true);
+  assert.equal(messages.at(-1).type,'download');
+  assert.equal(click(new MockAnchor(asset,true)).defaultPrevented,false,'download attribute preserved');
+  assert.equal(click(new MockAnchor(releaseURL),{isTrusted:false}).defaultPrevented,false);
+  assert.equal(click(new MockAnchor('https://chatgpt.com/c/example')).defaultPrevented,false);
+  assert.equal(click(new MockAnchor(releaseURL),{ctrlKey:true}).defaultPrevented,false);
+  const image=new MockImage('https://chatgpt.com/backend-api/estuary/content?id=example');
+  assert.equal(click(image).defaultPrevented,true);
+  assert.equal(messages.at(-1).type,'imageLoading');
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(messages.at(-1).type,'imagePreview');
+  assert.equal(messages.at(-1).base64,png64);
+  assert.equal(image.fallbackClicks,0);
+  imageFetchFails=true;
+  const blocked=new MockImage('https://example.com/image.png');
+  assert.equal(click(blocked).defaultPrevented,true);
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(messages.at(-1).type,'imageFailed');
+  assert.equal(blocked.fallbackClicks,1);
+  const small=new MockImage('https://example.com/avatar.png');
+  small.naturalWidth=32;
+  assert.equal(click(small).defaultPrevented,false);
+  const linked=new MockImage('https://example.com/thumbnail.png',new MockAnchor(releaseURL));
+  assert.equal(click(linked).defaultPrevented,true);
+  assert.equal(messages.at(-1).type,'openURL');
+  assert.equal(fetchCalls,2);
+  console.log('Download, external link, native image bridge, fallback, copy/share, composer focus and haptic regression checks: PASS');
 })().catch(error => {console.error(error); process.exitCode = 1;});

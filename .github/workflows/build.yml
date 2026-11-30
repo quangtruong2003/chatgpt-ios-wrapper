@@ -11,6 +11,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test web interaction bridge
         run: node tests/download-bridge.test.cjs
+      - name: Test native image validation
+        run: |
+          set -euo pipefail
+          swiftc Sources/ImagePreviewFile.swift tests/ImagePreviewFileTest.swift -o "$RUNNER_TEMP/image-preview-test"
+          "$RUNNER_TEMP/image-preview-test"
       - name: Prepare project
         run: |
           xcodebuild -version
