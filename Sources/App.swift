@@ -271,6 +271,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var progressObservation: NSKeyValueObservation?
     private var backObservation: NSKeyValueObservation?
     private var forwardObservation: NSKeyValueObservation?
+    #if DEBUG
+    private var navigationFixtureDirectory: URL?
+    #endif
     private var progressTask: DispatchWorkItem?
     private var activeNavigation: WKNavigation?
     private var failedURL: URL?
@@ -316,7 +319,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         webView.scrollView.refreshControl = refreshControl
         webView.allowsBackForwardNavigationGestures = true
         observation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
-            DispatchQueue.main.async { self?.remember() }
+            DispatchQueue.main.async {
+                self?.remember()
+                self?.refreshHistoryAvailability()
+            }
         }
         backObservation = webView.observe(\.canGoBack, options: [.initial, .new]) { [weak self] _, _ in
             DispatchQueue.main.async {
@@ -520,6 +526,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         lastHapticAt = now
         tapFeedback.impactOccurred()
         tapFeedback.prepare()
+    }
+
+    private func refreshHistoryAvailability() {
+        let back = webView.canGoBack
+        let forward = webView.canGoForward
+        if status.canGoBack != back { status.canGoBack = back }
+        if status.canGoForward != forward { status.canGoForward = forward }
     }
 
     func goBackFromControl() {
@@ -852,18 +865,28 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard !started else { return }
         started = true
         if ProcessInfo.processInfo.arguments.contains("--navigation-ui-test") {
-            let fixture = """
-            <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-            <body style="font:20px -apple-system;padding:16px">
-            <p id="current">Page one</p>
-            <button id="next">Open page two</button>
-            <script>
-              const update=()=>document.getElementById('current').textContent=location.hash==='#two'?'Page two':'Page one';
-              document.getElementById('next').onclick=()=>{location.hash='two';update()};
-              addEventListener('hashchange',update);
-            </script></body></html>
-            """
-            webView.loadHTMLString(fixture, baseURL: home)
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("navigation-fixture-\(UUID().uuidString)", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let one = folder.appendingPathComponent("one.html")
+                let two = folder.appendingPathComponent("two.html")
+                let first = """
+                <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+                <body style="font:20px -apple-system;padding:16px">
+                <p>Page one</p><button onclick="location.href='two.html'">Open page two</button>
+                </body></html>
+                """
+                let second = """
+                <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+                <body style="font:20px -apple-system;padding:16px"><p>Page two</p></body></html>
+                """
+                try first.write(to: one, atomically: true, encoding: .utf8)
+                try second.write(to: two, atomically: true, encoding: .utf8)
+                navigationFixtureDirectory = folder
+                webView.loadFileURL(one, allowingReadAccessTo: folder)
+            } catch {
+                webView.loadHTMLString("<p>Navigation fixture failed</p>", baseURL: home)
+            }
             return
         }
         if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") {
@@ -1130,6 +1153,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        refreshHistoryAvailability()
         guard activeNavigation === navigation else { return }
         stopProgress()
         webView.scrollView.refreshControl?.endRefreshing()
@@ -1317,6 +1341,15 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { decisionHandler(.cancel); return }
+        #if DEBUG
+        if let folder = navigationFixtureDirectory,
+           url.isFileURL, action.targetFrame?.isMainFrame == true,
+           url.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL,
+           ["one.html", "two.html"].contains(url.lastPathComponent) {
+            decisionHandler(.allow)
+            return
+        }
+        #endif
         if action.shouldPerformDownload {
             decisionHandler(.download)
             return
