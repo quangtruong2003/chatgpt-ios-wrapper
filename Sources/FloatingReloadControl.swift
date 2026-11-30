@@ -142,13 +142,15 @@ final class FloatingToolbarView: UIView {
                                width: panelWidth - 20, height: 1 / UIScreen.main.scale)
     }
 
-    // UIKit's default hit testing would capture the whole screen. Only our visible
-    // capsule is interactive; the underlying WKWebView receives all other touches.
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard !isHidden, alpha > 0.01, isUserInteractionEnabled else { return nil }
-        let local = convert(point, to: panel)
-        guard panel.bounds.contains(local) else { return nil }
-        return panel.hitTest(local, with: event) ?? panel
+    // Crucial for UIViewRepresentable inside a SwiftUI overlay:
+    // returning nil from hitTest alone can still leave the representable's
+    // hosting wrapper as the hit target. Reject points at pointInside so UIKit
+    // can continue hit-testing the WKWebView sibling underneath.
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard !isHidden, alpha > 0.01, isUserInteractionEnabled,
+              panel.superview === self else { return false }
+        return UIBezierPath(roundedRect: panel.frame,
+                            cornerRadius: panel.layer.cornerRadius).contains(point)
     }
 
     private func refreshExpandedState() {

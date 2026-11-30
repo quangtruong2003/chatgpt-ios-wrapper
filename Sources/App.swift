@@ -25,7 +25,8 @@ struct ChatGPTWrapperApp: App {
             BrowserScreen(browser: browser, status: browser.status)
                 .preferredColorScheme(.dark)
                 .onAppear {
-                    if !Self.toolbarUITest { browser.start() }
+                    if Self.toolbarUITest { browser.loadToolbarUITestFixture() }
+                    else { browser.start() }
                 }
                 .task {
                     if !Self.toolbarUITest { await browser.preparePermissions() }
@@ -563,6 +564,28 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         webView.reload()
+    }
+
+    func loadToolbarUITestFixture() {
+        #if DEBUG
+        guard !started else { return }
+        started = true
+        let html = """
+        <!doctype html>
+        <html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>
+          body { background:#fff; color:#111; font:18px -apple-system; padding:24px; }
+          button,input { display:block; width:100%; min-height:52px; margin:18px 0; font-size:18px; }
+          #scroll-marker { margin-top:900px; }
+        </style></head><body>
+          <button id="web-touch-test" onclick="document.getElementById('web-result').textContent='Web tap received'">Tap web page</button>
+          <p id="web-result">Waiting for web tap</p>
+          <input id="web-input-test" aria-label="Web input test" placeholder="Type here">
+          <p id="scroll-marker">Scroll reached the bottom</p>
+        </body></html>
+        """
+        webView.loadHTMLString(html, baseURL: URL(string: "https://chatgpt.com/"))
+        #endif
     }
 
     func start() {

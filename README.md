@@ -41,7 +41,7 @@ The IPA must be signed with a compatible installation tool before use. No jailbr
 - **Voice permissions:** request microphone access once on launch if undecided; reuse iOS authorization for trusted HTTPS ChatGPT/OpenAI media capture, with camera access requested only when used. File/photo pickers stay under iOS control.
 - **Composer focus protection:** taps on nearby composer action buttons suppress unintended editor focus, while intentional text editing is preserved.
 - **Haptic feedback:** light native feedback on trusted interactive web taps.
-- **Floating toolbar:** four compact vertical actions (reload, paste, screenshot, back), plus a dedicated expand/collapse button. Native UIKit buttons use touch-up activation and a cancelling pan recognizer. The overlay passes touches outside the capsule to WebKit; position and expansion persist. Paste inserts plain text without sending it. Screenshot captures visible WebView content then presents native sharing.
+- **Floating toolbar:** four compact vertical actions (reload, paste, screenshot, back), plus a dedicated expand/collapse button. Native UIKit buttons use touch-up activation and a cancelling pan recognizer. The overlay rejects hit-testing outside the visible capsule at the UIKit point-inside stage, allowing all other taps, typing and scrolling to reach the underlying WebKit view; position and expansion persist. Paste inserts plain text without sending it. Screenshot captures visible WebView content then presents native sharing.
 - **Localized native UI:** Vietnamese and English strings follow the device language.
 - **Privacy manifest:** declares the app's UserDefaults access reason and no app-level tracking or collected data.
 - **Direct connection:** no custom proxy, API key, credential capture or third-party analytics added by the wrapper.
@@ -92,7 +92,7 @@ xcodebuild -project ChatGPTNativeWrapper.xcodeproj -scheme ChatGPTNativeWrapper 
   -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
 ```
 
-Alternatively, run the **Build iOS IPA** workflow in [GitHub Actions](https://github.com/quangtruong2003/chatgpt-ios-wrapper/actions/workflows/build.yml). The workflow builds, packages and checks an unsigned IPA on a macOS runner. The iOS Simulator starts before independent checks and release compilation, so boot can overlap that work. Simulator tests are built once and run with `test-without-building`. Only Xcode SDK module caches are restored across runs, keyed by OS image, architecture, Xcode/SDK versions and project configuration; no packaged apps, simulator user data or test results are cached. Every run still executes all regression tests and the iOS UI test before uploading the IPA. Compare step durations and cache-hit logs in subsequent runs to measure the actual improvement.
+Alternatively, run the **Build iOS IPA** workflow in [GitHub Actions](https://github.com/quangtruong2003/chatgpt-ios-wrapper/actions/workflows/build.yml). The workflow builds, packages and checks an unsigned IPA on a macOS runner. The iOS Simulator starts before independent checks and release compilation, so boot can overlap that work. Simulator tests are built once and run with `test-without-building`. Only Xcode SDK module caches are restored across runs, keyed by OS image, architecture and Xcode/SDK versions; no packaged apps, simulator user data or test results are cached. Every run still executes all regression tests and the iOS UI test before uploading the IPA. Compare step durations and cache-hit logs in subsequent runs to measure the actual improvement.
 
 ## Privacy and limitations
 
@@ -104,7 +104,7 @@ The source is publicly viewable. No software license has been selected yet. Chat
 
 ## Tiếng Việt
 
-ChatGPT iOS Wrapper là ứng dụng WebView không chính thức cho iPhone/iPad, giúp mở ChatGPT toàn màn hình không có thanh công cụ Safari. Bản **v1.4.1** bổ sung kéo xuống để tải lại kèm rung nhẹ, thông báo mất mạng, lưu vị trí cuộn tự động, hỗ trợ yêu cầu quyền microphone/camera từ ChatGPT và giao diện native tiếng Việt. Ứng dụng lưu route, vị trí cuộn và vị trí nút reload cục bộ, không lưu nội dung tin nhắn. Liên kết ngoài, kể cả `target=_blank`, mở trong Safari Sheet. Nút chia sẻ của ChatGPT được nối với bảng chia sẻ iOS; thao tác sao chép được nối trực tiếp với clipboard hệ thống. Tải IPA tại [GitHub Releases](https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases/latest). IPA chưa ký và cần công cụ cài đặt tương thích.
+ChatGPT iOS Wrapper là ứng dụng WebView không chính thức cho iPhone/iPad, giúp mở ChatGPT toàn màn hình không có thanh công cụ Safari. Bản **v1.4.2** sửa lỗi thanh công cụ nổi chặn thao tác trên trang: chỉ capsule nhận touch, các vùng còn lại chuyển thao tác xuống WKWebView. Bổ sung kiểm thử UI cho thao tác chạm, nhập văn bản trên trang khi thanh công cụ thu gọn và mở rộng. Ứng dụng lưu route, vị trí cuộn và vị trí nút reload cục bộ, không lưu nội dung tin nhắn. Liên kết ngoài, kể cả `target=_blank`, mở trong Safari Sheet. Nút chia sẻ của ChatGPT được nối với bảng chia sẻ iOS; thao tác sao chép được nối trực tiếp với clipboard hệ thống. Tải IPA tại [GitHub Releases](https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases/latest). IPA chưa ký và cần công cụ cài đặt tương thích.
 
 ## Feedback
 

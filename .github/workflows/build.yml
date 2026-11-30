@@ -34,7 +34,7 @@ jobs:
           path: |
             build/ModuleCache.noindex
             ui-test-build/ModuleCache.noindex
-          key: xcode-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('project.yml') }}
+          key: xcode-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}
           restore-keys: |
             xcode-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}-
       - name: Test web interaction bridge

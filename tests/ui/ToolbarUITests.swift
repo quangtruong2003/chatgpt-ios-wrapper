@@ -13,6 +13,18 @@ final class ToolbarUITests: XCTestCase {
         let back = app.buttons["toolbar.back"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 12))
         XCTAssertTrue(toggle.isHittable)
+
+        // Touches outside the floating capsule must reach the underlying WKWebView.
+        let webButton = app.webViews.buttons["Tap web page"]
+        XCTAssertTrue(webButton.waitForExistence(timeout: 10))
+        XCTAssertTrue(webButton.isHittable)
+        webButton.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Web tap received"].waitForExistence(timeout: 5))
+        let webInput = app.webViews.textFields["Web input test"]
+        XCTAssertTrue(webInput.isHittable)
+        webInput.tap()
+        webInput.typeText("touch passthrough")
+        XCTAssertEqual(webInput.value as? String, "touch passthrough")
         if reload.exists && reload.isHittable { toggle.tap() }
         XCTAssertFalse(reload.isHittable)
 
@@ -26,6 +38,9 @@ final class ToolbarUITests: XCTestCase {
             XCTAssertTrue(back.exists)
             XCTAssertTrue(toggle.isHittable)
             XCTAssertFalse(app.buttons["toolbar.share"].exists)
+            // Expanded toolbar must remain non-modal: the web page still receives taps.
+            webButton.tap()
+            XCTAssertTrue(app.webViews.staticTexts["Web tap received"].exists)
             XCTAssertLessThan(reload.frame.minY, paste.frame.minY)
             XCTAssertLessThan(paste.frame.minY, screenshot.frame.minY)
             XCTAssertLessThan(screenshot.frame.minY, back.frame.minY)
