@@ -4,7 +4,6 @@ import WebKit
 import Combine
 import Network
 import SafariServices
-import AuthenticationServices
 
 @main
 struct ChatGPTWrapperApp: App {
@@ -148,7 +147,7 @@ struct WebContainer: UIViewRepresentable {
 }
 
 @MainActor
-final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, ASWebAuthenticationPresentationContextProviding {
+final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     let webView: WKWebView
     let status = BrowserStatus()
     private let home = URL(string: "https://chatgpt.com/")!
@@ -166,8 +165,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var failedURL: URL?
     private var recentTerminations: [Date] = []
     private var downloads: [ObjectIdentifier: URL] = [:]
-    private var sharedBrowserSession: ASWebAuthenticationSession?
-    private static let sharedBrowserCallbackScheme = "chatgptweb-auth"
+    private var lastExternalURL: URL?
+    private var lastExternalOpenAt = Date.distantPast
     private let routeKey = "lastChatGPTRoute"
     private let scrollKey = "lastChatGPTScroll"
 
@@ -225,16 +224,80 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private func last() -> URL? { Self.route(defaults.string(forKey: routeKey).flatMap(URL.init(string:))) }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        let origin = message.frameInfo.securityOrigin
         guard message.name == "chatWrapper",
               message.frameInfo.isMainFrame,
-              message.frameInfo.securityOrigin.host.lowercased() == "chatgpt.com",
+              origin.protocol == "https",
+              origin.host.lowercased() == "chatgpt.com",
               let body = message.body as? [String: Any],
-              body["type"] as? String == "scroll",
-              let path = body["path"] as? String,
-              let y = body["y"] as? NSNumber,
-              y.doubleValue.isFinite, y.doubleValue >= 0, y.doubleValue <= 10_000_000,
-              let current = Self.route(webView.url), current.path == path else { return }
-        defaults.set(y.doubleValue, forKey: scrollKey)
+              let type = body["type"] as? String else { return }
+
+        switch type {
+        case "scroll":
+            guard let path = body["path"] as? String,
+                  let y = body["y"] as? NSNumber,
+                  y.doubleValue.isFinite, y.doubleValue >= 0, y.doubleValue <= 10_000_000,
+                  let current = Self.route(webView.url), current.path == path else { return }
+            defaults.set(y.doubleValue, forKey: scrollKey)
+
+        case "copy":
+            guard let text = body["text"] as? String,
+                  !text.isEmpty, text.utf8.count <= 1_000_000 else { return }
+            UIPasteboard.general.string = text
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+
+        case "share":
+            var items: [Any] = []
+            if let text = body["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                items.append(text)
+            }
+            if let rawURL = body["url"] as? String,
+               let url = URL(string: rawURL),
+               ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+               url.host != nil {
+                items.append(url)
+            }
+            if items.isEmpty,
+               let title = body["title"] as? String,
+               !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                items.append(title)
+            }
+            guard !items.isEmpty else { return }
+            presentShareSheet(items: items)
+
+        default:
+            return
+        }
+    }
+
+    private func presentShareSheet(items: [Any]) {
+        guard !items.isEmpty else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            guard let root = self.presenter(), root.viewIfLoaded?.window != nil else {
+                self.status.notice = NSLocalizedString("Unable to open the share menu. Please try again.", comment: "")
+                return
+            }
+
+            let activity = UIActivityViewController(activityItems: items, applicationActivities: nil)
+            if let popover = activity.popoverPresentationController {
+                popover.sourceView = self.webView
+                popover.sourceRect = CGRect(
+                    x: self.webView.bounds.midX,
+                    y: self.webView.bounds.midY,
+                    width: 1,
+                    height: 1
+                )
+                popover.permittedArrowDirections = []
+            }
+            activity.completionWithItemsHandler = { [weak self] _, _, _, error in
+                guard let error else { return }
+                DispatchQueue.main.async {
+                    self?.status.notice = NSLocalizedString("Unable to complete sharing. Please try again.", comment: "")
+                }
+            }
+            root.present(activity, animated: true)
+        }
     }
 
     @objc private func refreshPage() {
@@ -380,116 +443,58 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     private static func internalURL(_ url: URL) -> Bool {
-        guard url.scheme == "https", let h = url.host?.lowercased() else { return false }
-        return h == "chatgpt.com" || h.hasSuffix(".chatgpt.com")
-            || h == "openai.com" || h.hasSuffix(".openai.com")
-    }
-
-    private static func usesSharedSafariSession(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased() else { return false }
-        let sharedDomains = [
-            "github.com", "facebook.com", "google.com", "appleid.apple.com",
-            "microsoftonline.com", "live.com", "linkedin.com", "x.com", "twitter.com"
-        ]
-        if sharedDomains.contains(where: { host == $0 || host.hasSuffix("." + $0) }) {
-            return true
-        }
-
-        let path = url.path.lowercased()
-        let authPathMarkers = ["/login", "/log-in", "/signin", "/sign-in", "/oauth", "/authorize", "/auth/"]
-        return authPathMarkers.contains(where: { path.contains($0) })
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
+        return host == "chatgpt.com" || host.hasSuffix(".chatgpt.com")
+            || host == "openai.com" || host.hasSuffix(".openai.com")
     }
 
     private func openSafariSheet(_ url: URL) {
-        guard let root = presenter() else { return }
-
-        let safari = SFSafariViewController(url: url)
-        safari.dismissButtonStyle = .close
-        safari.preferredBarTintColor = UIColor(white: 0.08, alpha: 1)
-        safari.preferredControlTintColor = .white
-        safari.modalPresentationStyle = .pageSheet
-
-        if let sheet = safari.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
-            sheet.selectedDetentIdentifier = .large
-            sheet.prefersGrabberVisible = true
-            sheet.preferredCornerRadius = 22
-            sheet.prefersScrollingExpandsWhenScrolledToEdge = true
-        }
-
-        root.present(safari, animated: true)
-    }
-
-    private func openSharedSafariSession(_ url: URL) {
-        guard presenter() != nil else { return }
-
-        let completion: ASWebAuthenticationSession.CompletionHandler = { [weak self] callbackURL, error in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.sharedBrowserSession = nil
-
-                if let error {
-                    let nsError = error as NSError
-                    let wasCancelled = nsError.domain == ASWebAuthenticationSessionError.errorDomain
-                        && nsError.code == ASWebAuthenticationSessionError.canceledLogin.rawValue
-                    if !wasCancelled {
-                        self.status.notice = NSLocalizedString(
-                            "The shared Safari session could not be completed.", comment: "")
-                    }
-                } else if callbackURL != nil {
-                    // Never log or persist authentication callback URLs or tokens.
-                }
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            guard let root = self.presenter(), root.viewIfLoaded?.window != nil else {
+                self.status.notice = NSLocalizedString("Unable to open this link. Please try again.", comment: "")
+                return
             }
+
+            let safari = SFSafariViewController(url: url)
+            safari.dismissButtonStyle = .close
+            safari.preferredBarTintColor = UIColor(white: 0.08, alpha: 1)
+            safari.preferredControlTintColor = .white
+            safari.modalPresentationStyle = .pageSheet
+
+            if let sheet = safari.sheetPresentationController {
+                sheet.detents = [.medium(), .large()]
+                sheet.selectedDetentIdentifier = .large
+                sheet.prefersGrabberVisible = true
+                sheet.preferredCornerRadius = 22
+                sheet.prefersScrollingExpandsWhenScrolledToEdge = true
+            }
+
+            root.present(safari, animated: true)
         }
-
-        let session: ASWebAuthenticationSession
-        if #available(iOS 17.4, *) {
-            session = ASWebAuthenticationSession(
-                url: url,
-                callback: .customScheme(Self.sharedBrowserCallbackScheme),
-                completionHandler: completion
-            )
-        } else {
-            session = ASWebAuthenticationSession(
-                url: url,
-                callbackURLScheme: Self.sharedBrowserCallbackScheme,
-                completionHandler: completion
-            )
-        }
-
-        session.presentationContextProvider = self
-        // Request the normal Safari browser session, not an isolated/private one.
-        session.prefersEphemeralWebBrowserSession = false
-        sharedBrowserSession = session
-
-        if !session.start() {
-            sharedBrowserSession = nil
-            status.notice = NSLocalizedString(
-                "The shared Safari session could not be started.", comment: "")
-            // Preserve access to the link if Authentication Services is unavailable.
-            openSafariSheet(url)
-        }
-    }
-
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        webView.window ?? presenter()?.view.window ?? UIWindow()
     }
 
     private func openExternal(_ url: URL) {
         let scheme = url.scheme?.lowercased() ?? ""
-
         if scheme == "https" || scheme == "http" {
-            if Self.usesSharedSafariSession(url) {
-                openSharedSafariSession(url)
-            } else {
-                openSafariSheet(url)
-            }
+            let now = Date()
+            // WKNavigationDelegate and WKUIDelegate can report the same target=_blank tap.
+            // Suppress only the duplicate callback, not a later deliberate tap.
+            if lastExternalURL == url && now.timeIntervalSince(lastExternalOpenAt) < 0.8 { return }
+            lastExternalURL = url
+            lastExternalOpenAt = now
+            openSafariSheet(url)
             return
         }
 
-        // Non-web links still use their native iOS handlers.
         if scheme == "mailto" || scheme == "tel" {
-            UIApplication.shared.open(url)
+            UIApplication.shared.open(url) { [weak self] success in
+                guard !success else { return }
+                DispatchQueue.main.async {
+                    self?.status.notice = NSLocalizedString("Unable to open this link. Please try again.", comment: "")
+                }
+            }
         }
     }
 
@@ -500,16 +505,31 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             decisionHandler(.download)
             return
         }
-        // Allow embedded HTTPS resources/frames, but don't display arbitrary top-level
-        // websites without an address bar. Official email authentication stays in WebView.
-        if action.targetFrame?.isMainFrame == false {
-            decisionHandler(["https", "about", "blob", "data"].contains(url.scheme ?? "") ? .allow : .cancel)
+
+        // Handle target=_blank/window.open before the main-frame checks. A nil targetFrame
+        // is a new-window request, not a normal top-level frame.
+        if action.targetFrame == nil {
+            decisionHandler(.cancel)
+            if Self.internalURL(url) || ["about", "blob"].contains(url.scheme?.lowercased() ?? "") {
+                DispatchQueue.main.async { [weak self] in self?.webView.load(action.request) }
+            } else {
+                openExternal(url)
+            }
             return
         }
-        if Self.internalURL(url) || ["about", "blob"].contains(url.scheme ?? "") {
+
+        // Keep embedded HTTPS resources and frames inside the current page.
+        if action.targetFrame?.isMainFrame == false {
+            decisionHandler(["https", "about", "blob", "data"].contains(url.scheme?.lowercased() ?? "") ? .allow : .cancel)
+            return
+        }
+
+        if Self.internalURL(url) || ["about", "blob"].contains(url.scheme?.lowercased() ?? "") {
             decisionHandler(.allow)
         } else {
-            if action.navigationType == .linkActivated { openExternal(url) }
+            // This wrapper intentionally keeps third-party top-level pages out of its
+            // address-bar-free WebView. Route every external main-frame navigation to Safari.
+            openExternal(url)
             decisionHandler(.cancel)
         }
     }
@@ -524,8 +544,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard action.targetFrame == nil, let url = action.request.url else { return nil }
-        if Self.internalURL(url) { webView.load(action.request) }
-        else { openExternal(url) }
+        if Self.internalURL(url) || ["about", "blob"].contains(url.scheme?.lowercased() ?? "") {
+            webView.load(action.request)
+        } else {
+            openExternal(url)
+        }
         return nil
     }
 
@@ -567,9 +590,24 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     private func presenter() -> UIViewController? {
-        guard var root = webView.window?.rootViewController else { return nil }
-        while let next = root.presentedViewController { root = next }
-        return root
+        guard let window = webView.window, var current = window.rootViewController else { return nil }
+        while true {
+            if let presented = current.presentedViewController, !presented.isBeingDismissed {
+                current = presented
+                continue
+            }
+            if let navigation = current as? UINavigationController,
+               let visible = navigation.visibleViewController {
+                current = visible
+                continue
+            }
+            if let tabs = current as? UITabBarController,
+               let selected = tabs.selectedViewController {
+                current = selected
+                continue
+            }
+            return current
+        }
     }
 
     @available(iOS 15.0, *)
@@ -601,6 +639,100 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private static let pageScript = """
     (() => {
       if (location.hostname !== 'chatgpt.com') return;
+
+      // WKWebView does not expose the Web Share API. Bridge it to UIKit so ChatGPT's
+      // Share action opens the real iOS activity sheet instead of silently doing nothing.
+      const postNative = payload => {
+        try {
+          const handler = window.webkit?.messageHandlers?.chatWrapper;
+          if (!handler || typeof handler.postMessage !== 'function') return false;
+          handler.postMessage(payload);
+          return true;
+        } catch (_) { return false; }
+      };
+
+      const writeNativeClipboard = text => {
+        if (!postNative({type:'copy', text:String(text)})) {
+          return Promise.reject(new Error('Native clipboard is unavailable.'));
+        }
+        return Promise.resolve();
+      };
+      const writeNativeClipboardItems = async items => {
+        const item = Array.from(items || [])[0];
+        if (!item || !Array.from(item.types || []).includes('text/plain')) {
+          throw new TypeError('Only plain text can be copied from this page.');
+        }
+        const blob = await item.getType('text/plain');
+        return writeNativeClipboard(await blob.text());
+      };
+
+      try {
+        const originalClipboard = navigator.clipboard;
+        const clipboardBridge = new Proxy(originalClipboard || {}, {
+          get(target, property) {
+            if (property === 'writeText') return writeNativeClipboard;
+            if (property === 'write') return writeNativeClipboardItems;
+            const value = Reflect.get(target, property, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          }
+        });
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          get: () => clipboardBridge
+        });
+      } catch (_) {
+        try {
+          Object.defineProperty(navigator.clipboard, 'writeText', {
+            configurable: true,
+            value: writeNativeClipboard
+          });
+        } catch (_) {}
+      }
+
+      const shareNative = data => {
+        const payload = {
+          type: 'share',
+          title: typeof data?.title === 'string' ? data.title : '',
+          text: typeof data?.text === 'string' ? data.text : '',
+          url: typeof data?.url === 'string' ? data.url : ''
+        };
+        if (!payload.text && !payload.url && payload.title) payload.text = payload.title;
+        if (!payload.text && !payload.url) {
+          return Promise.reject(new TypeError('Share data must contain text or a URL.'));
+        }
+        if (!postNative(payload)) return Promise.reject(new Error('Native sharing is unavailable.'));
+        return Promise.resolve();
+      };
+
+      // Older web code may still call execCommand('copy') instead of the Clipboard API.
+      try {
+        const originalExecCommand = document.execCommand.bind(document);
+        document.execCommand = (command, ...args) => {
+          if (String(command).toLowerCase() === 'copy') {
+            const active = document.activeElement;
+            const selected = active && typeof active.value === 'string'
+              ? active.value.slice(active.selectionStart || 0, active.selectionEnd || active.value.length)
+              : String(window.getSelection?.() || '');
+            if (selected && postNative({type:'copy', text:selected})) return true;
+          }
+          return originalExecCommand(command, ...args);
+        };
+      } catch (_) {}
+
+      try {
+        Object.defineProperty(navigator, 'share', {
+          configurable: true, writable: true, value: shareNative
+        });
+        Object.defineProperty(navigator, 'canShare', {
+          configurable: true,
+          writable: true,
+          value: data => !!data && !data.files && !!(data.text || data.url || data.title)
+        });
+      } catch (_) {
+        try { navigator.share = shareNative; } catch (_) {}
+        try { navigator.canShare = data => !!data && !data.files && !!(data.text || data.url || data.title); } catch (_) {}
+      }
+
       let scroller = null, touched = false, scrollPath = location.pathname;
       const touch = () => { touched = true; };
       addEventListener('pointerdown', touch, {passive:true, capture:true});

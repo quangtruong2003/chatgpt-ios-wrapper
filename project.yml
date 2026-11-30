@@ -11,11 +11,6 @@ targets:
       - Assets.xcassets
     info:
       path: Config/Info.plist
-      properties:
-        CFBundleURLTypes:
-          - CFBundleURLName: com.quangtruong.chatgptweb.auth
-            CFBundleURLSchemes:
-              - chatgptweb-auth
     resources:
       - path: Resources/PrivacyInfo.xcprivacy
       - path: Resources/en.lproj/Localizable.strings
@@ -34,5 +29,5 @@ targets:
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED: NO
-        MARKETING_VERSION: "1.2.3"
-        CURRENT_PROJECT_VERSION: "5"
+        MARKETING_VERSION: "1.2.4"
+        CURRENT_PROJECT_VERSION: "6"

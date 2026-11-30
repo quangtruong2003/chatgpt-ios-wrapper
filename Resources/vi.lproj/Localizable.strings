@@ -8,5 +8,6 @@
 "The page could not be loaded. Check your connection or try again." = "Không thể tải trang. Hãy kiểm tra kết nối hoặc thử lại.";
 "Could not prepare the download." = "Không thể chuẩn bị tệp tải xuống.";
 "Download failed. Please try again." = "Tải tệp thất bại. Vui lòng thử lại.";
-"The shared Safari session could not be completed." = "Không thể hoàn tất phiên Safari dùng chung.";
-"The shared Safari session could not be started." = "Không thể khởi chạy phiên Safari dùng chung.";
+"Unable to open this link. Please try again." = "Không thể mở liên kết này. Vui lòng thử lại.";
+"Unable to open the share menu. Please try again." = "Không thể mở bảng chia sẻ. Vui lòng thử lại.";
+"Unable to complete sharing. Please try again." = "Không thể hoàn tất thao tác chia sẻ. Vui lòng thử lại.";
