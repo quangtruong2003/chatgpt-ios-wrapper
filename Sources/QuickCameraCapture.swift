@@ -17,7 +17,9 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private let frameLock = NSLock()
     private var acceptingFrames = false
     private var latestFrame: (buffer: CVPixelBuffer, time: TimeInterval)?
-    private let context = CIContext(options: [.cacheIntermediates: false])
+    // CIContext initialization may allocate GPU resources. Create it on the
+    // encoding queue, not on the main thread at the start of a hold.
+    private lazy var context = CIContext(options: [.cacheIntermediates: false])
     private static let maximumFrameAge: TimeInterval = 0.25
     private let queue = DispatchQueue(label: "com.quangtruong.chatgptweb.quick-camera", qos: .userInitiated)
     private var generation: UUID?
@@ -63,6 +65,7 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
                     self.acceptingFrames = true
                     self.frameLock.unlock()
                     self.output.setSampleBufferDelegate(self, queue: self.frames)
+                    self.encoding.async { _ = self.context }
                     let start = ProcessInfo.processInfo.systemUptime
                     self.session.startRunning()
                     let running = self.session.isRunning && !self.session.isInterrupted
@@ -159,7 +162,7 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         }
         logger.info("Frozen preview frame age=\(Int(age * 1000), privacy: .public) ms")
         encoding.async {
-            let result = Self.prepareFrame(frame.buffer, context: self.context)
+            let result = autoreleasepool { Self.prepareFrame(frame.buffer, context: self.context) }
             DispatchQueue.main.async { completion(result) }
         }
     }
@@ -173,6 +176,7 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     }
 
     private func cleanup() {
+        guard generation != nil || session.isRunning else { return }
         generation = nil
         frameLock.lock()
         acceptingFrames = false

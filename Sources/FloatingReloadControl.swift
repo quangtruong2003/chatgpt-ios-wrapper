@@ -35,8 +35,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     private var actionButtons: [UIButton] = []
     private var toggleButton: UIButton!
     private var divider: UIView!
-    private var canBack = false
-    private var capturing = false
+    private var availability: (back: Bool, forward: Bool, capturing: Bool, pasting: Bool)?
+    private var laidOutPanelSize: CGSize?
+    private var laidOutExpanded: Bool?
+    private lazy var clipboardSymbol = UIImage(systemName: "clipboard")
+    private lazy var hourglassSymbol = UIImage(systemName: "hourglass")
 
     init(webView: WKWebView) {
         self.webView = webView
@@ -110,18 +113,27 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     }
 
     func updateAvailability(canBack: Bool, canForward: Bool, capturing: Bool, pasting: Bool) {
-        self.canBack = canBack
-        self.capturing = capturing
-        actionButtons[1].isEnabled = !pasting
-        actionButtons[1].alpha = pasting ? 0.45 : 1
-        actionButtons[1].setImage(UIImage(systemName: pasting ? "hourglass" : "clipboard"), for: .normal)
-        actionButtons[1].accessibilityLabel = NSLocalizedString(pasting ? "Pasting…" : "Paste", comment: "")
-        actionButtons[2].isEnabled = !capturing
-        actionButtons[2].alpha = capturing ? 0.35 : 1
-        actionButtons[3].isEnabled = canBack
-        actionButtons[3].alpha = canBack ? 1 : 0.35
-        actionButtons[4].isEnabled = canForward
-        actionButtons[4].alpha = canForward ? 1 : 0.35
+        // SwiftUI updates this representable for other browser status changes.
+        // Touch UIKit properties only when the relevant state actually changes.
+        if availability?.pasting != pasting {
+            actionButtons[1].isEnabled = !pasting
+            actionButtons[1].alpha = pasting ? 0.45 : 1
+            actionButtons[1].setImage(pasting ? hourglassSymbol : clipboardSymbol, for: .normal)
+            actionButtons[1].accessibilityLabel = NSLocalizedString(pasting ? "Pasting…" : "Paste", comment: "")
+        }
+        if availability?.capturing != capturing {
+            actionButtons[2].isEnabled = !capturing
+            actionButtons[2].alpha = capturing ? 0.35 : 1
+        }
+        if availability?.back != canBack {
+            actionButtons[3].isEnabled = canBack
+            actionButtons[3].alpha = canBack ? 1 : 0.35
+        }
+        if availability?.forward != canForward {
+            actionButtons[4].isEnabled = canForward
+            actionButtons[4].alpha = canForward ? 1 : 0.35
+        }
+        availability = (canBack, canForward, capturing, pasting)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -231,18 +243,29 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             cameraHint?.frame = CGRect(x: 12, y: max(0, preview.bounds.height - 78),
                                       width: max(0, preview.bounds.width - 24), height: 44)
         }
-        let origin = geometry.position(x: storedX, y: storedY)
+        let size = CGSize(width: panelWidth, height: panelHeight)
+        if laidOutPanelSize != size || laidOutExpanded != expanded {
+            panel.bounds = CGRect(origin: .zero, size: size)
+            panel.layer.cornerRadius = panelWidth / 2
+            panel.layoutIfNeeded()
+            stack.frame = panel.contentView.bounds.insetBy(dx: 0, dy: expanded ? 4 : 0)
+            stack.layoutIfNeeded()
+            divider.frame = CGRect(x: 10, y: stack.frame.minY + stack.bounds.height * 6 / 7,
+                                   width: panelWidth - 20, height: 1 / UIScreen.main.scale)
+            laidOutPanelSize = size
+            laidOutExpanded = expanded
+        }
+        updatePanelPosition()
+    }
+
+    private func updatePanelPosition() {
+        let layout = geometry
+        let origin = layout.position(x: storedX, y: storedY)
         let start = dragOrigin ?? CGPoint(x: CGFloat(origin.x), y: CGFloat(origin.y))
-        let point = geometry.bounded(x: Double(start.x + dragTranslation.x),
-                                     y: Double(start.y + dragTranslation.y))
-        panel.bounds = CGRect(x: 0, y: 0, width: panelWidth, height: panelHeight)
-        panel.center = CGPoint(x: CGFloat(point.x), y: CGFloat(point.y))
-        panel.layer.cornerRadius = panelWidth / 2
-        panel.layoutIfNeeded()
-        stack.frame = panel.contentView.bounds.insetBy(dx: 0, dy: expanded ? 4 : 0)
-        stack.layoutIfNeeded()
-        divider.frame = CGRect(x: 10, y: stack.frame.minY + stack.bounds.height * 6 / 7,
-                               width: panelWidth - 20, height: 1 / UIScreen.main.scale)
+        let point = layout.bounded(x: Double(start.x + dragTranslation.x),
+                                   y: Double(start.y + dragTranslation.y))
+        let center = CGPoint(x: CGFloat(point.x), y: CGFloat(point.y))
+        if panel.center != center { panel.center = center }
     }
 
     // The only frontmost view is the actual capsule, not a screen-sized overlay.
@@ -281,10 +304,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         case .began:
             dragOrigin = panel.center
             dragTranslation = recognizer.translation(in: self)
-            setNeedsLayout()
+            updatePanelPosition()
         case .changed:
             dragTranslation = recognizer.translation(in: self)
-            setNeedsLayout()
+            // Moving the capsule must not relayout the WebView or its buttons.
+            updatePanelPosition()
         case .ended:
             let delta = recognizer.translation(in: self)
             let next = geometry.moved(x: storedX, y: storedY, dx: Double(delta.x), dy: Double(delta.y))
@@ -295,11 +319,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             dragOrigin = nil
             dragTranslation = .zero
             feedback.impactOccurred()
-            setNeedsLayout()
+            updatePanelPosition()
         case .cancelled, .failed:
             dragOrigin = nil
             dragTranslation = .zero
-            setNeedsLayout()
+            updatePanelPosition()
         default: break
         }
     }

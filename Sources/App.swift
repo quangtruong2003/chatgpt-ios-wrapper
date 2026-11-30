@@ -33,8 +33,8 @@ struct ChatGPTWrapperApp: App {
                     if Self.toolbarUITest { browser.loadToolbarUITestFixture() }
                     else { browser.start() }
                 }
-                .task {
-                    if !Self.toolbarUITest { await browser.preparePermissions() }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    browser.releaseIdleResources()
                 }
                 .onChange(of: phase) { value in
                     guard !Self.toolbarUITest else { return }
@@ -281,6 +281,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var downloads: [ObjectIdentifier: URL] = [:]
     private var activeDownloads: [ObjectIdentifier: WKDownload] = [:]
     private var downloadObservers: [ObjectIdentifier: NSKeyValueObservation] = [:]
+    private var downloadProgressUpdatePending = false
     private var startingDownloads = 0
     private var cancellingDownloads: Set<ObjectIdentifier> = []
     private var recentDownloadRequests: [URL: Date] = [:]
@@ -290,6 +291,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private let routeKey = "lastChatGPTRoute"
     private let scrollKey = "lastChatGPTScroll"
     private let tapFeedback = UIImpactFeedbackGenerator(style: .light)
+    private let performanceLogger = Logger(subsystem: "com.quangtruong.chatgptweb", category: "Performance")
     private var lastHapticAt = Date.distantPast
     private var pendingMediaRequests: [AVMediaType: Task<Bool, Never>] = [:]
 
@@ -326,19 +328,20 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         backObservation = webView.observe(\.canGoBack, options: [.initial, .new]) { [weak self] _, _ in
             DispatchQueue.main.async {
-                guard let self else { return }
-                self.status.canGoBack = self.webView.canGoBack
+                self?.refreshHistoryAvailability()
             }
         }
         forwardObservation = webView.observe(\.canGoForward, options: [.initial, .new]) { [weak self] _, _ in
             DispatchQueue.main.async {
-                guard let self else { return }
-                self.status.canGoForward = self.webView.canGoForward
+                self?.refreshHistoryAvailability()
             }
         }
         networkMonitor.pathUpdateHandler = { [weak self] path in
             let offline = path.status != .satisfied
-            DispatchQueue.main.async { self?.status.isOffline = offline }
+            DispatchQueue.main.async {
+                guard let self, self.status.isOffline != offline else { return }
+                self.status.isOffline = offline
+            }
         }
         networkMonitor.start(queue: networkQueue)
         progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in
@@ -587,6 +590,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     private func deliverClipboardPayload(_ payload: ClipboardPayload.Payload, route: URL) async throws {
         guard Self.attachmentRoute(webView.url) == route, !terminated, status.failure == nil else { return }
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        defer {
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000)
+            performanceLogger.info("Clipboard bridge handoff=\(elapsed, privacy: .public) ms")
+        }
         let result: Any = try await withCheckedThrowingContinuation { continuation in
             webView.callAsyncJavaScript(
                 """
@@ -769,19 +777,26 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return
         }
         status.pasting = true
-        let payload = ClipboardPayload.Payload(text: "", files: [[
-            "name": "Photo-\(UUID().uuidString.prefix(8)).jpg",
-            "mime": "image/jpeg", "base64": data.base64EncodedString()
-        ]])
+        let name = "Photo-\(UUID().uuidString.prefix(8)).jpg"
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.status.pasting = false }
+            // JPEG is ready; keep base64 encoding off the UI thread as well.
+            let encoded = await Task.detached(priority: .userInitiated) { data.base64EncodedString() }.value
+            guard Self.attachmentRoute(self.webView.url) == route, !self.terminated else {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                return
+            }
+            let payload = ClipboardPayload.Payload(text: "", files: [[
+                "name": name, "mime": "image/jpeg", "base64": encoded
+            ]])
             do { try await self.deliverClipboardPayload(payload, route: route) }
             catch { UINotificationFeedbackGenerator().notificationOccurred(.error) }
         }
     }
 
     func cancelQuickCamera() {
+        guard cameraToken != nil || cameraSurface != nil else { return }
         cameraToken = nil
         cameraRoute = nil
         cameraReady = false
@@ -800,12 +815,15 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return
         }
         status.capturingScreenshot = true
+        let startedAt = ProcessInfo.processInfo.systemUptime
         let config = WKSnapshotConfiguration()
         config.rect = webView.bounds
         config.afterScreenUpdates = true
         webView.takeSnapshot(with: config) { [weak self] image, error in
             guard let self else { return }
             self.status.capturingScreenshot = false
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000)
+            self.performanceLogger.info("Screenshot snapshot=\(elapsed, privacy: .public) ms")
             guard error == nil, let image else {
                 self.status.notice = NSLocalizedString("Unable to capture screenshot.", comment: "")
                 return
@@ -846,8 +864,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
     }
 
-    func preparePermissions() async {
-        _ = await permission(for: .audio)
+    // The WebKit media delegate asks for microphone access on first actual
+    // use. No permission prompt or audio setup on the normal launch path.
+    func releaseIdleResources() {
+        guard cameraToken == nil, !status.pasting else { return }
+        quickCamera = nil
     }
 
     @objc private func refreshPage() {
@@ -1238,21 +1259,38 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         download.delegate = self
         activeDownloads[id] = download
         downloadObservers[id] = download.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] _, _ in
-            DispatchQueue.main.async { self?.updateDownloadStatus() }
+            DispatchQueue.main.async { self?.scheduleDownloadProgressUpdate() }
         }
         updateDownloadStatus()
     }
 
+    // Many progress notifications can arrive for a single displayed percent.
+    // Coalesce them to at most 10 UI refreshes per second; state transitions
+    // (start, completion, cancellation) still update immediately.
+    private func scheduleDownloadProgressUpdate() {
+        guard !downloadProgressUpdatePending else { return }
+        downloadProgressUpdatePending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self else { return }
+            self.downloadProgressUpdatePending = false
+            self.updateDownloadStatus()
+        }
+    }
+
     private func updateDownloadStatus() {
         let count = startingDownloads + activeDownloads.count
-        status.downloadCount = count
-        status.canCancelDownloads = activeDownloads.keys.contains { !cancellingDownloads.contains($0) }
+        let canCancel = activeDownloads.keys.contains { !cancellingDownloads.contains($0) }
+        if status.downloadCount != count { status.downloadCount = count }
+        if status.canCancelDownloads != canCancel { status.canCancelDownloads = canCancel }
+        let fraction: Double?
         if startingDownloads == 0 && activeDownloads.count == 1,
-           let progress = activeDownloads.values.first?.progress, progress.totalUnitCount > 0 {
-            status.downloadProgress = min(1, max(0, progress.fractionCompleted))
+           let progress = activeDownloads.values.first?.progress, progress.totalUnitCount > 0,
+           progress.fractionCompleted.isFinite {
+            fraction = (min(1, max(0, progress.fractionCompleted)) * 100).rounded() / 100
         } else {
-            status.downloadProgress = nil
+            fraction = nil
         }
+        if status.downloadProgress != fraction { status.downloadProgress = fraction }
     }
 
     private func untrackDownload(_ download: WKDownload) {
@@ -1886,23 +1924,37 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       addEventListener('touchstart', touch, {passive:true, capture:true});
       addEventListener('wheel', touch, {passive:true, capture:true});
 
-      let scrollSaveTimer = null;
-      addEventListener('scroll', () => {
-        if (scrollSaveTimer !== null) clearTimeout(scrollSaveTimer);
-        scrollSaveTimer = setTimeout(() => {
-          const el = find();
-          const y = el ? el.scrollTop : window.scrollY;
-          try {
-            window.webkit?.messageHandlers?.chatWrapper?.postMessage({
-              type: 'scroll', path: location.pathname, y
-            });
-          } catch (_) {}
-        }, 500);
-      }, {passive:true, capture:true});
+      // One passive listener, one pending timer. Avoid cancel/recreate and
+      // repeated ancestor walks on every frame during a long scroll.
+      let scrollSaveTimer = null, lastScrollAt = 0, lastSavedPath = '', lastSavedY = -1;
+      let lastScrollTarget = null;
+      const saveScrollWhenIdle = () => {
+        const remaining = 500 - (performance.now() - lastScrollAt);
+        if (remaining > 0) {
+          scrollSaveTimer = setTimeout(saveScrollWhenIdle, remaining);
+          return;
+        }
+        scrollSaveTimer = null;
+        if (scrollPath !== location.pathname) return;
+        const el = find();
+        const y = el ? el.scrollTop : window.scrollY;
+        if (lastSavedPath === scrollPath && lastSavedY === y) return;
+        lastSavedPath = scrollPath;
+        lastSavedY = y;
+        postNative({type:'scroll', path:scrollPath, y});
+      };
       addEventListener('scroll', e => {
         const t = e.target;
-        if (scrollPath !== location.pathname) { scroller = null; scrollPath = location.pathname; }
-        if (t instanceof Element && t.closest('main,[role=main]')) scroller = t;
+        if (scrollPath !== location.pathname) {
+          scroller = null; lastScrollTarget = null; scrollPath = location.pathname;
+          lastSavedPath = ''; lastSavedY = -1;
+        }
+        if (t !== lastScrollTarget) {
+          lastScrollTarget = t;
+          if (t instanceof Element && t.closest('main,[role=main]')) scroller = t;
+        }
+        lastScrollAt = performance.now();
+        if (scrollSaveTimer === null) scrollSaveTimer = setTimeout(saveScrollWhenIdle,500);
       }, {passive:true, capture:true});
       const find = () => {
         if (scrollPath === location.pathname && scroller?.isConnected && scroller.scrollHeight > scroller.clientHeight + 1) return scroller;
@@ -2036,10 +2088,25 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           let size = 0;
           for (const item of files) {
             if (typeof item.base64!=='string' || typeof item.name!=='string' || typeof item.mime!=='string') return false;
+            // Bound encoded input before decoding. A typed-array loop avoids
+            // millions of JS callback invocations from Uint8Array.from.
+            if(item.base64.length>Math.ceil((16*1024*1024-size)/3)*4) return false;
             const raw = atob(item.base64);
             size += raw.length;
             if (size>16*1024*1024) return false;
-            transfer.items.add(new File([Uint8Array.from(raw,c=>c.charCodeAt(0))],item.name,{type:item.mime}));
+            const bytes = new Uint8Array(raw.length);
+            const chunk = 512*1024;
+            for(let offset=0;offset<raw.length;offset+=chunk) {
+              const end=Math.min(offset+chunk,raw.length);
+              for(let i=offset;i<end;i++) bytes[i]=raw.charCodeAt(i);
+              // Yield between large chunks so scrolling and web input stay
+              // responsive, and never attach after the user switches chats.
+              if(end<raw.length) {
+                await new Promise(resolve=>setTimeout(resolve,0));
+                if(composerRouteKey()!==route) return false;
+              }
+            }
+            transfer.items.add(new File([bytes],item.name,{type:item.mime}));
           }
           if (transfer.files.length!==files.length) return false;
           const allImages = files.every(file=>file.mime.startsWith('image/'));

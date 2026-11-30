@@ -24,8 +24,8 @@ enum ClipboardPayload {
             return [image]
         }
         if items.count <= 1, providers.count <= 1, board.hasImages,
-           let image = board.image, let data = image.pngData() {
-            return [imageProvider(data, type: .png, name: "Clipboard.png")]
+           let image = board.image {
+            return [deferredPNGProvider(image)]
         }
         if items.count == providers.count {
             return zip(items, providers).map { item, provider in
@@ -46,6 +46,19 @@ enum ClipboardPayload {
         return provider
     }
 
+    private static func deferredPNGProvider(_ image: UIImage) -> NSItemProvider {
+        let provider = NSItemProvider()
+        provider.suggestedName = "Clipboard.png"
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { completion in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let data = autoreleasepool { image.pngData() }
+                completion(data, data == nil ? Failure.unsupported : nil)
+            }
+            return nil
+        }
+        return provider
+    }
+
     private static func concreteImageProvider(_ item: [String: Any], name: String?) -> NSItemProvider? {
         for key in item.keys.sorted() {
             guard let type = UTType(key), type.conforms(to: .image) else { continue }
@@ -55,8 +68,8 @@ enum ClipboardPayload {
                let actual = UTType(identifier as String), actual.conforms(to: .image) {
                 return imageProvider(data, type: actual, name: name)
             }
-            if let image = item[key] as? UIImage, let data = image.pngData() {
-                return imageProvider(data, type: .png, name: nil)
+            if let image = item[key] as? UIImage {
+                return deferredPNGProvider(image)
             }
         }
         // Some producers supply a data URL as the alternate string representation.
@@ -91,7 +104,7 @@ enum ClipboardPayload {
                     // Read while the provider's URL is still valid, not after its callback.
                     if let (bytes, url) = try await loadFileURL(provider) {
                         let type = UTType(filenameExtension: url.pathExtension) ?? .data
-                        try append(bytes, name: url.lastPathComponent, type: type, total: &total, payload: &payload)
+                        try await append(bytes, name: url.lastPathComponent, type: type, total: &total, payload: &payload)
                         continue
                     }
                 } catch Failure.tooLarge { throw Failure.tooLarge }
@@ -112,18 +125,18 @@ enum ClipboardPayload {
                         guard let source = CGImageSourceCreateWithData(loaded.0 as CFData, nil),
                               let identifier = CGImageSourceGetType(source),
                               let actual = UTType(identifier as String), actual.conforms(to: .image) else { throw Failure.unsupported }
-                        try append(loaded.0, name: hasName ? name : loaded.1, type: actual, total: &total, payload: &payload)
+                        try await append(loaded.0, name: hasName ? name : loaded.1, type: actual, total: &total, payload: &payload)
                     } else {
-                        try append(loaded.0, name: hasName ? name : loaded.1, type: type, total: &total, payload: &payload)
+                        try await append(loaded.0, name: hasName ? name : loaded.1, type: type, total: &total, payload: &payload)
                     }
                 } catch Failure.tooLarge { throw Failure.tooLarge }
                 catch {
                     guard type.conforms(to: .image), let png = await loadImage(provider) else { throw error }
-                    try append(png, name: "Clipboard.png", type: .png, total: &total, payload: &payload)
+                    try await append(png, name: "Clipboard.png", type: .png, total: &total, payload: &payload)
                 }
             } else if provider.canLoadObject(ofClass: UIImage.self) {
                 guard let png = await loadImage(provider) else { throw Failure.unsupported }
-                try append(png, name: "Clipboard.png", type: .png, total: &total, payload: &payload)
+                try await append(png, name: "Clipboard.png", type: .png, total: &total, payload: &payload)
             } else if declaresFileURL || fileURLFailure != nil {
                 // Never turn an unreadable file into the text of its local path.
                 throw fileURLFailure ?? Failure.unsupported
@@ -153,7 +166,10 @@ enum ClipboardPayload {
                 continuation.resume(returning: object as? UIImage)
             }
         }
-        return image?.pngData()
+        guard let image else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            autoreleasepool { image.pngData() }
+        }.value
     }
 
     private static func loadURL(_ provider: NSItemProvider) async -> URL? {
@@ -243,14 +259,15 @@ enum ClipboardPayload {
     }
 
     private static func append(_ data: Data, name: String, type: UTType,
-                               total: inout Int, payload: inout Payload) throws {
+                               total: inout Int, payload: inout Payload) async throws {
         guard data.count <= maxBytes - total else { throw Failure.tooLarge }
         total += data.count
         var filename = URL(fileURLWithPath: name.isEmpty ? "Clipboard" : name).lastPathComponent
         if filename.isEmpty || filename == "/" || filename == "." || filename == ".." { filename = "Clipboard" }
         if URL(fileURLWithPath: filename).pathExtension.isEmpty,
            let ext = type.preferredFilenameExtension { filename += "." + ext }
+        let encoded = await Task.detached(priority: .userInitiated) { data.base64EncodedString() }.value
         payload.files.append(["name": filename, "mime": type.preferredMIMEType ?? "application/octet-stream",
-                              "base64": data.base64EncodedString()])
+                              "base64": encoded])
     }
 }

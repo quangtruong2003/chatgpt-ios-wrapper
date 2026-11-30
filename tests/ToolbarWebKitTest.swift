@@ -158,6 +158,29 @@ struct ToolbarWebKitTest {
             """)
         try require((try js(web,"return await window.__chatWrapper.pasteClipboard('',files);",arguments:["files":[["name":"fresh.pdf","mime":"application/pdf","base64":"AQID"]]]) as? String) == "ok","Wait for newly mounted editor")
         try require((try js(web,"return window.freshUpload;") as? String) == "fresh.pdf","Fresh composer gets actual file")
+        // Exercise large binary decoding across multiple cooperative chunks.
+        // Validate first/last bytes and a timer that must run before dispatch.
+        _ = try js(web,"""
+            const field=document.querySelector('form input[type=file]');
+            field.addEventListener('change',async e=>{
+                const bytes=new Uint8Array(await e.target.files[0].arrayBuffer());
+                window.largeFileResult=bytes.length+':'+bytes[0]+':'+bytes[524288]+':'+bytes[bytes.length-1];
+            });
+            return true;
+            """)
+        var binary = Data(repeating: 17, count: 1_100_000)
+        binary[0] = 7
+        binary[524288] = 99
+        binary[binary.count-1] = 231
+        try require((try js(web,"""
+            window.yieldedDuringDecode=false;
+            setTimeout(()=>window.yieldedDuringDecode=true,0);
+            const result=await window.__chatWrapper.pasteClipboard('',files);
+            return result+':'+window.yieldedDuringDecode;
+            """,arguments:["files":[["name":"large.bin","mime":"application/octet-stream","base64":binary.base64EncodedString()]]]) as? String) == "ok:true","Large file decodes without blocking timers")
+        try wait("large file bytes") {
+            (try? js(web,"return window.largeFileResult || '';") as? String) == "1100000:7:99:231"
+        }
         let snapshot = WKSnapshotConfiguration()
         snapshot.rect = web.bounds
         snapshot.afterScreenUpdates = true
