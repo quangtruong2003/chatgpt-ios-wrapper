@@ -83,7 +83,7 @@ struct ToolbarWebKitTest {
         try require(fallbackText == "Hello Việt Nam <b> + fallback","Fallback preserves draft and inserts literal text")
         _ = try js(web,"document.querySelector('#prompt-textarea').addEventListener('paste', e=>{ if(e.clipboardData.files.length){ window.received=Array.from(e.clipboardData.files).map(f=>f.name+':'+f.size).join(','); e.preventDefault(); } }); return true;")
         let attached = try js(web,"return window.__chatWrapper.pasteClipboard('',files);",arguments:["files":[["name":"photo.png","mime":"image/png","base64":"AQID"],["name":"note.txt","mime":"text/plain","base64":"YWJj"]]])
-        try require((attached as? String) == "ok","Synthetic paste delivers file objects")
+        try require((attached as? String) == "files-forwarded","Synthetic paste reports handoff, not upload success")
         try require((try js(web,"return window.received;") as? String) == "photo.png:3,note.txt:3","Both file names and byte sizes match")
         // ChatGPT-style mobile page: hidden photo/file controls outside the
         // editor and an editor listener that cancels paste without attaching.
@@ -100,6 +100,23 @@ struct ToolbarWebKitTest {
         try require((try js(web,"return window.__chatWrapper.pasteClipboard('',files);",arguments:["files":[["name":"photo.png","mime":"image/png","base64":"AQID"]]]) as? String) == "ok","Photo upload route")
         try require((try js(web,"return window.__chatWrapper.pasteClipboard('',files);",arguments:["files":[["name":"note.txt","mime":"text/plain","base64":"YWJj"]]]) as? String) == "ok","File upload route")
         try require((try js(web,"return window.uploaded.join('|');") as? String) == "upload-photos:photo.png:3|upload-files:note.txt:3","Real file input change events preserve bytes and names")
+        // Responsive composer: upload input is mounted asynchronously after opening +.
+        _ = try js(web,"""
+            document.querySelector('#upload-photos').remove();
+            document.querySelector('#upload-files').remove();
+            const plus=document.createElement('button');
+            plus.dataset.testid='composer-plus-btn';
+            plus.addEventListener('click',()=>setTimeout(()=>{
+                const field=document.createElement('input');
+                field.type='file'; field.id='upload-files'; field.multiple=true; field.hidden=true;
+                field.addEventListener('change',e=>window.delayedUpload=Array.from(e.target.files).map(f=>f.name+':'+f.size).join(','));
+                document.body.append(field);
+            },120));
+            document.body.append(plus);
+            return true;
+            """)
+        try require((try js(web,"return await window.__chatWrapper.pasteClipboard('',files);",arguments:["files":[["name":"late.pdf","mime":"application/pdf","base64":"AQID"]]]) as? String) == "ok","Delayed upload input is discovered")
+        try require((try js(web,"return window.delayedUpload;") as? String) == "late.pdf:3","Delayed input receives actual bytes")
         let snapshot = WKSnapshotConfiguration()
         snapshot.rect = web.bounds
         snapshot.afterScreenUpdates = true

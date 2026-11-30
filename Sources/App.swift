@@ -542,6 +542,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 switch result as? String {
                 case "ok":
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
+                case "files-forwarded":
+                    self.status.notice = NSLocalizedString("Files were passed to the web editor. Check that they appear as attachments before sending.", comment: "")
                 case "partial":
                     self.status.notice = NSLocalizedString("Some clipboard content could not be pasted.", comment: "")
                 case "files-rejected":
@@ -652,7 +654,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 return nil
             }
             let imageOnly = ProcessInfo.processInfo.arguments.contains("--clipboard-image-alias-test")
-            if imageOnly {
+            let fileURLOnly = ProcessInfo.processInfo.arguments.contains("--clipboard-file-url-test")
+            if fileURLOnly {
+                let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("clipboard-real.txt")
+                try? Data("real file contents".utf8).write(to: fileURL, options: .atomic)
+                UIPasteboard.general.setItemProviders([NSItemProvider(object: fileURL as NSURL)], localOnly: true,
+                                                      expirationDate: Date().addingTimeInterval(120))
+            } else if imageOnly {
                 // Real pasteboard dictionary: one image with a competing text URL.
                 UIPasteboard.general.setItems([[UTType.png.identifier: png,
                     UTType.utf8PlainText.identifier: "https://example.invalid/image.png"]],
@@ -682,7 +690,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 const result=document.getElementById('file-result');
                 const bytes=picture?new Uint8Array(await picture.arrayBuffer()):[];
                 const validPNG=bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71;
-                if(validPNG && files.length===1 && editor.textContent==='Draft: ' && e.target.id==='upload-photos') {
+                const realFile=files.find(f=>f.name==='clipboard-real.txt');
+                if(realFile && files.length===1 && (await realFile.text())==='real file contents' && e.target.id==='upload-files' && editor.textContent==='Draft: ') {
+                  result.textContent='Real file pasted';
+                } else if(validPNG && files.length===1 && editor.textContent==='Draft: ' && e.target.id==='upload-photos') {
                   result.textContent='Image pasted without URL';
                 } else if(validPNG && note && (await note.text())==='clipboard file bytes' && e.target.id==='upload-files') {
                   result.textContent='Image and file pasted';
@@ -1659,7 +1670,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           return true;
         } catch (_) { return false; }
       };
-      const pasteFiles = files => {
+      const pasteFiles = async files => {
         const editor = getPasteEditor();
         if (!editor || !Array.isArray(files) || !files.length || files.length > 12) return false;
         try {
@@ -1673,7 +1684,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             const bytes = Uint8Array.from(raw,c=>c.charCodeAt(0));
             transfer.items.add(new File([bytes],item.name,{type:item.mime}));
           }
-          if (transfer.files.length !== files.length || !focusPasteEditor(editor)) return false;
+          if (transfer.files.length !== files.length) return false;
           // Prefer ChatGPT's actual upload input. A rich editor can cancel a
           // synthetic paste without handling its files, so cancellation alone
           // is not proof of an upload. Multiple mobile inputs are normal.
@@ -1688,6 +1699,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           };
           const known = allImages ? ['input#upload-photos[type="file"]','input#upload-files[type="file"]']
                                  : ['input#upload-files[type="file"]'];
+          const findUploadInput = () => {
           let chosen = null;
           for (const selector of known) {
             const inputs = Array.from(document.querySelectorAll(selector)).filter(compatible);
@@ -1707,6 +1719,24 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
               if (candidates.length===1) { chosen=candidates[0]; break; }
             }
           }
+          return chosen;
+          };
+          const path = location.pathname;
+          let chosen = findUploadInput();
+          // Some responsive layouts mount upload controls after opening the composer
+          // menu. Wait briefly for that UI; never click the system file picker.
+          if (!chosen) {
+            const plus = document.querySelector('button[data-testid="composer-plus-btn"]');
+            if (plus && !plus.disabled && plus.getAttribute('aria-expanded') !== 'true') {
+              plus.click();
+              for (let attempt=0; attempt<10 && !chosen; attempt++) {
+                await new Promise(resolve=>setTimeout(resolve,80));
+                if (location.pathname!==path || !editor.isConnected) return false;
+                chosen = findUploadInput();
+              }
+            }
+          }
+          if (location.pathname!==path || !editor.isConnected) return false;
           if (chosen) {
             chosen.files = transfer.files;
             if (chosen.files.length !== files.length) return false;
@@ -1715,17 +1745,20 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return true;
           }
           // Only use paste when no actual upload input can be identified.
-          if (dispatchPaste(editor,transfer)) return true;
+          // Cancellation only proves that some handler received the event.
+          // Do not report an upload success based on preventDefault alone.
+          if (focusPasteEditor(editor) && dispatchPaste(editor,transfer)) return 'forwarded';
           return false;
         } catch (_) { return false; }
       };
-      const pasteClipboard = (text, files) => {
+      const pasteClipboard = async (text, files) => {
         if (location.protocol && location.protocol !== 'https:') return 'page-changed';
         const hasText = typeof text==='string' && text.length>0;
         const hasFiles = Array.isArray(files) && files.length>0;
         if (!hasText && !hasFiles) return 'empty';
         const textOK = !hasText || pasteText(text);
-        const fileOK = !hasFiles || pasteFiles(files);
+        const fileOK = !hasFiles || await pasteFiles(files);
+        if (fileOK==='forwarded') return textOK ? 'files-forwarded' : 'partial';
         if (textOK && fileOK) return 'ok';
         if ((hasText && textOK) || (hasFiles && fileOK)) return 'partial';
         return hasFiles ? 'files-rejected' : 'no-editor';

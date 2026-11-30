@@ -84,12 +84,18 @@ enum ClipboardPayload {
             let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
             let name = provider.suggestedName ?? ""
             let hasName = !URL(fileURLWithPath: name).pathExtension.isEmpty && !name.isEmpty
-            if types.contains(where: { $0.conforms(to: .fileURL) }),
-               let url = await loadURL(provider), url.isFileURL {
-                let result = try readFile(url)
-                let type = UTType(filenameExtension: url.pathExtension) ?? .data
-                try append(result, name: url.lastPathComponent, type: type, total: &total, payload: &payload)
-                continue
+            let declaresFileURL = types.contains { $0.conforms(to: .fileURL) }
+            var fileURLFailure: Error?
+            if types.contains(where: { $0.conforms(to: .url) }) {
+                do {
+                    // Read while the provider's URL is still valid, not after its callback.
+                    if let (bytes, url) = try await loadFileURL(provider) {
+                        let type = UTType(filenameExtension: url.pathExtension) ?? .data
+                        try append(bytes, name: url.lastPathComponent, type: type, total: &total, payload: &payload)
+                        continue
+                    }
+                } catch Failure.tooLarge { throw Failure.tooLarge }
+                catch { fileURLFailure = error }
             }
             // Prefer the actual image/file representation over alternative text or URLs.
             let binary = types.first(where: { $0.conforms(to: .image) && $0 != .image })
@@ -118,6 +124,9 @@ enum ClipboardPayload {
             } else if provider.canLoadObject(ofClass: UIImage.self) {
                 guard let png = await loadImage(provider) else { throw Failure.unsupported }
                 try append(png, name: "Clipboard.png", type: .png, total: &total, payload: &payload)
+            } else if declaresFileURL || fileURLFailure != nil {
+                // Never turn an unreadable file into the text of its local path.
+                throw fileURLFailure ?? Failure.unsupported
             } else if provider.canLoadObject(ofClass: NSString.self) {
                 let value: String = try await withCheckedThrowingContinuation { continuation in
                     _ = provider.loadObject(ofClass: NSString.self) { object, error in
@@ -156,6 +165,37 @@ enum ClipboardPayload {
         }
     }
 
+    private static func loadFileURL(_ provider: NSItemProvider) async throws -> (Data, URL)? {
+        guard provider.canLoadObject(ofClass: NSURL.self) else { return nil }
+        return try await withCheckedThrowingContinuation { continuation in
+            _ = provider.loadObject(ofClass: NSURL.self) { object, _ in
+                guard let url = object as? URL else {
+                    // A regular URL may have an alternate string representation.
+                    // Only a known unreadable file URL is a hard error.
+                    continuation.resume(returning: nil)
+                    return
+                }
+                guard url.isFileURL else { continuation.resume(returning: nil); return }
+                do { continuation.resume(returning: (try readCoordinatedFile(url), url)) }
+                catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    private nonisolated static func readCoordinatedFile(_ url: URL) throws -> Data {
+        let granted = url.startAccessingSecurityScopedResource()
+        defer { if granted { url.stopAccessingSecurityScopedResource() } }
+        var coordinationError: NSError?
+        var result: Result<Data, Error>?
+        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [],
+                                                          error: &coordinationError) { readable in
+            result = Result { try readFile(readable) }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw Failure.unsupported }
+        return try result.get()
+    }
+
     private nonisolated static func readFile(_ url: URL) throws -> Data {
         let granted = url.startAccessingSecurityScopedResource()
         defer { if granted { url.stopAccessingSecurityScopedResource() } }
@@ -180,6 +220,17 @@ enum ClipboardPayload {
         } catch Failure.tooLarge {
             throw Failure.tooLarge
         } catch {
+            // Files/iCloud providers may offer an in-place representation only.
+            do {
+                return try await withCheckedThrowingContinuation { continuation in
+                    _ = provider.loadInPlaceFileRepresentation(forTypeIdentifier: type.identifier) { url, _, error in
+                        guard let url else { continuation.resume(throwing: error ?? Failure.unsupported); return }
+                        do { continuation.resume(returning: (try readCoordinatedFile(url), url.lastPathComponent)) }
+                        catch { continuation.resume(throwing: error) }
+                    }
+                }
+            } catch Failure.tooLarge { throw Failure.tooLarge }
+            catch { /* Last resort: an in-memory data representation. */ }
             let data: Data = try await withCheckedThrowingContinuation { continuation in
                 _ = provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, error in
                     if let data { continuation.resume(returning: data) }

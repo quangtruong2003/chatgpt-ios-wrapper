@@ -51,3 +51,5 @@
 
 "Cancel downloads" = "Hủy tải xuống";
 "Pasting…" = "Đang dán…";
+
+"Files were passed to the web editor. Check that they appear as attachments before sending." = "Đã chuyển tệp vào trình soạn thảo web. Hãy kiểm tra tệp xuất hiện trong phần đính kèm trước khi gửi.";
