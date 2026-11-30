@@ -66,7 +66,7 @@ final class BrowserSurfaceView: UIView {
         pan.maximumNumberOfTouches = 1
         panel.addGestureRecognizer(pan)
         refreshExpandedState()
-        updateAvailability(canBack: false, capturing: false)
+        updateAvailability(canBack: false, capturing: false, pasting: false)
     }
 
     required init?(coder: NSCoder) { return nil }
@@ -87,9 +87,13 @@ final class BrowserSurfaceView: UIView {
         return button
     }
 
-    func updateAvailability(canBack: Bool, capturing: Bool) {
+    func updateAvailability(canBack: Bool, capturing: Bool, pasting: Bool) {
         self.canBack = canBack
         self.capturing = capturing
+        actionButtons[1].isEnabled = !pasting
+        actionButtons[1].alpha = pasting ? 0.45 : 1
+        actionButtons[1].setImage(UIImage(systemName: pasting ? "hourglass" : "clipboard"), for: .normal)
+        actionButtons[1].accessibilityLabel = NSLocalizedString(pasting ? "Pasting…" : "Paste", comment: "")
         actionButtons[2].isEnabled = !capturing
         actionButtons[2].alpha = capturing ? 0.35 : 1
         actionButtons[3].isEnabled = canBack

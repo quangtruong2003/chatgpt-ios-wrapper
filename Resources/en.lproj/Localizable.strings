@@ -48,3 +48,6 @@
 "Clipboard exceeds the paste limit (16 MB of files or 1 MB of text). Use the attachment menu for larger files." = "Clipboard exceeds the paste limit (16 MB of files or 1 MB of text). Use the attachment menu for larger files.";
 "Clipboard is empty or paste access was denied." = "Clipboard is empty or paste access was denied.";
 "Clipboard content could not be read or pasted." = "Clipboard content could not be read or pasted.";
+
+"Cancel downloads" = "Cancel downloads";
+"Pasting…" = "Pasting…";

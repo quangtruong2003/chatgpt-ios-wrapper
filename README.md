@@ -29,7 +29,7 @@ The IPA must be signed with a compatible installation tool before use. No jailbr
 - **Responsive loading:** a delayed, unobtrusive progress strip for real page navigation; no loading overlay during normal chat streaming.
 - **Optimized page integration:** passive scroll tracking and bounded, incremental promotion-banner inspection instead of a full DOM scan on each content update.
 - **Recovery UI:** native retry and home actions after a navigation failure; bounded automatic recovery after repeated WebKit process termination.
-- **Native downloads:** direct file links (including GitHub release assets) use WKDownload rather than Safari Sheet. Download progress and completion appear in a compact banner; Open presents the iOS share sheet. Completed files are stored in Files → On My iPhone → ChatGPT Web → Downloads. Unknown links remain normal browser links.
+- **Native downloads:** direct file links (including GitHub release assets) use WKDownload rather than Safari Sheet. Download progress and completion appear in a compact banner with an action to cancel active downloads; Open presents the iOS share sheet. Completed files are stored in Files → On My iPhone → ChatGPT Web → Downloads. Unknown links remain normal browser links.
 - **Native in-app link browser:** ordinary HTTP/HTTPS links open in Apple's `SFSafariViewController` bottom sheet.
 - **Native external links:** trusted taps on external HTTP/HTTPS anchors and user-initiated `window.open` requests are routed to `SFSafariViewController`; file links keep native download routing. Authentication sessions are not used for ordinary browsing.
 - **Native image preview:** eligible conversation images open in Apple's Quick Look viewer, preserving available image bytes and native zoom/share UI. Images that cannot be fetched safely (including CORS-restricted or oversized images) fall back to the site's preview when available.
@@ -41,7 +41,7 @@ The IPA must be signed with a compatible installation tool before use. No jailbr
 - **Voice permissions:** request microphone access once on launch if undecided; reuse iOS authorization for trusted HTTPS ChatGPT/OpenAI media capture, with camera access requested only when used. File/photo pickers stay under iOS control.
 - **Composer focus protection:** taps on nearby composer action buttons suppress unintended editor focus, while intentional text editing is preserved.
 - **Haptic feedback:** light native feedback on trusted interactive web taps.
-- **Floating toolbar:** four compact vertical actions (reload, paste, screenshot, back), plus a dedicated expand/collapse button. Native UIKit buttons use touch-up activation and a cancelling pan recognizer. A single UIKit container holds the persistent WKWebView and the capsule as sibling views, with direct touch routing outside the capsule and no separate full-screen SwiftUI overlay. Position and expansion persist. Paste reads the iOS item providers only on demand, inserts text via paste/editing events and passes supported file bytes to the composer as File objects. Limits: 16 MiB total files, 1 MB text, 12 items. Unsupported attachments may require the site's attachment menu. No automatic submission. Screenshot captures visible WebView content then presents native sharing.
+- **Floating toolbar:** four compact vertical actions (reload, paste, screenshot, back), plus a dedicated expand/collapse button. Native UIKit buttons use touch-up activation and a cancelling pan recognizer. A single UIKit container holds the persistent WKWebView and the capsule as sibling views, with direct touch routing outside the capsule and no separate full-screen SwiftUI overlay. Position and expansion persist. Paste reads the iOS item providers only on demand, inserts text via paste/editing events and passes supported file bytes to the composer as File objects. Limits: 16 MiB total files, 1 MB text, 12 items. Unsupported attachments may require the site's attachment menu. No automatic submission. While pasting, the toolbar disables repeat taps and displays an hourglass. Screenshot captures visible WebView content then presents native sharing.
 - **Localized native UI:** Vietnamese and English strings follow the device language.
 - **Privacy manifest:** declares the app's UserDefaults access reason and no app-level tracking or collected data.
 - **Direct connection:** no custom proxy, API key, credential capture or third-party analytics added by the wrapper.
@@ -104,7 +104,7 @@ The source is publicly viewable. No software license has been selected yet. Chat
 
 ## Tiếng Việt
 
-ChatGPT iOS Wrapper là ứng dụng WebView không chính thức cho iPhone/iPad, giúp mở ChatGPT toàn màn hình không có thanh công cụ Safari. Bản **v1.4.6** ưu tiên dữ liệu ảnh thực tế trong UIPasteboard thay cho URL/văn bản thay thế; ưu tiên input đính kèm của ChatGPT thay vì chỉ dựa vào sự kiện paste. Giữ nguyên luồng dán văn bản và container UIKit.
+ChatGPT iOS Wrapper là ứng dụng WebView không chính thức cho iPhone/iPad, giúp mở ChatGPT toàn màn hình không có thanh công cụ Safari. Bản **v1.4.7** bổ sung trạng thái đang dán, hủy tải xuống và bảo vệ cuộc trò chuyện trước popup about:blank. Giữ nguyên cầu nối clipboard và container UIKit.
 
 ## Feedback
 

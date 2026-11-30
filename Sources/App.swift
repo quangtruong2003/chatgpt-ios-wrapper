@@ -52,6 +52,8 @@ final class BrowserStatus: ObservableObject {
     @Published var imageLoading = false
     @Published var canGoBack = false
     @Published var capturingScreenshot = false
+    @Published var pasting = false
+    @Published var canCancelDownloads = false
     @Published var notice: String?
     @Published var isOffline = false
 }
@@ -68,7 +70,7 @@ struct BrowserScreen: View {
     var body: some View {
         ZStack {
             Color(white: 0.06).ignoresSafeArea()
-            WebContainer(browser: browser, canBack: status.canGoBack, capturing: status.capturingScreenshot)
+            WebContainer(browser: browser, canBack: status.canGoBack, capturing: status.capturingScreenshot, pasting: status.pasting)
                 // Keep the top safe area for the status bar, but let ChatGPT
                 // use the bottom Home Indicator inset instead of wasting it as a blank gap.
                 // The container-only region keeps keyboard avoidance intact.
@@ -143,6 +145,15 @@ struct BrowserScreen: View {
                             Text(fraction, format: .percent.precision(.fractionLength(0)))
                                 .font(.caption.monospacedDigit())
                         }
+                        if status.canCancelDownloads {
+                            Button { browser.cancelActiveDownloads() } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 21))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(Text(NSLocalizedString("Cancel downloads", comment: "")))
+                        }
                     }
                     .padding(12)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
@@ -192,7 +203,7 @@ struct BrowserScreen: View {
             }
             .animation(.easeInOut(duration: 0.2), value: status.isOffline)
             .animation(.linear(duration: 0.12), value: status.progress)
-            .allowsHitTesting(status.isOffline || status.download != nil)
+            .allowsHitTesting(status.isOffline || status.download != nil || status.canCancelDownloads)
             }
         }
         .alert("ChatGPT Web", isPresented: Binding(
@@ -217,6 +228,7 @@ struct WebContainer: UIViewRepresentable {
     let browser: Browser
     let canBack: Bool
     let capturing: Bool
+    let pasting: Bool
 
     func makeUIView(context: Context) -> BrowserSurfaceView {
         let surface = BrowserSurfaceView(webView: browser.webView)
@@ -228,7 +240,7 @@ struct WebContainer: UIViewRepresentable {
     }
 
     func updateUIView(_ surface: BrowserSurfaceView, context: Context) {
-        surface.updateAvailability(canBack: canBack, capturing: capturing)
+        surface.updateAvailability(canBack: canBack, capturing: capturing, pasting: pasting)
     }
 }
 
@@ -255,6 +267,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var activeDownloads: [ObjectIdentifier: WKDownload] = [:]
     private var downloadObservers: [ObjectIdentifier: NSKeyValueObservation] = [:]
     private var startingDownloads = 0
+    private var cancellingDownloads: Set<ObjectIdentifier> = []
     private var recentDownloadRequests: [URL: Date] = [:]
     private var lastExternalURL: URL?
     private var pendingImageID: String?
@@ -497,20 +510,18 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         _ = webView.goBack()
     }
 
-    private var pasteInProgress = false
-
     func pasteFromControl() {
-        guard !pasteInProgress else { return }
+        guard !status.pasting else { return }
         guard let route = Self.route(webView.url), status.failure == nil, !terminated else {
             status.notice = NSLocalizedString("Unable to paste into the message field.", comment: "")
             return
         }
-        pasteInProgress = true
+        status.pasting = true
         // Access the clipboard only in response to this button press.
         let providers = ClipboardPayload.providersForPasteboard(UIPasteboard.general)
         Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.pasteInProgress = false }
+            defer { self.status.pasting = false }
             do {
                 let payload = try await ClipboardPayload.read(providers)
                 guard Self.route(self.webView.url) == route, !self.terminated else {
@@ -696,6 +707,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           <p id="web-result">Waiting for web tap</p>
           <script>window.tapCount=0;</script>
           <input id="web-input-test" aria-label="Web input test" placeholder="Type here">
+          <button id="popup-test" onclick="window.open('about:blank','_blank');this.textContent='Popup requested'">Request blank popup</button>
           <p id="scroll-marker">Scroll target</p>
           <script>
             addEventListener('scroll', () => {
@@ -900,6 +912,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private func updateDownloadStatus() {
         let count = startingDownloads + activeDownloads.count
         status.downloadCount = count
+        status.canCancelDownloads = activeDownloads.keys.contains { !cancellingDownloads.contains($0) }
         if startingDownloads == 0 && activeDownloads.count == 1,
            let progress = activeDownloads.values.first?.progress, progress.totalUnitCount > 0 {
             status.downloadProgress = min(1, max(0, progress.fractionCompleted))
@@ -912,6 +925,23 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         let id = ObjectIdentifier(download)
         downloadObservers.removeValue(forKey: id)
         activeDownloads.removeValue(forKey: id)
+        updateDownloadStatus()
+    }
+
+    func cancelActiveDownloads() {
+        let targets = activeDownloads.filter { !cancellingDownloads.contains($0.key) }
+        guard !targets.isEmpty else { return }
+        for (id, download) in targets {
+            cancellingDownloads.insert(id)
+            download.cancel { [weak self] _ in
+                guard let self else { return }
+                if let url = self.downloads.removeValue(forKey: id) {
+                    try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+                }
+                self.untrackDownload(download)
+                self.cancellingDownloads.remove(id)
+            }
+        }
         updateDownloadStatus()
     }
 
@@ -995,7 +1025,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         // is a new-window request, not a normal top-level frame.
         if action.targetFrame == nil {
             decisionHandler(.cancel)
-            if Self.internalURL(url) || ["about", "blob"].contains(url.scheme?.lowercased() ?? "") {
+            if url.scheme?.lowercased() == "about" { return }
+            if Self.internalURL(url) || url.scheme?.lowercased() == "blob" {
                 DispatchQueue.main.async { [weak self] in self?.webView.load(action.request) }
             } else {
                 openExternal(url)
@@ -1033,7 +1064,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             startFileDownload(action.request)
             return nil
         }
-        if Self.internalURL(url) || ["about", "blob"].contains(url.scheme?.lowercased() ?? "") {
+        // A blank auxiliary window must never replace the active conversation.
+        if url.scheme?.lowercased() == "about" { return nil }
+        if Self.internalURL(url) || url.scheme?.lowercased() == "blob" {
             webView.load(action.request)
         } else {
             openExternal(url)
@@ -1062,6 +1095,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             completionHandler(nil)
             return
         }
+        if cancellingDownloads.contains(ObjectIdentifier(download)) {
+            completionHandler(nil)
+            return
+        }
         // A unique temporary directory avoids collisions and untrusted path traversal.
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ChatGPTDownload-" + UUID().uuidString, isDirectory: true)
         let name = (suggestedFilename as NSString).lastPathComponent
@@ -1079,6 +1116,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func downloadDidFinish(_ download: WKDownload) {
+        if cancellingDownloads.contains(ObjectIdentifier(download)) { return }
         untrackDownload(download)
         guard let url = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
         let manager = FileManager.default
@@ -1107,6 +1145,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
     }
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        if cancellingDownloads.contains(ObjectIdentifier(download)) { return }
         untrackDownload(download)
         if let url = downloads.removeValue(forKey: ObjectIdentifier(download)) {
             try? FileManager.default.removeItem(at: url.deletingLastPathComponent())

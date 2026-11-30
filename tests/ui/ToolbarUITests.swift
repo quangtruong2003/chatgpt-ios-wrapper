@@ -15,6 +15,8 @@ final class ToolbarUITests: XCTestCase {
         paste.tap()
         XCTAssertTrue(app.webViews.staticTexts["Text pasted"].waitForExistence(timeout: 12))
         XCTAssertTrue(app.webViews.staticTexts["Image and file pasted"].waitForExistence(timeout: 12))
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: paste)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
         XCTAssertFalse(app.alerts["ChatGPT Web"].exists)
     }
 
@@ -58,6 +60,11 @@ final class ToolbarUITests: XCTestCase {
         }
         physicalTap(webButton)
         XCTAssertTrue(app.webViews.staticTexts["Web tap received 1"].waitForExistence(timeout: 5))
+        let popupButton = app.webViews.buttons["Request blank popup"]
+        XCTAssertTrue(popupButton.isHittable)
+        physicalTap(popupButton)
+        XCTAssertTrue(app.webViews.buttons["Popup requested"].waitForExistence(timeout: 5))
+        XCTAssertTrue(webButton.isHittable, "An auxiliary blank popup must not replace the web page")
         let webInput = app.webViews.textFields["Web input test"]
         XCTAssertTrue(webInput.isHittable)
         physicalTap(webInput)
