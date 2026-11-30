@@ -11,6 +11,9 @@ targets:
       - Assets.xcassets
     info:
       path: Config/Info.plist
+      properties:
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
     resources:
       - path: Resources/PrivacyInfo.xcprivacy
       - path: Resources/en.lproj/Localizable.strings
@@ -29,5 +32,5 @@ targets:
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED: NO
-        MARKETING_VERSION: "1.2.4"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "1.2.5"
+        CURRENT_PROJECT_VERSION: "7"

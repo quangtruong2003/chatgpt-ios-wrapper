@@ -9,6 +9,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Test web interaction bridge
+        run: node tests/download-bridge.test.cjs
       - name: Prepare project
         run: |
           xcodebuild -version
@@ -30,6 +32,8 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist"
           plutil -lint "$app/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :UIFileSharingEnabled' "$app/Info.plist")" = true
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSSupportsOpeningDocumentsInPlace' "$app/Info.plist")" = true
           mkdir -p "$app/en.lproj" "$app/vi.lproj"
           cp Resources/PrivacyInfo.xcprivacy "$app/PrivacyInfo.xcprivacy"
           cp Resources/en.lproj/Localizable.strings "$app/en.lproj/Localizable.strings"

@@ -28,6 +28,8 @@ final class BrowserStatus: ObservableObject {
     @Published var progress: Double?
     @Published var failure: String?
     @Published var download: DownloadedFile?
+    @Published var downloadCount = 0
+    @Published var downloadProgress: Double?
     @Published var notice: String?
     @Published var isOffline = false
 }
@@ -92,6 +94,56 @@ struct BrowserScreen: View {
                     .padding(.top, 6)
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
+                if status.downloadCount > 0 {
+                    HStack(spacing: 10) {
+                        if let fraction = status.downloadProgress {
+                            ProgressView(value: fraction)
+                                .frame(width: 72)
+                        } else {
+                            ProgressView()
+                        }
+                        Text(NSLocalizedString("Downloading file…", comment: ""))
+                            .font(.footnote.weight(.medium))
+                        Spacer(minLength: 4)
+                        if let fraction = status.downloadProgress {
+                            Text(fraction, format: .percent.precision(.fractionLength(0)))
+                                .font(.caption.monospacedDigit())
+                        }
+                    }
+                    .padding(12)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+                }
+                if let file = status.download {
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(NSLocalizedString("Download complete", comment: ""))
+                                .font(.footnote.weight(.semibold))
+                            Text(file.url.lastPathComponent)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Button(NSLocalizedString("Open", comment: "")) {
+                            browser.openDownloadedFile(file)
+                        }
+                        .font(.footnote.weight(.semibold))
+                        Button { status.download = nil } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                                .padding(6)
+                        }
+                        .accessibilityLabel(Text(NSLocalizedString("Dismiss", comment: "")))
+                    }
+                    .padding(12)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+                }
                 if let progress = status.progress {
                     GeometryReader { geometry in
                         Capsule()
@@ -107,9 +159,6 @@ struct BrowserScreen: View {
             .animation(.easeInOut(duration: 0.2), value: status.isOffline)
             .animation(.linear(duration: 0.12), value: status.progress)
         }
-        .sheet(item: $status.download) { file in
-            ShareSheet(url: file.url)
-        }
         .alert("ChatGPT Web", isPresented: Binding(
             get: { status.notice != nil },
             set: { if !$0 { status.notice = nil } }
@@ -119,18 +168,6 @@ struct BrowserScreen: View {
             Text(status.notice ?? "")
         }
     }
-}
-
-struct ShareSheet: UIViewControllerRepresentable {
-    let url: URL
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        controller.completionWithItemsHandler = { _, _, _, _ in
-            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
-        }
-        return controller
-    }
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
@@ -165,6 +202,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var failedURL: URL?
     private var recentTerminations: [Date] = []
     private var downloads: [ObjectIdentifier: URL] = [:]
+    private var activeDownloads: [ObjectIdentifier: WKDownload] = [:]
+    private var downloadObservers: [ObjectIdentifier: NSKeyValueObservation] = [:]
+    private var startingDownloads = 0
+    private var recentDownloadRequests: [URL: Date] = [:]
     private var lastExternalURL: URL?
     private var lastExternalOpenAt = Date.distantPast
     private let routeKey = "lastChatGPTRoute"
@@ -239,6 +280,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                   y.doubleValue.isFinite, y.doubleValue >= 0, y.doubleValue <= 10_000_000,
                   let current = Self.route(webView.url), current.path == path else { return }
             defaults.set(y.doubleValue, forKey: scrollKey)
+
+        case "download":
+            guard let raw = body["url"] as? String, raw.utf8.count <= 16_384,
+                  let url = URL(string: raw), Self.directDownloadURL(url) else { return }
+            startFileDownload(URLRequest(url: url))
 
         case "copy":
             guard let text = body["text"] as? String,
@@ -448,6 +494,81 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             || host == "openai.com" || host.hasSuffix(".openai.com")
     }
 
+    // Only explicit file URLs are diverted from the normal in-app browser.
+    // No HEAD probe, no cookie export, and no extra network request for ordinary links.
+    private static func directDownloadURL(_ url: URL) -> Bool {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host?.lowercased() else { return false }
+        let path = url.path.lowercased()
+        if host == "github.com" {
+            return path.contains("/releases/download/") || path.contains("/releases/latest/download/")
+        }
+        if host == "release-assets.githubusercontent.com" ||
+            host == "objects.githubusercontent.com" || host == "codeload.github.com" { return true }
+        if host == "chatgpt.com" &&
+            (path.hasPrefix("/backend-api/files/") && path.hasSuffix("/download") ||
+             path == "/backend-api/estuary/content") { return true }
+        let extensions: Set<String> = ["ipa", "apk", "zip", "rar", "7z", "tar", "gz", "xz",
+            "dmg", "exe", "msi", "pdf", "docx", "xlsx", "pptx", "csv", "epub",
+            "mobileconfig", "deb", "pkg"]
+        return extensions.contains(url.pathExtension.lowercased())
+    }
+
+    private func startFileDownload(_ request: URLRequest) {
+        guard let url = request.url,
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              (request.httpMethod ?? "GET").uppercased() == "GET" else { return }
+        let now = Date()
+        recentDownloadRequests = recentDownloadRequests.filter { now.timeIntervalSince($0.value) < 1 }
+        guard recentDownloadRequests[url] == nil else { return }
+        recentDownloadRequests[url] = now
+        startingDownloads += 1
+        updateDownloadStatus()
+        webView.startDownload(using: request) { [weak self] download in
+            guard let self else { return }
+            self.startingDownloads = max(0, self.startingDownloads - 1)
+            self.trackDownload(download)
+        }
+    }
+
+    private func trackDownload(_ download: WKDownload) {
+        let id = ObjectIdentifier(download)
+        guard activeDownloads[id] == nil else { return }
+        download.delegate = self
+        activeDownloads[id] = download
+        downloadObservers[id] = download.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.updateDownloadStatus() }
+        }
+        updateDownloadStatus()
+    }
+
+    private func updateDownloadStatus() {
+        let count = startingDownloads + activeDownloads.count
+        status.downloadCount = count
+        if startingDownloads == 0 && activeDownloads.count == 1,
+           let progress = activeDownloads.values.first?.progress, progress.totalUnitCount > 0 {
+            status.downloadProgress = min(1, max(0, progress.fractionCompleted))
+        } else {
+            status.downloadProgress = nil
+        }
+    }
+
+    private func untrackDownload(_ download: WKDownload) {
+        let id = ObjectIdentifier(download)
+        downloadObservers.removeValue(forKey: id)
+        activeDownloads.removeValue(forKey: id)
+        updateDownloadStatus()
+    }
+
+    func openDownloadedFile(_ file: DownloadedFile) {
+        guard FileManager.default.fileExists(atPath: file.url.path) else {
+            status.download = nil
+            status.notice = NSLocalizedString("Downloaded file is no longer available.", comment: "")
+            return
+        }
+        presentShareSheet(items: [file.url])
+    }
+
     private func openSafariSheet(_ url: URL) {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
         DispatchQueue.main.async { [weak self] in
@@ -506,6 +627,15 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return
         }
 
+        // File links must be handled before the external Safari routing, including new windows.
+        if (action.targetFrame?.isMainFrame != false || action.navigationType == .linkActivated),
+           Self.directDownloadURL(url),
+           (action.request.httpMethod ?? "GET").uppercased() == "GET" {
+            decisionHandler(.cancel)
+            startFileDownload(action.request)
+            return
+        }
+
         // Handle target=_blank/window.open before the main-frame checks. A nil targetFrame
         // is a new-window request, not a normal top-level frame.
         if action.targetFrame == nil {
@@ -544,6 +674,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard action.targetFrame == nil, let url = action.request.url else { return nil }
+        if Self.directDownloadURL(url), (action.request.httpMethod ?? "GET").uppercased() == "GET" {
+            startFileDownload(action.request)
+            return nil
+        }
         if Self.internalURL(url) || ["about", "blob"].contains(url.scheme?.lowercased() ?? "") {
             webView.load(action.request)
         } else {
@@ -554,15 +688,25 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
         stopProgress()
-        download.delegate = self
+        trackDownload(download)
     }
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
         stopProgress()
-        download.delegate = self
+        trackDownload(download)
     }
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
                   suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        // Never report an HTTP error page as a successful file download.
+        let originalIsFile = download.originalRequest?.url.map { Self.directDownloadURL($0) } ?? false
+        if let http = response as? HTTPURLResponse,
+           !(200...299).contains(http.statusCode) || (http.mimeType?.lowercased() == "text/html" &&
+            originalIsFile && !(http.value(forHTTPHeaderField: "Content-Disposition")?.lowercased().hasPrefix("attachment") ?? false)) {
+            untrackDownload(download)
+            status.notice = NSLocalizedString("Download failed. Please try again.", comment: "")
+            completionHandler(nil)
+            return
+        }
         // A unique temporary directory avoids collisions and untrusted path traversal.
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ChatGPTDownload-" + UUID().uuidString, isDirectory: true)
         let name = (suggestedFilename as NSString).lastPathComponent
@@ -573,16 +717,42 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             downloads[ObjectIdentifier(download)] = url
             completionHandler(url)
         } catch {
+            untrackDownload(download)
             status.notice = NSLocalizedString("Could not prepare the download.", comment: "")
             completionHandler(nil)
         }
     }
 
     func downloadDidFinish(_ download: WKDownload) {
+        untrackDownload(download)
         guard let url = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
-        status.download = DownloadedFile(url: url)
+        let manager = FileManager.default
+        do {
+            let documents = try manager.url(for: .documentDirectory, in: .userDomainMask,
+                                            appropriateFor: nil, create: true)
+            let folder = documents.appendingPathComponent("Downloads", isDirectory: true)
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            let base = url.deletingPathExtension().lastPathComponent
+            let ext = url.pathExtension
+            var destination = folder.appendingPathComponent(url.lastPathComponent)
+            var index = 2
+            while manager.fileExists(atPath: destination.path) {
+                let name = "\(base) (\(index))" + (ext.isEmpty ? "" : ".\(ext)")
+                destination = folder.appendingPathComponent(name)
+                index += 1
+            }
+            try manager.moveItem(at: url, to: destination)
+            try? manager.removeItem(at: url.deletingLastPathComponent())
+            status.download = DownloadedFile(url: destination)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch {
+            // Keep the staged file available even if moving to Documents fails.
+            status.download = DownloadedFile(url: url)
+            status.notice = NSLocalizedString("File downloaded, but could not be saved to Downloads. Open it to save a copy.", comment: "")
+        }
     }
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        untrackDownload(download)
         if let url = downloads.removeValue(forKey: ObjectIdentifier(download)) {
             try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
         }
@@ -650,6 +820,34 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           return true;
         } catch (_) { return false; }
       };
+
+      // Some web UI buttons open a download via window.open after a click instead of
+      // creating a conventional link. Forward explicit HTTP(S) file URLs only.
+      const isDirectFile = url => {
+        if (!['https:', 'http:'].includes(url.protocol)) return false;
+        const host = url.hostname.toLowerCase(), path = url.pathname.toLowerCase();
+        if (host === 'github.com') return path.includes('/releases/download/') || path.includes('/releases/latest/download/');
+        if (['release-assets.githubusercontent.com','objects.githubusercontent.com','codeload.github.com'].includes(host)) return true;
+        if (host === 'chatgpt.com' && ((path.startsWith('/backend-api/files/') && path.endsWith('/download')) || path === '/backend-api/estuary/content')) return true;
+        return /\\.(ipa|apk|zip|rar|7z|tar|gz|xz|dmg|exe|msi|pdf|docx|xlsx|pptx|csv|epub|mobileconfig|deb|pkg)$/i.test(path);
+      };
+      let lastFileGesture = -Infinity;
+      addEventListener('click', e => {
+        if (e.isTrusted) lastFileGesture = performance.now();
+      }, {capture:true, passive:true});
+      try {
+        const originalOpen = window.open;
+        window.open = function(url, ...args) {
+          try {
+            if (typeof url === 'string' &&
+                (navigator.userActivation?.isActive || performance.now() - lastFileGesture < 1500)) {
+              const file = new URL(url, location.href);
+              if (isDirectFile(file) && postNative({type:'download', url:file.href})) return null;
+            }
+          } catch (_) {}
+          return originalOpen.apply(this, [url, ...args]);
+        };
+      } catch (_) {}
 
       const writeNativeClipboard = text => {
         if (!postNative({type:'copy', text:String(text)})) {

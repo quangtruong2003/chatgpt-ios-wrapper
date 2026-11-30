@@ -11,3 +11,10 @@
 "Unable to open this link. Please try again." = "Không thể mở liên kết này. Vui lòng thử lại.";
 "Unable to open the share menu. Please try again." = "Không thể mở bảng chia sẻ. Vui lòng thử lại.";
 "Unable to complete sharing. Please try again." = "Không thể hoàn tất thao tác chia sẻ. Vui lòng thử lại.";
+
+"Downloading file…" = "Đang tải tệp…";
+"Download complete" = "Tải xuống hoàn tất";
+"Open" = "Mở";
+"Dismiss" = "Đóng";
+"Downloaded file is no longer available." = "Tệp đã tải không còn tồn tại.";
+"File downloaded, but could not be saved to Downloads. Open it to save a copy." = "Đã tải tệp nhưng không thể lưu vào Downloads. Hãy mở tệp để lưu bản sao.";

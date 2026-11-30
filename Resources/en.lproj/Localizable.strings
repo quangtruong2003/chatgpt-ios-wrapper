@@ -11,3 +11,10 @@
 "Unable to open this link. Please try again." = "Unable to open this link. Please try again.";
 "Unable to open the share menu. Please try again." = "Unable to open the share menu. Please try again.";
 "Unable to complete sharing. Please try again." = "Unable to complete sharing. Please try again.";
+
+"Downloading file…" = "Downloading file…";
+"Download complete" = "Download complete";
+"Open" = "Open";
+"Dismiss" = "Dismiss";
+"Downloaded file is no longer available." = "Downloaded file is no longer available.";
+"File downloaded, but could not be saved to Downloads. Open it to save a copy." = "File downloaded, but could not be saved to Downloads. Open it to save a copy.";
