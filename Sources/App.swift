@@ -477,7 +477,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         webView.callAsyncJavaScript(
             "return window.__chatWrapper?.pasteText(text) === true;",
-            arguments: ["text": text], in: nil, contentWorld: .page
+            arguments: ["text": text], in: nil, in: .page
         ) { [weak self] result in
             guard let self else { return }
             if case .success(let value) = result, (value as? Bool) == true { return }

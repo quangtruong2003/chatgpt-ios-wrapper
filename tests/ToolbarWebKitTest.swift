@@ -17,7 +17,7 @@ struct ToolbarWebKitTest {
 
     static func js(_ web: WKWebView, _ code: String, arguments: [String: Any] = [:]) throws -> Any {
         var result: Result<Any, Error>?
-        web.callAsyncJavaScript(code, arguments: arguments, in: nil, contentWorld: .page) { result = $0 }
+        web.callAsyncJavaScript(code, arguments: arguments, in: nil, in: .page) { result = $0 }
         try wait("JavaScript") { result != nil }
         return try result!.get()
     }
