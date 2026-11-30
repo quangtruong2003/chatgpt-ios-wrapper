@@ -1,14 +1,22 @@
 import UIKit
 import WebKit
+import AVFoundation
 
 /// A single UIKit surface owns BOTH WKWebView and the small floating capsule.
 /// There is no full-screen toolbar overlay or independent SwiftUI hosting view.
-final class BrowserSurfaceView: UIView {
+final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     private let webView: WKWebView
     var reload: () -> Void = {}
     var back: () -> Void = {}
     var screenshot: () -> Void = {}
     var paste: () -> Void = {}
+    var cameraBegin: () -> Void = {}
+    var cameraEnd: (Bool) -> Void = { _ in }
+    private var cameraPreview: UIView?
+    private var previewLayer: AVCaptureVideoPreviewLayer?
+    private var cameraHint: UILabel?
+    private var cameraButton: UIButton!
+    private var cameraHolding = false
 
     private let defaults = UserDefaults.standard
     private let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterialDark))
@@ -53,6 +61,14 @@ final class BrowserSurfaceView: UIView {
             button("camera.viewfinder", "Capture screenshot", "toolbar.screenshot") { [weak self] in self?.screenshot() },
             button("chevron.left", "Go back", "toolbar.back") { [weak self] in self?.back() }
         ]
+        cameraButton = button("camera.fill", "Hold to take photo", "toolbar.camera") {}
+        cameraButton.accessibilityHint = NSLocalizedString("Hold to preview; release to attach photo", comment: "")
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(cameraHold(_:)))
+        hold.minimumPressDuration = 0.20
+        hold.allowableMovement = 24
+        hold.cancelsTouchesInView = true
+        cameraButton.addGestureRecognizer(hold)
+        actionButtons.append(cameraButton)
         for button in actionButtons { stack.addArrangedSubview(button) }
         toggleButton = button("ellipsis", "Expand toolbar", "toolbar.toggle") { [weak self] in self?.toggle() }
         stack.addArrangedSubview(toggleButton)
@@ -64,6 +80,7 @@ final class BrowserSurfaceView: UIView {
         pan.cancelsTouchesInView = true
         pan.delaysTouchesBegan = false
         pan.maximumNumberOfTouches = 1
+        pan.delegate = self
         panel.addGestureRecognizer(pan)
         refreshExpandedState()
         updateAvailability(canBack: false, capturing: false, pasting: false)
@@ -100,9 +117,80 @@ final class BrowserSurfaceView: UIView {
         actionButtons[3].alpha = canBack ? 1 : 0.35
     }
 
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        // The camera hold has its own gesture; the other buttons still drag.
+        if gestureRecognizer is UIPanGestureRecognizer,
+           let view = touch.view, view === cameraButton || view.isDescendant(of: cameraButton) { return false }
+        return true
+    }
+
+    @objc private func cameraHold(_ recognizer: UILongPressGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            guard !cameraHolding else { return }
+            cameraHolding = true
+            cameraButton.tintColor = .systemYellow
+            cameraBegin()
+        case .changed:
+            let point = recognizer.location(in: cameraButton)
+            if cameraHolding && !cameraButton.bounds.insetBy(dx: -40, dy: -40).contains(point) {
+                cameraHolding = false
+                cameraButton.tintColor = .white
+                cameraEnd(false)
+            }
+        case .ended, .cancelled, .failed:
+            guard cameraHolding else { return }
+            cameraHolding = false
+            cameraButton.tintColor = .white
+            cameraEnd(recognizer.state == .ended)
+        default: break
+        }
+    }
+
+    func showCameraPreview(session: AVCaptureSession?, orientation: AVCaptureVideoOrientation, ready: Bool) {
+        if cameraPreview == nil {
+            let preview = UIView()
+            preview.backgroundColor = .black
+            preview.clipsToBounds = true
+            preview.isUserInteractionEnabled = false
+            preview.accessibilityIdentifier = "camera.preview"
+            let hint = UILabel()
+            hint.textAlignment = .center
+            hint.textColor = .white
+            hint.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+            hint.font = .systemFont(ofSize: 14, weight: .medium)
+            hint.numberOfLines = 2
+            preview.addSubview(hint)
+            insertSubview(preview, belowSubview: panel)
+            cameraPreview = preview
+            cameraHint = hint
+        }
+        if let session, previewLayer == nil, let preview = cameraPreview {
+            let layer = AVCaptureVideoPreviewLayer(session: session)
+            layer.videoGravity = .resizeAspect
+            if let connection = layer.connection, connection.isVideoOrientationSupported {
+                connection.videoOrientation = orientation
+            }
+            preview.layer.insertSublayer(layer, at: 0)
+            previewLayer = layer
+        }
+        cameraHint?.text = NSLocalizedString(ready ? "Release to attach photo" : "Starting camera…", comment: "")
+        setNeedsLayout()
+        layoutIfNeeded()
+    }
+
+    func hideCameraPreview() {
+        previewLayer?.removeFromSuperlayer()
+        previewLayer = nil
+        cameraPreview?.removeFromSuperview()
+        cameraPreview = nil
+        cameraHint = nil
+        cameraButton.tintColor = .white
+    }
+
     private var panelHeight: CGFloat {
         guard expanded else { return min(44, bounds.height) }
-        return min(208, max(44, bounds.height - margin * 2))
+        return min(248, max(44, bounds.height - margin * 2))
     }
 
     private var geometry: FloatingToolbarLayout {
@@ -115,6 +203,12 @@ final class BrowserSurfaceView: UIView {
         super.layoutSubviews()
         guard bounds.width > 0, bounds.height > 0 else { return }
         if webView.frame != bounds { webView.frame = bounds }
+        if let preview = cameraPreview {
+            preview.frame = bounds
+            previewLayer?.frame = preview.bounds
+            cameraHint?.frame = CGRect(x: 12, y: max(0, preview.bounds.height - 78),
+                                      width: max(0, preview.bounds.width - 24), height: 44)
+        }
         let origin = geometry.position(x: storedX, y: storedY)
         let start = dragOrigin ?? CGPoint(x: CGFloat(origin.x), y: CGFloat(origin.y))
         let point = geometry.bounded(x: Double(start.x + dragTranslation.x),
@@ -125,7 +219,7 @@ final class BrowserSurfaceView: UIView {
         panel.layoutIfNeeded()
         stack.frame = panel.contentView.bounds.insetBy(dx: 0, dy: expanded ? 4 : 0)
         stack.layoutIfNeeded()
-        divider.frame = CGRect(x: 10, y: stack.frame.minY + stack.bounds.height * 4 / 5,
+        divider.frame = CGRect(x: 10, y: stack.frame.minY + stack.bounds.height * 5 / 6,
                                width: panelWidth - 20, height: 1 / UIScreen.main.scale)
     }
 

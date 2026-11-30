@@ -36,7 +36,7 @@ struct ChatGPTWrapperApp: App {
                 .onChange(of: phase) { value in
                     guard !Self.toolbarUITest else { return }
                     if value == .active { browser.recover() }
-                    else { browser.save() }
+                    else { browser.cancelQuickCamera(); browser.save() }
                 }
         }
     }
@@ -236,6 +236,11 @@ struct WebContainer: UIViewRepresentable {
         surface.back = { [weak browser] in browser?.goBackFromControl() }
         surface.screenshot = { [weak browser] in browser?.captureFromControl() }
         surface.paste = { [weak browser] in browser?.pasteFromControl() }
+        surface.cameraBegin = { [weak browser, weak surface] in
+            guard let surface else { return }
+            browser?.beginQuickCamera(on: surface)
+        }
+        surface.cameraEnd = { [weak browser] capture in browser?.finishQuickCamera(capture: capture) }
         return surface
     }
 
@@ -511,7 +516,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func pasteFromControl() {
-        guard !status.pasting else { return }
+        guard !status.pasting, cameraToken == nil else { return }
         guard let route = Self.route(webView.url), status.failure == nil, !terminated else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return
@@ -528,33 +533,144 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                     UINotificationFeedbackGenerator().notificationOccurred(.error)
                     return
                 }
-                let result: Any = try await withCheckedThrowingContinuation { continuation in
-                    self.webView.callAsyncJavaScript(
-                        """
-                        if (location.origin !== 'https://chatgpt.com' || location.pathname !== path) return 'page-changed';
-                        return window.__chatWrapper?.pasteClipboard(text, files) ?? 'bridge-unavailable';
-                        """,
-                        arguments: ["path": route.path.isEmpty ? "/" : route.path,
-                                    "text": payload.text, "files": payload.files],
-                        in: nil, in: .page
-                    ) { result in continuation.resume(with: result) }
-                }
-                // Paste must never interrupt the composer with a native alert.
-                // A forwarded event is only a handoff; do not claim an upload.
-                switch result as? String {
-                case "ok":
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                case "files-forwarded":
-                    break
-                case "partial":
-                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
-                default:
-                    UINotificationFeedbackGenerator().notificationOccurred(.error)
-                }
+                try await self.deliverClipboardPayload(payload, route: route)
             } catch {
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
         }
+    }
+
+    private func deliverClipboardPayload(_ payload: ClipboardPayload.Payload, route: URL) async throws {
+        guard Self.route(webView.url) == route, !terminated, status.failure == nil else { return }
+        let result: Any = try await withCheckedThrowingContinuation { continuation in
+            webView.callAsyncJavaScript(
+                """
+                if (location.origin !== 'https://chatgpt.com' || location.pathname !== path) return 'page-changed';
+                return window.__chatWrapper?.pasteClipboard(text, files) ?? 'bridge-unavailable';
+                """,
+                arguments: ["path": route.path.isEmpty ? "/" : route.path,
+                            "text": payload.text, "files": payload.files],
+                in: nil, in: .page
+            ) { result in continuation.resume(with: result) }
+        }
+        // Paste must never interrupt the composer with a native alert.
+        // A forwarded event is only a handoff; do not claim an upload.
+        switch result as? String {
+        case "ok":
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        case "files-forwarded":
+            break
+        case "partial":
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        default:
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+        }
+    }
+
+    // The attempt token prevents delayed permission/capture callbacks from
+    // attaching a photo to another chat, or capturing after a cancelled hold.
+    private var cameraToken: UUID?
+    private var cameraRoute: URL?
+    private weak var cameraSurface: BrowserSurfaceView?
+    private var quickCamera: QuickCameraCapture?
+    private var cameraReady = false
+    private var cameraOrientation: AVCaptureVideoOrientation = .portrait
+
+    func beginQuickCamera(on surface: BrowserSurfaceView) {
+        guard cameraToken == nil, !status.pasting, status.failure == nil, !terminated,
+              let route = Self.route(webView.url) else { return }
+        let token = UUID()
+        cameraToken = token
+        cameraRoute = route
+        cameraSurface = surface
+        cameraReady = false
+        switch webView.window?.windowScene?.interfaceOrientation {
+        case .landscapeLeft: cameraOrientation = .landscapeLeft
+        case .landscapeRight: cameraOrientation = .landscapeRight
+        case .portraitUpsideDown: cameraOrientation = .portraitUpsideDown
+        default: cameraOrientation = .portrait
+        }
+        surface.showCameraPreview(session: nil, orientation: cameraOrientation, ready: false)
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") {
+            cameraReady = true
+            surface.showCameraPreview(session: nil, orientation: cameraOrientation, ready: true)
+            return
+        }
+        #endif
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let granted = await self.permission(for: .video)
+            guard self.cameraToken == token else { return }
+            guard granted, UIApplication.shared.applicationState == .active else {
+                self.cancelQuickCamera()
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                return
+            }
+            let camera = QuickCameraCapture()
+            self.quickCamera = camera
+            camera.start(orientation: self.cameraOrientation) { [weak self] ready in
+                guard let self, self.cameraToken == token else { camera.stop(); return }
+                guard ready else { self.cancelQuickCamera(); return }
+                self.cameraReady = true
+                self.cameraSurface?.showCameraPreview(session: camera.session, orientation: self.cameraOrientation, ready: true)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+        }
+    }
+
+    func finishQuickCamera(capture: Bool) {
+        guard let token = cameraToken, let route = cameraRoute else { return }
+        guard capture, cameraReady, Self.route(webView.url) == route,
+              !terminated, status.failure == nil else { cancelQuickCamera(); return }
+        cameraReady = false
+        cameraSurface?.hideCameraPreview()
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") {
+            let data = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).jpegData(withCompressionQuality: 0.9) { ctx in
+                UIColor.red.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+            }
+            completeQuickCamera(data, token: token, route: route)
+            return
+        }
+        #endif
+        guard let camera = quickCamera else { cancelQuickCamera(); return }
+        camera.capture { [weak self] data in
+            self?.completeQuickCamera(data, token: token, route: route)
+        }
+    }
+
+    private func completeQuickCamera(_ data: Data?, token: UUID, route: URL) {
+        guard cameraToken == token else { return }
+        cancelQuickCamera()
+        guard let data, !data.isEmpty, data.count <= ClipboardPayload.maxBytes,
+              Self.route(webView.url) == route, !terminated, status.failure == nil,
+              !status.pasting else {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return
+        }
+        status.pasting = true
+        let payload = ClipboardPayload.Payload(text: "", files: [[
+            "name": "Photo-\(UUID().uuidString.prefix(8)).jpg",
+            "mime": "image/jpeg", "base64": data.base64EncodedString()
+        ]])
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.status.pasting = false }
+            do { try await self.deliverClipboardPayload(payload, route: route) }
+            catch { UINotificationFeedbackGenerator().notificationOccurred(.error) }
+        }
+    }
+
+    func cancelQuickCamera() {
+        cameraToken = nil
+        cameraRoute = nil
+        cameraReady = false
+        cameraSurface?.hideCameraPreview()
+        cameraSurface = nil
+        quickCamera?.stop()
+        quickCamera = nil
     }
 
     func captureFromControl() {
@@ -629,6 +745,28 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         #if DEBUG
         guard !started else { return }
         started = true
+        if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") {
+            let fixture = """
+            <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+            <body style="font:20px -apple-system;padding:16px">
+            <div id="prompt-textarea" contenteditable="true" style="min-height:60px">Keep draft</div>
+            <p id="camera-result">Waiting for camera</p>
+            <input id="upload-photos" type="file" accept="image/*" multiple hidden>
+            <script>
+            let count=0;
+            document.getElementById('upload-photos').addEventListener('change',async e=>{
+              const file=e.target.files[0];
+              const bytes=file?new Uint8Array(await file.arrayBuffer()):[];
+              if(file?.type==='image/jpeg' && bytes[0]===255 && bytes[1]===216 &&
+                 document.getElementById('prompt-textarea').textContent==='Keep draft'){
+                document.getElementById('camera-result').textContent='Camera photo attached '+(++count);
+              }
+            });
+            </script></body></html>
+            """
+            webView.loadHTMLString(fixture, baseURL: home)
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--clipboard-ui-test") {
             let text = NSItemProvider(object: "Native clipboard text" as NSString)
             let image = NSItemProvider()
@@ -812,6 +950,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        cancelQuickCamera()
         stopProgress()
         activeNavigation = nil
         terminated = true
@@ -819,6 +958,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        cancelQuickCamera()
         activeNavigation = navigation
         status.failure = nil
         stopProgress()

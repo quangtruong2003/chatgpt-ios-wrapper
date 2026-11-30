@@ -71,6 +71,30 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertFalse(app.alerts["ChatGPT Web"].exists)
     }
 
+    func testQuickCameraHoldReleaseAttachesPhotoWithoutChangingDraft() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--toolbar-ui-test", "--quick-camera-ui-test"]
+        app.launch()
+        XCTAssertTrue(app.webViews.staticTexts["Waiting for camera"].waitForExistence(timeout: 12))
+        let toggle = app.buttons["toolbar.toggle"]
+        let camera = app.buttons["toolbar.camera"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        if !camera.isHittable { toggle.tap() }
+        XCTAssertTrue(camera.isHittable)
+        camera.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Waiting for camera"].exists)
+        camera.press(forDuration: 1.2)
+        XCTAssertTrue(app.webViews.staticTexts["Camera photo attached 1"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.alerts["ChatGPT Web"].exists)
+        XCTAssertTrue(camera.isHittable)
+        let paste = app.buttons["toolbar.paste"]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: paste)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+        camera.press(forDuration: 1.2)
+        XCTAssertTrue(app.webViews.staticTexts["Camera photo attached 2"].waitForExistence(timeout: 10))
+    }
+
     func testSingleTapExpansionCollapseDragAndPersistence() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

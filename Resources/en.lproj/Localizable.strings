@@ -53,3 +53,8 @@
 "Pasting…" = "Pasting…";
 
 "Files were passed to the web editor. Check that they appear as attachments before sending." = "Files were passed to the web editor. Check that they appear as attachments before sending.";
+
+"Hold to take photo" = "Hold to take photo";
+"Hold to preview; release to attach photo" = "Hold to preview; release to attach photo";
+"Release to attach photo" = "Release to attach photo";
+"Starting camera…" = "Starting camera…";
