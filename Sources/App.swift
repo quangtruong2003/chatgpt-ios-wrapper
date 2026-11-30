@@ -574,6 +574,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private weak var cameraSurface: BrowserSurfaceView?
     private var quickCamera: QuickCameraCapture?
     private var cameraReady = false
+    private var cameraCapturing = false
     private var cameraOrientation: AVCaptureVideoOrientation = .portrait
 
     func beginQuickCamera(on surface: BrowserSurfaceView) {
@@ -584,6 +585,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         cameraRoute = route
         cameraSurface = surface
         cameraReady = false
+        cameraCapturing = false
         switch webView.window?.windowScene?.interfaceOrientation {
         case .landscapeLeft: cameraOrientation = .landscapeLeft
         case .landscapeRight: cameraOrientation = .landscapeRight
@@ -593,8 +595,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         surface.showCameraPreview(session: nil, orientation: cameraOrientation, ready: false)
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") {
-            cameraReady = true
-            surface.showCameraPreview(session: nil, orientation: cameraOrientation, ready: true)
+            // Deterministic simulator fixture; model a cold-start delay.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self, weak surface] in
+                guard let self, self.cameraToken == token else { return }
+                self.cameraReady = true
+                surface?.showCameraPreview(session: nil, orientation: self.cameraOrientation, ready: true)
+            }
             return
         }
         #endif
@@ -609,13 +615,43 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             }
             let camera = QuickCameraCapture()
             self.quickCamera = camera
-            camera.start(orientation: self.cameraOrientation) { [weak self] ready in
-                guard let self, self.cameraToken == token else { camera.stop(); return }
-                guard ready else { self.cancelQuickCamera(); return }
-                self.cameraReady = true
-                self.cameraSurface?.showCameraPreview(session: camera.session, orientation: self.cameraOrientation, ready: true)
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            // Don't let a hung camera service leave the preview blocking the chat.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                guard let self, self.cameraToken == token, !self.cameraReady,
+                      !self.cameraCapturing else { return }
+                self.cancelQuickCamera()
             }
+            camera.start(orientation: self.cameraOrientation, interrupted: { [weak self] in
+                guard let self, self.cameraToken == token else { return }
+                self.cancelQuickCamera()
+            }) { [weak self] running in
+                guard let self, self.cameraToken == token else { camera.stop(); return }
+                guard running else { self.cancelQuickCamera(); return }
+                self.cameraSurface?.showCameraPreview(session: camera.session, orientation: self.cameraOrientation, ready: false)
+                self.waitForCameraPreview(token: token, route: route)
+            }
+        }
+    }
+
+    private func waitForCameraPreview(token: UUID, route: URL) {
+        Task { @MainActor [weak self] in
+            for _ in 0..<40 {
+                guard let self, self.cameraToken == token else { return }
+                guard Self.route(self.webView.url) == route, UIApplication.shared.applicationState == .active else {
+                    self.cancelQuickCamera()
+                    return
+                }
+                if self.cameraSurface?.cameraPreviewIsLive == true {
+                    self.cameraReady = true
+                    self.cameraSurface?.showCameraPreview(session: nil, orientation: self.cameraOrientation, ready: true)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            guard let self, self.cameraToken == token else { return }
+            self.cancelQuickCamera()
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
         }
     }
 
@@ -624,14 +660,17 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard capture, cameraReady, Self.route(webView.url) == route,
               !terminated, status.failure == nil else { cancelQuickCamera(); return }
         cameraReady = false
+        cameraCapturing = true
         cameraSurface?.hideCameraPreview()
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") {
-            let data = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).jpegData(withCompressionQuality: 0.9) { ctx in
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let data = UIGraphicsImageRenderer(size: CGSize(width: 3000, height: 1500), format: format).jpegData(withCompressionQuality: 0.9) { ctx in
                 UIColor.red.setFill()
-                ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+                ctx.fill(CGRect(x: 0, y: 0, width: 3000, height: 1500))
             }
-            completeQuickCamera(data, token: token, route: route)
+            completeQuickCamera(QuickCameraCapture.prepareJPEG(data), token: token, route: route)
             return
         }
         #endif
@@ -645,6 +684,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard cameraToken == token else { return }
         cancelQuickCamera()
         guard let data, !data.isEmpty, data.count <= ClipboardPayload.maxBytes,
+              UIApplication.shared.applicationState == .active,
               Self.route(webView.url) == route, !terminated, status.failure == nil,
               !status.pasting else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -667,6 +707,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         cameraToken = nil
         cameraRoute = nil
         cameraReady = false
+        cameraCapturing = false
         cameraSurface?.hideCameraPreview()
         cameraSurface = nil
         quickCamera?.stop()
@@ -759,7 +800,18 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
               const bytes=file?new Uint8Array(await file.arrayBuffer()):[];
               if(file?.type==='image/jpeg' && bytes[0]===255 && bytes[1]===216 &&
                  document.getElementById('prompt-textarea').textContent==='Keep draft'){
-                document.getElementById('camera-result').textContent='Camera photo attached '+(++count);
+                const image=new Image();
+                const url=URL.createObjectURL(file);
+                image.onload=()=>{
+                  if(image.naturalWidth===2560 && image.naturalHeight===1280){
+                    document.getElementById('camera-result').textContent='Camera photo attached '+(++count);
+                  } else {
+                    document.getElementById('camera-result').textContent='Incorrect JPEG dimensions';
+                  }
+                  URL.revokeObjectURL(url);
+                };
+                image.onerror=()=>{URL.revokeObjectURL(url);document.getElementById('camera-result').textContent='Invalid JPEG'};
+                image.src=url;
               }
             });
             </script></body></html>

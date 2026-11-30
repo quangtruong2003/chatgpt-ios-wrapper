@@ -84,6 +84,13 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertTrue(camera.isHittable)
         camera.tap()
         XCTAssertTrue(app.webViews.staticTexts["Waiting for camera"].exists)
+        // Release before the simulated camera is ready: no attachment.
+        camera.press(forDuration: 0.25)
+        XCTAssertTrue(app.webViews.staticTexts["Waiting for camera"].exists)
+        // Drag well outside the capture zone: explicit cancellation.
+        camera.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.8, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)))
+        XCTAssertTrue(app.webViews.staticTexts["Waiting for camera"].exists)
         camera.press(forDuration: 1.2)
         XCTAssertTrue(app.webViews.staticTexts["Camera photo attached 1"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.alerts["ChatGPT Web"].exists)

@@ -17,6 +17,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     private var cameraHint: UILabel?
     private var cameraButton: UIButton!
     private var cameraHolding = false
+    private var cameraViewport: CGSize?
+    var cameraPreviewIsLive: Bool { previewLayer?.isPreviewing == true }
 
     private let defaults = UserDefaults.standard
     private let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterialDark))
@@ -64,7 +66,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         cameraButton = button("camera.fill", "Hold to take photo", "toolbar.camera") {}
         cameraButton.accessibilityHint = NSLocalizedString("Hold to preview; release to attach photo", comment: "")
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(cameraHold(_:)))
-        hold.minimumPressDuration = 0.20
+        hold.minimumPressDuration = 0.18
+        hold.numberOfTouchesRequired = 1
         hold.allowableMovement = 24
         hold.cancelsTouchesInView = true
         cameraButton.addGestureRecognizer(hold)
@@ -97,7 +100,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         button.accessibilityLabel = NSLocalizedString(label, comment: "")
         button.accessibilityIdentifier = identifier
         button.addAction(UIAction { [weak self] _ in
-            guard let self, self.dragOrigin == nil else { return }
+            guard let self, self.dragOrigin == nil, !self.cameraHolding else { return }
             self.feedback.impactOccurred()
             action()
         }, for: .touchUpInside)
@@ -119,8 +122,10 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         // The camera hold has its own gesture; the other buttons still drag.
-        if gestureRecognizer is UIPanGestureRecognizer,
-           let view = touch.view, view === cameraButton || view.isDescendant(of: cameraButton) { return false }
+        if gestureRecognizer is UIPanGestureRecognizer {
+            if cameraHolding || cameraPreview != nil { return false }
+            if let view = touch.view, view === cameraButton || view.isDescendant(of: cameraButton) { return false }
+        }
         return true
     }
 
@@ -142,7 +147,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             guard cameraHolding else { return }
             cameraHolding = false
             cameraButton.tintColor = .white
-            cameraEnd(recognizer.state == .ended)
+            let point = recognizer.location(in: cameraButton)
+            cameraEnd(recognizer.state == .ended && cameraButton.bounds.insetBy(dx: -40, dy: -40).contains(point))
         default: break
         }
     }
@@ -152,7 +158,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             let preview = UIView()
             preview.backgroundColor = .black
             preview.clipsToBounds = true
-            preview.isUserInteractionEnabled = false
+            // Intentionally block chat touches ONLY during camera preview.
+            preview.isUserInteractionEnabled = true
+            preview.isAccessibilityElement = true
+            preview.accessibilityLabel = NSLocalizedString("Camera preview", comment: "")
+            cameraViewport = bounds.size
             preview.accessibilityIdentifier = "camera.preview"
             let hint = UILabel()
             hint.textAlignment = .center
@@ -175,6 +185,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             previewLayer = layer
         }
         cameraHint?.text = NSLocalizedString(ready ? "Release to attach photo" : "Starting camera…", comment: "")
+        cameraPreview?.accessibilityValue = cameraHint?.text
+        cameraButton.tintColor = ready ? .systemGreen : .systemYellow
         setNeedsLayout()
         layoutIfNeeded()
     }
@@ -185,6 +197,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         cameraPreview?.removeFromSuperview()
         cameraPreview = nil
         cameraHint = nil
+        cameraViewport = nil
         cameraButton.tintColor = .white
     }
 
@@ -203,6 +216,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         super.layoutSubviews()
         guard bounds.width > 0, bounds.height > 0 else { return }
         if webView.frame != bounds { webView.frame = bounds }
+        if let viewport = cameraViewport,
+           abs(viewport.width - bounds.width) > 40 || abs(viewport.height - bounds.height) > 80 {
+            cameraHolding = false
+            cameraEnd(false)
+        }
         if let preview = cameraPreview {
             preview.frame = bounds
             previewLayer?.frame = preview.bounds
@@ -233,6 +251,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             let local = convert(point, to: panel)
             if let hit = panel.hitTest(local, with: event) { return hit }
         }
+        if let preview = cameraPreview { return preview }
         return webView.hitTest(convert(point, to: webView), with: event)
     }
 
