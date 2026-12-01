@@ -65,6 +65,7 @@ final class BrowserStatus: ObservableObject {
     @Published var progress: Double?
     @Published var failure: String?
     @Published var download: DownloadedFile?
+    @Published var showDownloads = false
     @Published var downloadCount = 0
     @Published var downloadProgress: Double?
     @Published var imageLoading = false
@@ -278,6 +279,9 @@ struct BrowserScreen: View {
             .allowsHitTesting(status.isOffline || status.download != nil || status.canCancelDownloads || status.notice != nil)
             }
         }
+        .sheet(isPresented: $status.showDownloads) {
+            DownloadsScreen(browser: browser, latestDownload: status.download?.id)
+        }
     }
 }
 
@@ -370,7 +374,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     let webView: WKWebView
     let status = BrowserStatus()
     private let home = URL(string: "https://chatgpt.com/")!
-    private let defaults = UserDefaults.standard
+    private let session = ConversationSession(defaults: .standard)
     private let scriptBridge = WeakScriptMessageHandler()
     private var composerHidden = false
     weak var toolbarSurface: BrowserSurfaceView?
@@ -382,6 +386,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
     private let networkMonitor = NWPathMonitor()
     private let networkQueue = DispatchQueue(label: "com.quangtruong.chatgptweb.network")
+    private var reconnectPending = false
     private var started = false
     private var terminated = false
     private var restoring: URL?
@@ -391,6 +396,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var forwardObservation: NSKeyValueObservation?
     #if DEBUG
     private var navigationFixtureDirectory: URL?
+    private var downloadsFixtureDirectory: URL?
     #endif
     private var progressTask: DispatchWorkItem?
     private var activeNavigation: WKNavigation?
@@ -406,9 +412,6 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var lastExternalURL: URL?
     private var pendingImageID: String?
     private var lastExternalOpenAt = Date.distantPast
-    private let routeKey = "lastChatGPTRoute"
-    private let scrollKey = "lastChatGPTScroll"
-    private let scrollMapKey = "lastChatGPTScrollMap"
     private var noticeDismissTask: Task<Void, Never>?
     private let tapFeedback = UIImpactFeedbackGenerator(style: .light)
     private let performanceLogger = Logger(subsystem: "com.quangtruong.chatgptweb", category: "Performance")
@@ -532,9 +535,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 self.status.isOffline = offline
                 // Automatically recover from the full-screen failure state when connectivity
                 // returns; never reload an already-loaded live conversation.
-                if wasOffline && !offline && self.status.failure != nil &&
-                    UIApplication.shared.applicationState == .active {
-                    self.retry()
+                if wasOffline && !offline && self.status.failure != nil {
+                    if UIApplication.shared.applicationState == .active {
+                        self.retry()
+                    } else {
+                        self.reconnectPending = true
+                    }
                 }
             }
         }
@@ -546,49 +552,6 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 if abs(next - shown) >= 0.02 { self.status.progress = next }
             }
         }
-    }
-
-    private static func route(_ url: URL?) -> URL? {
-        guard let url, url.scheme == "https", url.host?.lowercased() == "chatgpt.com",
-              var p = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
-        // Save only normal ChatGPT routes, never authentication callbacks or query parameters.
-        guard !p.path.hasPrefix("/auth"), !p.path.hasPrefix("/api"), !p.path.hasPrefix("/login") else { return nil }
-        p.query = nil
-        p.fragment = nil
-        return p.url
-    }
-    private func last() -> URL? { Self.route(defaults.string(forKey: routeKey).flatMap(URL.init(string:))) }
-
-    private struct ScrollRecord: Codable {
-        let path: String
-        var y: Double
-    }
-
-    private func recordScrollOffset(_ y: Double, for path: String) {
-        guard y.isFinite, y >= 0, y <= 10_000_000, !path.isEmpty else { return }
-        var entries = (defaults.data(forKey: scrollMapKey))
-            .flatMap { try? JSONDecoder().decode([ScrollRecord].self, from: $0) } ?? []
-        if let index = entries.firstIndex(where: { $0.path == path }) {
-            if abs(entries[index].y - y) < 1 && index == entries.count - 1 { return }
-            entries.remove(at: index)
-        }
-        entries.append(ScrollRecord(path: path, y: y))
-        if entries.count > 12 {
-            entries.removeFirst(entries.count - 12)
-        }
-        if let encoded = try? JSONEncoder().encode(entries) {
-            defaults.set(encoded, forKey: scrollMapKey)
-        }
-        defaults.set(y, forKey: scrollKey)
-    }
-
-    private func savedScrollOffset(for path: String) -> Double {
-        if let data = defaults.data(forKey: scrollMapKey),
-           let entries = try? JSONDecoder().decode([ScrollRecord].self, from: data),
-           let match = entries.last(where: { $0.path == path }) {
-            return match.y
-        }
-        return defaults.double(forKey: scrollKey)
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -611,11 +574,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 trailingSpace: trailingSpace.doubleValue)
 
         case "scroll":
-            guard let path = body["path"] as? String,
+            guard restoring == nil, let path = body["path"] as? String,
                   let y = body["y"] as? NSNumber,
-                  y.doubleValue.isFinite, y.doubleValue >= 0, y.doubleValue <= 10_000_000,
-                  let current = Self.route(webView.url), current.path == path else { return }
-            recordScrollOffset(y.doubleValue, for: path)
+                  let current = ConversationSession.route(webView.url),
+                  URLComponents(url: current, resolvingAgainstBaseURL: false)?.percentEncodedPath == path else { return }
+            session.record(y.doubleValue, for: current.path)
 
         case "download":
             guard let raw = body["url"] as? String, raw.utf8.count <= 16_384,
@@ -785,14 +748,16 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
             let activity = UIActivityViewController(activityItems: items, applicationActivities: nil)
             if let popover = activity.popoverPresentationController {
-                popover.sourceView = self.webView
-                if let sourceRect, !sourceRect.isEmpty, self.webView.bounds.intersects(sourceRect) {
+                if let sourceRect, !sourceRect.isEmpty, self.webView.bounds.intersects(sourceRect),
+                   self.webView.window === root.view.window, root.presentingViewController == nil {
+                    popover.sourceView = self.webView
                     popover.sourceRect = sourceRect
                     popover.permittedArrowDirections = .any
                 } else {
+                    popover.sourceView = root.view
                     popover.sourceRect = CGRect(
-                        x: self.webView.bounds.midX,
-                        y: self.webView.bounds.midY,
+                        x: root.view.bounds.midX,
+                        y: root.view.bounds.midY,
                         width: 1,
                         height: 1
                     )
@@ -845,7 +810,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     // Attachment operations use a canonical web route, including temporary-chat
     // mode. Do not compare decoded URL.path to an encoded JS pathname.
     private static func attachmentRoute(_ url: URL?) -> URL? {
-        guard let route = Self.route(url),
+        guard let route = ConversationSession.route(url),
               var components = URLComponents(url: route, resolvingAgainstBaseURL: false) else { return nil }
         if components.percentEncodedPath.isEmpty { components.percentEncodedPath = "/" }
         if let url, let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
@@ -1420,6 +1385,18 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         #if DEBUG
         guard !started else { return }
         started = true
+        if ProcessInfo.processInfo.arguments.contains("--downloads-ui-test") {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("downloads-fixture-\(UUID())", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try Data("Report".utf8).write(to: folder.appendingPathComponent("Report.txt"))
+                try Data([0, 1, 2]).write(to: folder.appendingPathComponent("Archive.ipa"))
+                downloadsFixtureDirectory = folder
+            } catch {
+                webView.loadHTMLString("<p>Downloads fixture failed</p>", baseURL: home)
+                return
+            }
+        }
         if ProcessInfo.processInfo.arguments.contains("--navigation-ui-test") {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("navigation-fixture-\(UUID().uuidString)", isDirectory: true)
             do {
@@ -1610,11 +1587,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         Task.detached(priority: .utility) {
             ImagePreviewFile.sweepStaleTemporaryItems()
         }
-        restoring = last()
+        restoring = session.lastRoute
         load(restoring ?? home)
     }
 
     private func load(_ url: URL) {
+        reconnectPending = false
         status.failure = nil
         failedURL = nil
         webView.load(URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 60))
@@ -1627,8 +1605,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         recentTerminations.removeAll()
         terminated = false
-        let url = failedURL ?? Self.route(webView.url) ?? last() ?? home
-        restoring = Self.route(url)
+        let url = failedURL ?? ConversationSession.route(webView.url) ?? session.lastRoute ?? home
+        restoring = ConversationSession.route(url)
         load(url)
     }
 
@@ -1637,43 +1615,45 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         terminated = false
         restoring = nil
         webView.endEditing(true)
-        defaults.removeObject(forKey: scrollKey)
-        defaults.removeObject(forKey: scrollMapKey)
-        defaults.removeObject(forKey: routeKey)
         load(home)
     }
 
     private func remember() {
-        guard let url = Self.route(webView.url) else { return }
-        if defaults.string(forKey: routeKey) != url.absoluteString {
-            defaults.set(url.absoluteString, forKey: routeKey)
-        }
+        guard let url = ConversationSession.route(webView.url) else { return }
+        session.remember(url)
     }
 
     func save() {
         // No reload, no DOM snapshot of chat content, and no expensive scan while scrolling.
         guard !terminated, restoring == nil, !webView.isLoading,
-              let url = Self.route(webView.url) else { return }
+              let url = ConversationSession.route(webView.url) else { return }
         remember()
-        webView.evaluateJavaScript("window.__chatWrapper?.position() ?? window.scrollY") { [weak self] value, _ in
-            guard let self, Self.route(self.webView.url) == url, let n = value as? NSNumber,
-                  n.doubleValue.isFinite else { return }
-            self.recordScrollOffset(n.doubleValue, for: url.path)
+        webView.evaluateJavaScript("window.__chatWrapper ? window.__chatWrapper.position() : window.scrollY") { [weak self] value, _ in
+            guard let self, !self.terminated, self.restoring == nil, !self.webView.isLoading,
+                  ConversationSession.route(self.webView.url) == url, let n = value as? NSNumber else { return }
+            self.session.record(n.doubleValue, for: url.path)
         }
     }
 
     func recover() {
+        if reconnectPending && !status.isOffline {
+            reconnectPending = false
+            if status.failure != nil {
+                retry()
+                return
+            }
+        }
         guard started, terminated else { return }
         terminated = false
         let now = Date()
         recentTerminations = recentTerminations.filter { now.timeIntervalSince($0) < 30 }
         if recentTerminations.count >= 2 {
-            failedURL = last() ?? home
+            failedURL = session.lastRoute ?? home
             status.failure = NSLocalizedString("The web content stopped repeatedly. Try opening it again.", comment: "")
             return
         }
         recentTerminations.append(now)
-        let url = Self.route(webView.url) ?? last() ?? home
+        let url = ConversationSession.route(webView.url) ?? session.lastRoute ?? home
         restoring = url
         load(url)
     }
@@ -1721,14 +1701,15 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         stopProgress()
         webView.scrollView.refreshControl?.endRefreshing()
         remember()
-        guard let url = restoring, Self.route(webView.url) == url else {
+        guard let url = restoring, ConversationSession.route(webView.url) == url else {
             restoring = nil
             return
         }
         restoring = nil
-        let y = savedScrollOffset(for: url.path)
-        guard y.isFinite, y > 0 else { return }
-        webView.evaluateJavaScript("window.__chatWrapper?.restore(\(y))", completionHandler: nil)
+        guard let y = session.offset(for: url.path), y.isFinite, y > 0,
+              let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath else { return }
+        webView.callAsyncJavaScript("window.__chatWrapper?.restore(path, y)",
+                                    arguments: ["path": path, "y": y], in: nil, in: .page, completionHandler: nil)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -1746,7 +1727,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if (err.domain == NSURLErrorDomain && err.code == NSURLErrorCancelled)
             || (err.domain == "WebKitErrorDomain" && err.code == 102) { return }
         failedURL = (err.userInfo[NSURLErrorFailingURLErrorKey] as? URL)
-            .flatMap { Self.internalURL($0) ? $0 : nil } ?? last() ?? home
+            .flatMap { Self.internalURL($0) ? $0 : nil } ?? session.lastRoute ?? home
         status.failure = err.domain == NSURLErrorDomain && err.code == NSURLErrorNotConnectedToInternet
             ? NSLocalizedString("You're offline. Check your connection and try again.", comment: "")
             : NSLocalizedString("The page could not be loaded. Check your connection or try again.", comment: "")
@@ -1896,16 +1877,20 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         updateDownloadStatus()
     }
 
-    func openDownloadedFile(_ file: DownloadedFile) {
+    func openDownloadedFile(_ file: DownloadedFile, browsing: [URL] = []) {
         guard FileManager.default.fileExists(atPath: file.url.path) else {
-            status.download = nil
+            if status.download?.url == file.url { status.download = nil }
             showNotice("Downloaded file is no longer available.", kind: .warning)
             return
         }
         if QLPreviewController.canPreview(file.url as NSURL),
            let root = presenter(), root.viewIfLoaded?.window != nil,
            !(root is QLPreviewController), !root.isBeingDismissed {
-            let preview = NativeImagePreviewController(files: [file.url])
+            let previewable = browsing.filter { QLPreviewController.canPreview($0 as NSURL) }
+            let index = previewable.firstIndex(of: file.url)
+            let preview = NativeImagePreviewController(
+                files: index == nil ? [file.url] : previewable, initialIndex: index ?? 0
+            )
             preview.modalPresentationStyle = .fullScreen
             root.present(preview, animated: true)
             playTapFeedback()
@@ -1924,36 +1909,16 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func openDownloadsHub() {
-        let manager = FileManager.default
-        guard let documents = try? manager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: false) else {
-            showNotice("No downloaded files yet.", kind: .info)
-            return
-        }
-        let folder = documents.appendingPathComponent("Downloads", isDirectory: true)
-        let keys: [URLResourceKey] = [.isRegularFileKey, .contentModificationDateKey]
-        let files = ((try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? [])
-            .compactMap { url -> (url: URL, date: Date)? in
-                guard let values = try? url.resourceValues(forKeys: Set(keys)),
-                      values.isRegularFile == true else { return nil }
-                return (url, values.contentModificationDate ?? .distantPast)
-            }
-            .sorted { $0.date > $1.date }
-            .map(\.url)
-        guard !files.isEmpty else {
-            showNotice("No downloaded files yet.", kind: .info)
-            return
-        }
-        let previewable = files.filter { QLPreviewController.canPreview($0 as NSURL) }
-        if !previewable.isEmpty,
-           let root = presenter(), root.viewIfLoaded?.window != nil,
-           !(root is QLPreviewController), !root.isBeingDismissed {
-            let preview = NativeImagePreviewController(files: previewable)
-            preview.modalPresentationStyle = .fullScreen
-            root.present(preview, animated: true)
-            playTapFeedback()
-            return
-        }
-        presentShareSheet(items: [files[0]])
+        status.showDownloads = true
+    }
+
+    func downloadsDirectory() throws -> URL {
+        #if DEBUG
+        if let downloadsFixtureDirectory { return downloadsFixtureDirectory }
+        #endif
+        let documents = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+                                                   appropriateFor: nil, create: true)
+        return documents.appendingPathComponent("Downloads", isDirectory: true)
     }
 
     private func openSafariSheet(_ url: URL) {
@@ -2132,9 +2097,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard let url = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
         let manager = FileManager.default
         do {
-            let documents = try manager.url(for: .documentDirectory, in: .userDomainMask,
-                                            appropriateFor: nil, create: true)
-            let folder = documents.appendingPathComponent("Downloads", isDirectory: true)
+            let folder = try downloadsDirectory()
             try manager.createDirectory(at: folder, withIntermediateDirectories: true)
             let base = url.deletingPathExtension().lastPathComponent
             let ext = url.pathExtension
@@ -2823,8 +2786,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         try { navigator.canShare = canShareNative; } catch (_) {}
       }
 
-      let scroller = null, touched = false, scrollPath = location.pathname;
-      const touch = () => { touched = true; };
+      let scroller = null, touchedPath = null, scrollPath = location.pathname, pendingScrollRestore = null;
+      const touch = () => {
+        touchedPath = location.pathname;
+        if (pendingScrollRestore?.path === touchedPath) pendingScrollRestore = null;
+      };
       addEventListener('pointerdown', touch, {passive:true, capture:true});
       if (!('PointerEvent' in window)) addEventListener('touchstart', touch, {passive:true, capture:true});
       addEventListener('wheel', touch, {passive:true, capture:true});
@@ -2840,7 +2806,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           return;
         }
         scrollSaveTimer = null;
-        if (scrollPath !== location.pathname) return;
+        if (scrollPath !== location.pathname || pendingScrollRestore?.path === scrollPath) return;
         const el = find();
         const y = el ? el.scrollTop : window.scrollY;
         if (lastSavedPath === scrollPath && lastSavedY === y) return;
@@ -3152,15 +3118,22 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       window.__chatWrapper = {
         pasteText,
         pasteClipboard,
-        position: () => find()?.scrollTop || 0,
-        restore: y => {
-          const path = location.pathname;
+        position: () => pendingScrollRestore?.path === location.pathname ? null : (find()?.scrollTop ?? window.scrollY),
+        restore: (path, y) => {
+          if (path !== location.pathname || path === touchedPath || !Number.isFinite(y) || y <= 0) return;
+          const restore = {path};
+          pendingScrollRestore = restore;
           let attempts = 0;
           const apply = () => {
-            if (touched || path !== location.pathname || attempts++ >= 8) return;
+            if (pendingScrollRestore !== restore) return;
+            if (path !== location.pathname || attempts++ >= 8) {
+              pendingScrollRestore = null;
+              return;
+            }
             const el = find();
             if (el && el.scrollHeight - el.clientHeight >= y - 2) {
               el.scrollTop = y;
+              pendingScrollRestore = null;
               return;
             }
             setTimeout(apply, 300);

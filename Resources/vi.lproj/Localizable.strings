@@ -21,6 +21,10 @@
 "Downloading file…" = "Đang tải tệp…";
 "Download complete" = "Tải xuống hoàn tất";
 "Downloads" = "Tệp đã tải";
+"Done" = "Xong";
+"Search filenames" = "Tìm theo tên tệp";
+"No matching files." = "Không tìm thấy tệp phù hợp.";
+"Could not read downloaded files." = "Không thể đọc danh sách tệp đã tải.";
 "No downloaded files yet." = "Chưa có tệp nào được tải xuống.";
 "Downloaded file is no longer available." = "Tệp đã tải không còn tồn tại.";
 "File downloaded, but could not be saved to Downloads. Open it to save a copy." = "Đã tải tệp nhưng không thể lưu vào Downloads. Hãy mở tệp để lưu bản sao.";

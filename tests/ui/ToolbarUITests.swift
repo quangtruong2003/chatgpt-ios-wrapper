@@ -123,6 +123,33 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [cameraHittable], timeout: 3), .completed)
     }
 
+    func testDownloadsListsAndFindsFilesAcrossFormats() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--toolbar-ui-test", "--downloads-ui-test", "-AppleLanguages", "(en)"]
+        app.launch()
+        requireFixture("Waiting for web tap", in: app)
+
+        let toggle = app.buttons["toolbar.toggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        toggle.press(forDuration: 0.6)
+        let downloads = app.buttons["toolbar.action.downloads"]
+        XCTAssertTrue(downloads.waitForExistence(timeout: 5))
+        downloads.tap()
+        let report = app.buttons["downloads.file.Report.txt"]
+        let archive = app.buttons["downloads.file.Archive.ipa"]
+        XCTAssertTrue(report.waitForExistence(timeout: 8))
+        XCTAssertTrue(archive.exists)
+
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("archive")
+        XCTAssertTrue(archive.exists)
+        let filtered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: report)
+        XCTAssertEqual(XCTWaiter.wait(for: [filtered], timeout: 5), .completed)
+    }
+
     func testClipboardTextImageAndFileThroughRealToolbar() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

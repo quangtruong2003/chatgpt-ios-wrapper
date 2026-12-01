@@ -140,7 +140,11 @@ enum ImagePreviewFile {
                 if manager.fileExists(atPath: destination.path) {
                     let stem = destination.deletingPathExtension().lastPathComponent
                     let ext = destination.pathExtension
-                    destination = folder.appendingPathComponent("\(stem)-\(index + 1)" + (ext.isEmpty ? "" : ".\(ext)"))
+                    var suffix = index + 1
+                    repeat {
+                        destination = folder.appendingPathComponent("\(stem)-\(suffix)" + (ext.isEmpty ? "" : ".\(ext)"))
+                        suffix += 1
+                    } while manager.fileExists(atPath: destination.path)
                 }
                 #if os(iOS)
                 try data.write(to: destination, options: [.atomic, .completeFileProtection])

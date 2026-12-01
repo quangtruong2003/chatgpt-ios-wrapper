@@ -55,6 +55,13 @@ jobs:
             xcode-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}-
       - name: Test web interaction bridge
         run: node tests/download-bridge.test.cjs
+      - name: Test session persistence and download library
+        run: |
+          set -euo pipefail
+          swiftc Sources/ConversationSession.swift tests/ConversationSessionTest.swift -o "$RUNNER_TEMP/conversation-session-test"
+          "$RUNNER_TEMP/conversation-session-test"
+          swiftc Sources/DownloadLibrary.swift tests/DownloadLibraryTest.swift -o "$RUNNER_TEMP/download-library-test"
+          "$RUNNER_TEMP/download-library-test"
       - name: Test native image validation
         run: |
           set -euo pipefail

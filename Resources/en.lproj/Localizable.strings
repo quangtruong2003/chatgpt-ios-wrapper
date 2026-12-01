@@ -21,6 +21,10 @@
 "Downloading file…" = "Downloading file…";
 "Download complete" = "Download complete";
 "Downloads" = "Downloads";
+"Done" = "Done";
+"Search filenames" = "Search filenames";
+"No matching files." = "No matching files.";
+"Could not read downloaded files." = "Could not read downloaded files.";
 "No downloaded files yet." = "No downloaded files yet.";
 "Downloaded file is no longer available." = "Downloaded file is no longer available.";
 "File downloaded, but could not be saved to Downloads. Open it to save a copy." = "File downloaded, but could not be saved to Downloads. Open it to save a copy.";

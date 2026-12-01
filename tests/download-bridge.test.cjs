@@ -247,6 +247,27 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   assert.equal(messages.at(-1).path,'/c/another-chat');
   assert.equal(messages.at(-1).y,90);
 
+  sandbox.getComputedStyle=()=>({overflowY:'auto'});
+  sandbox.document.scrollingElement=main;
+  const bridge=sandbox.window.__chatWrapper;
+  emit('pointerdown',main);
+  bridge.restore('/c/another-chat',240);
+  assert.equal(main.scrollTop,90,'user interaction takes precedence over restoration');
+  sandbox.location.pathname='/c/restored-chat';
+  bridge.restore('/c/another-chat',240);
+  assert.equal(main.scrollTop,90,'a previous route cannot restore onto the current chat');
+  main.scrollHeight=400;
+  main.scrollTop=0;
+  bridge.restore('/c/restored-chat',620);
+  assert.equal(bridge.position(),null,'an unfinished restore does not replace the saved offset');
+  emit('scroll',main);
+  main.scrollHeight=1000;
+  clock+=300;
+  scrollTimers.shift().fn();
+  assert.equal(bridge.position(),620,'restore waits for enough chat content to render');
+  clock+=500;
+  while(scrollTimers.length) scrollTimers.shift().fn();
+
   // OAuth / SSO authorize endpoints must stay inside WKWebView, while non-auth pages on the same domains open externally.
   tap();
   assert.equal(open('https://appleid.apple.com/auth/authorize?client_id=test'),'original');

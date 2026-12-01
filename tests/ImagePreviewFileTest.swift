@@ -89,6 +89,17 @@ struct ImagePreviewFileTest {
         precondition(staged!.urls[0].deletingLastPathComponent() == staged!.folder)
         precondition(staged!.urls[0].lastPathComponent == "report.txt")
         precondition(staged!.urls[1].lastPathComponent == "report-2.txt")
+        let colliding = ImagePreviewFile.stageSharedFiles(
+            ["report.txt", "report-3.txt", "report.txt"].enumerated().map { index, name in
+                .init(name: name, mime: "text/plain", base64: Data([UInt8(index)]).base64EncodedString())
+            }
+        )
+        defer { if let folder = colliding?.folder { try? manager.removeItem(at: folder) } }
+        precondition(colliding != nil)
+        let distinct = colliding!.urls
+        precondition(Set(distinct).count == 3)
+        let contents = try distinct.map { try Data(contentsOf: $0) }
+        precondition(contents == [Data([0]), Data([1]), Data([2])])
         precondition(ImagePreviewFile.stageSharedFiles([
             .init(name: "bad.bin", mime: "application/octet-stream", base64: "%%%")
         ]) == nil)
