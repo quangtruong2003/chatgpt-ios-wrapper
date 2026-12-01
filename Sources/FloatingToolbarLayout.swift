@@ -112,17 +112,32 @@ struct DockedToolbarLayout {
 }
 
 struct DockedComposerSpacing {
+    private struct Viewport: Equatable {
+        let x: CGFloat
+        let y: CGFloat
+        let width: CGFloat
+        let height: CGFloat
+
+        init(_ frame: CGRect) {
+            x = frame.origin.x
+            y = frame.origin.y
+            width = frame.size.width
+            height = frame.size.height
+        }
+    }
+
     private struct Sample {
-        let viewport: CGRect
+        let viewport: Viewport
         let space: Double
     }
 
     private(set) var trailingSpace = 0.0
-    private var viewport: CGRect?
+    private var viewport: Viewport?
     private var samples: [Sample] = []
     private var measuredViewport = false
 
-    mutating func updateViewport(_ viewport: CGRect) {
+    mutating func updateViewport(_ frame: CGRect) {
+        let viewport = Viewport(frame)
         guard viewport != self.viewport else { return }
         self.viewport = viewport
         // Keyboard dismissal can return to a measured viewport while the composer is hidden.
