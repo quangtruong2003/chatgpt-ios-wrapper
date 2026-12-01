@@ -3,6 +3,12 @@
 "Open ChatGPT home" = "Open ChatGPT home";
 "No internet connection" = "No internet connection";
 "Retry" = "Retry";
+"OK" = "OK";
+"Cancel" = "Cancel";
+"Share" = "Share";
+"Open" = "Open";
+"Dismiss" = "Dismiss";
+
 "The web content stopped repeatedly. Try opening it again." = "The web content stopped repeatedly. Try opening it again.";
 "You're offline. Check your connection and try again." = "You're offline. Check your connection and try again.";
 "The page could not be loaded. Check your connection or try again." = "The page could not be loaded. Check your connection or try again.";
@@ -14,88 +20,26 @@
 
 "Downloading file…" = "Downloading file…";
 "Download complete" = "Download complete";
-"Open" = "Open";
-"Dismiss" = "Dismiss";
+"Downloads" = "Downloads";
+"No downloaded files yet." = "No downloaded files yet.";
 "Downloaded file is no longer available." = "Downloaded file is no longer available.";
 "File downloaded, but could not be saved to Downloads. Open it to save a copy." = "File downloaded, but could not be saved to Downloads. Open it to save a copy.";
-
-"Reload page" = "Reload page";
-"Drag to move; tap to reload" = "Drag to move; tap to reload";
+"Cancel downloads" = "Cancel downloads";
 
 "Opening image…" = "Opening image…";
 "Unable to preview this image." = "Unable to preview this image.";
 
+"Reload page" = "Reload page";
 "Go back" = "Go back";
+"Go forward" = "Go forward";
+"Find on page" = "Find on page";
 "Capture screenshot" = "Capture screenshot";
+"Unable to capture screenshot." = "Unable to capture screenshot.";
 "Collapse toolbar" = "Collapse toolbar";
 "Expand toolbar" = "Expand toolbar";
-"Unable to capture screenshot." = "Unable to capture screenshot.";
-
-"Paste text" = "Paste text";
-"Unable to paste into the message field." = "Unable to paste into the message field.";
-"Clipboard has no text." = "Clipboard has no text.";
-"Clipboard text is too large." = "Clipboard text is too large.";
-
-"Unavailable" = "Unavailable";
-
 "Expanded" = "Expanded";
 "Collapsed" = "Collapsed";
 
-"Paste" = "Paste";
-"Page changed. Paste again in the intended chat." = "Page changed. Paste again in the intended chat.";
-"Some clipboard content could not be pasted." = "Some clipboard content could not be pasted.";
-"ChatGPT did not accept these attachments. Use the attachment menu." = "ChatGPT did not accept these attachments. Use the attachment menu.";
-"Clipboard exceeds the paste limit (16 MB of files or 1 MB of text). Use the attachment menu for larger files." = "Clipboard exceeds the paste limit (16 MB of files or 1 MB of text). Use the attachment menu for larger files.";
-"Clipboard is empty or paste access was denied." = "Clipboard is empty or paste access was denied.";
-"Clipboard content could not be read or pasted." = "Clipboard content could not be read or pasted.";
-
-"Cancel downloads" = "Cancel downloads";
-"Pasting…" = "Pasting…";
-
-"Files were passed to the web editor. Check that they appear as attachments before sending." = "Files were passed to the web editor. Check that they appear as attachments before sending.";
-
-"Hold to take photo" = "Hold to take photo";
-"Hold to preview; release to attach photo" = "Hold to preview; release to attach photo";
-"Release to attach photo" = "Release to attach photo";
-"Starting camera…" = "Starting camera…";
-
-"Camera preview" = "Camera preview";
-
-"Go forward" = "Go forward";
-
-"Slide up to zoom · Release to capture" = "Slide up to zoom · Release to capture";
-"Slide down to zoom · Release to capture" = "Slide down to zoom · Release to capture";
-"Tap to paste all; hold and slide to select" = "Tap to paste all; hold and slide to select";
-"Clipboard" = "Clipboard";
-"Image" = "Image";
-"File" = "File";
-"Link" = "Link";
-"Text" = "Text";
-
-"Slide to zoom · Release to capture" = "Slide to zoom · Release to capture";
-"Use actions to zoom, capture, or cancel" = "Use actions to zoom, capture, or cancel";
-"Camera status" = "Camera status";
-"Zoom level" = "Zoom level";
-"Take photo" = "Take photo";
-"Open camera preview" = "Open camera preview";
-"Quick camera" = "Quick camera";
-"Cancel camera" = "Cancel camera";
-"Cancel clipboard selection" = "Cancel clipboard selection";
-"Tap to paste all; hold and slide to select; use actions to choose one item" = "Tap to paste all; hold and slide to select; use actions to choose one item";
-"Hold to preview; release to attach photo; use actions for camera controls" = "Hold to preview; release to attach photo; use actions for camera controls";
-"Capture photo" = "Capture photo";
-"Zoom in" = "Zoom in";
-"Zoom out" = "Zoom out";
-"Choose clipboard item" = "Choose clipboard item";
-"Pastes only this clipboard item" = "Pastes only this clipboard item";
-"Shows or hides the toolbar actions" = "Shows or hides the toolbar actions";
-"Reloads the current page" = "Reloads the current page";
-"Captures the visible page and opens sharing" = "Captures the visible page and opens sharing";
-"Navigates to the previous page" = "Navigates to the previous page";
-"Navigates to the next page" = "Navigates to the next page";
-
-"Cancel" = "Cancel";
-"Slide sideways to cancel" = "Slide sideways to cancel";
 "Toolbar layout" = "Toolbar layout";
 "Floating toolbar" = "Floating toolbar";
 "Docked toolbar" = "Docked toolbar";
@@ -105,12 +49,40 @@
 "Visible" = "Visible";
 "Hidden" = "Hidden";
 
+"Paste" = "Paste";
+"Pasting…" = "Pasting…";
+"Clipboard" = "Clipboard";
+"Image" = "Image";
+"File" = "File";
+"Link" = "Link";
+"Text" = "Text";
+"Choose clipboard item" = "Choose clipboard item";
+"Cancel clipboard selection" = "Cancel clipboard selection";
+"Pastes only this clipboard item" = "Pastes only this clipboard item";
+"Unable to paste into the message field." = "Unable to paste into the message field.";
+"Page changed. Paste again in the intended chat." = "Page changed. Paste again in the intended chat.";
+"Some clipboard content could not be pasted." = "Some clipboard content could not be pasted.";
+"ChatGPT did not accept these attachments. Use the attachment menu." = "ChatGPT did not accept these attachments. Use the attachment menu.";
+"Clipboard exceeds the paste limit (16 MB of files or 1 MB of text). Use the attachment menu for larger files." = "Clipboard exceeds the paste limit (16 MB of files or 1 MB of text). Use the attachment menu for larger files.";
+"Clipboard is empty or paste access was denied." = "Clipboard is empty or paste access was denied.";
+"Clipboard content could not be read or pasted." = "Clipboard content could not be read or pasted.";
+
+"Quick camera" = "Quick camera";
+"Open camera preview" = "Open camera preview";
+"Capture photo" = "Capture photo";
+"Cancel camera" = "Cancel camera";
 "Release to cancel" = "Release to cancel";
-"Slide back to continue" = "Slide back to continue";
-"Slide left to cancel" = "Slide left to cancel";
-"Slide right to cancel" = "Slide right to cancel";
+"Zoom in" = "Zoom in";
+"Zoom out" = "Zoom out";
 "Wide" = "Wide";
 "Ultra Wide" = "Ultra Wide";
 "Telephoto" = "Telephoto";
 "Camera is still switching or no frame is available. Hold briefly and try again." = "Camera is still switching or no frame is available. Hold briefly and try again.";
-"Wide (native crop)" = "Wide (native crop)";
+
+"Shows or hides the toolbar actions" = "Shows or hides the toolbar actions";
+"Reloads the current page" = "Reloads the current page";
+"Captures the visible page and opens sharing" = "Captures the visible page and opens sharing";
+"Navigates to the previous page" = "Navigates to the previous page";
+"Navigates to the next page" = "Navigates to the next page";
+"Tap to paste all; hold and slide to select; use actions to choose one item" = "Tap to paste all; hold and slide to select; use actions to choose one item";
+"Hold to preview; release to attach photo; use actions for camera controls" = "Hold to preview; release to attach photo; use actions for camera controls";

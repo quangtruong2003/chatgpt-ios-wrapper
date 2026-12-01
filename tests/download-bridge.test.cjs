@@ -246,5 +246,147 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   scrollTimers.shift().fn();
   assert.equal(messages.at(-1).path,'/c/another-chat');
   assert.equal(messages.at(-1).y,90);
-  console.log('Download, links, image preview, copy/share, composer focus, haptic and paste regression checks: PASS');
+
+  // OAuth / SSO authorize endpoints must stay inside WKWebView, while non-auth pages on the same domains open externally.
+  tap();
+  assert.equal(open('https://appleid.apple.com/auth/authorize?client_id=test'),'original');
+  assert.equal(open('https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=test'),'original');
+  assert.equal(open('https://accounts.google.com/o/oauth2/v2/auth?client_id=test'),'original');
+  assert.equal(open('https://www.google.com/search?q=swift'),null);
+  assert.equal(messages.at(-1).type,'openURL');
+  assert.equal(open('https://appleid.apple.com/'),null);
+  assert.equal(messages.at(-1).type,'openURL');
+
+  // Data-URL conversation images should preview directly without issuing a network/CSP fetch.
+  const fetchBeforeDataImage = fetchCalls;
+  const dataImage = new MockImage('data:image/png;base64,' + png64);
+  assert.equal(click(dataImage).defaultPrevented, true);
+  assert.equal(messages.at(-2).type, 'imageLoading');
+  assert.equal(fetchCalls, fetchBeforeDataImage, 'data URL preview must not call fetch');
+  assert.equal(messages.at(-1).type, 'imagePreview');
+  assert.equal(messages.at(-1).base64, png64);
+
+  // Rich HTML + plain text ClipboardItem preserves both representations; HTML-only falls back via DOMParser.
+  await sandbox.navigator.clipboard.write([{
+    types: ['text/plain', 'text/html'],
+    getType: async t => ({ text: async () => t === 'text/html' ? '<b>Bold</b>' : 'Bold' })
+  }]);
+  assert.equal(messages.at(-1).type, 'copy');
+  assert.equal(messages.at(-1).text, 'Bold');
+  assert.equal(messages.at(-1).html, '<b>Bold</b>');
+
+  sandbox.DOMParser = class {
+    parseFromString(html) { return { body: { textContent: html.replace(/<[^>]+>/g, '') } }; }
+  };
+  await sandbox.navigator.clipboard.write([{
+    types: ['text/html'],
+    getType: async () => ({ text: async () => '<p>Table cell</p>' })
+  }]);
+  assert.equal(messages.at(-1).type, 'copy');
+  assert.equal(messages.at(-1).text, 'Table cell');
+  assert.equal(messages.at(-1).html, '<p>Table cell</p>');
+
+  // Web Share API with files enforces user activation and size bounds.
+  const shareFile = { name: 'chart.png', type: 'image/png', size: 68 };
+  assert.equal(sandbox.navigator.canShare({ files: [shareFile] }), true);
+  assert.equal(sandbox.navigator.canShare({ files: [{ name: 'huge.bin', type: 'application/octet-stream', size: 20 * 1024 * 1024 }] }), false);
+  clock += 5000;
+  await assert.rejects(() => sandbox.navigator.share({ files: [shareFile], title: 'Chart' }));
+  tap();
+  await sandbox.navigator.share({ files: [shareFile], text: 'Analysis' });
+  assert.equal(messages.at(-1).type, 'share');
+  assert.equal(messages.at(-1).text, 'Analysis');
+  assert.equal(messages.at(-1).files.length, 1);
+  assert.equal(messages.at(-1).files[0].name, 'chart.png');
+  assert.equal(messages.at(-1).files[0].base64, png64);
+
+  // Focused secondary editor (e.g. inline message edit) must win over an unfocused #prompt-textarea.
+  const inlineEditor = new MockHTMLElement('inline', main);
+  Object.assign(inlineEditor, {
+    isConnected: true, disabled: false, readOnly: false, isContentEditable: false, tagName: 'TEXTAREA',
+    value: 'Original turn', selectionStart: 9, selectionEnd: 13,
+    getAttribute: () => null,
+    getClientRects: () => [{ width: 200, height: 40 }],
+    matches: sel => sel.includes('form textarea'),
+    setSelectionRange(s, e) { this.selectionStart = s; this.selectionEnd = e; },
+    setRangeText(t, s, e) { this.value = this.value.slice(0, s) + t + this.value.slice(e); },
+    dispatchEvent: () => true
+  });
+  Object.assign(editor, {
+    isConnected: true, disabled: false, readOnly: false, isContentEditable: false, tagName: 'TEXTAREA',
+    value: 'Bottom draft', selectionStart: 0, selectionEnd: 0,
+    getAttribute: () => null,
+    getClientRects: () => [{ width: 200, height: 40 }]
+  });
+  nativeInsert = false;
+  sandbox.document.activeElement = inlineEditor;
+  sandbox.document.querySelectorAll = sel => {
+    if (sel.includes('#prompt-textarea')) return [editor];
+    if (sel.includes('form textarea')) return [inlineEditor];
+    return [];
+  };
+  assert.equal(paste('edit'), true);
+  assert.equal(inlineEditor.value, 'Original edit', 'focused inline editor receives paste');
+  assert.equal(editor.value, 'Bottom draft', 'bottom composer draft remains untouched');
+
+  // Verify 100% zero-waste localization parity across Swift sources and .strings bundles.
+  const parseStrings = filePath => {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const map = new Map();
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const m = trimmed.match(/^"((?:\\.|[^"\\])*)"\s*=\s*"((?:\\.|[^"\\])*)"\s*;$/);
+      assert.ok(m, `Invalid .strings syntax in ${filePath}: ${line}`);
+      assert.ok(!map.has(m[1]), `Duplicate localization key in ${filePath}: ${m[1]}`);
+      assert.ok(m[2].length > 0, `Empty translation in ${filePath}: ${m[1]}`);
+      map.set(m[1], m[2]);
+    }
+    return map;
+  };
+  const enStrings = parseStrings('Resources/en.lproj/Localizable.strings');
+  const viStrings = parseStrings('Resources/vi.lproj/Localizable.strings');
+  const enPlist = parseStrings('Resources/en.lproj/InfoPlist.strings');
+  const viPlist = parseStrings('Resources/vi.lproj/InfoPlist.strings');
+  for (const plistKey of ['NSMicrophoneUsageDescription', 'NSCameraUsageDescription', 'NSPhotoLibraryAddUsageDescription']) {
+    assert.ok(enPlist.has(plistKey), `Missing ${plistKey} in en InfoPlist.strings`);
+    assert.ok(viPlist.has(plistKey), `Missing ${plistKey} in vi InfoPlist.strings`);
+  }
+  const projectYml = fs.readFileSync('project.yml', 'utf8');
+  assert.ok(projectYml.includes('INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription'), 'project.yml must declare NSPhotoLibraryAddUsageDescription');
+
+  const referencedKeys = new Set(['Image', 'File', 'Link', 'Text']);
+  for (const file of fs.readdirSync('Sources').filter(f => f.endsWith('.swift'))) {
+    const code = fs.readFileSync('Sources/' + file, 'utf8');
+    for (const m of code.matchAll(/NSLocalizedString\("([^"]+)"/g)) referencedKeys.add(m[1]);
+    for (const m of code.matchAll(/showNotice\("([^"]+)"/g)) referencedKeys.add(m[1]);
+    for (const m of code.matchAll(/button\("[^"]+",\s*"([^"]+)"/g)) referencedKeys.add(m[1]);
+    for (const m of code.matchAll(/titleKey:\s*"([^"]+)"/g)) referencedKeys.add(m[1]);
+    for (const m of code.matchAll(/\(\.[a-zA-Z]+,\s*"([^"]+)",\s*"[^"]+",\s*"toolbar\./g)) referencedKeys.add(m[1]);
+    for (const m of code.matchAll(/return "(Wide|Ultra Wide|Telephoto)"/g)) referencedKeys.add(m[1]);
+    for (const m of code.matchAll(/NSLocalizedString\(pasting \? "([^"]+)" : "([^"]+)"/g)) {
+      referencedKeys.add(m[1]); referencedKeys.add(m[2]);
+    }
+    for (const m of code.matchAll(/NSLocalizedString\(docked \? \(composerHidden \? "([^"]+)" : "([^"]+)"\) : \(expanded \? "([^"]+)" : "([^"]+)"\)/g)) {
+      referencedKeys.add(m[1]); referencedKeys.add(m[2]); referencedKeys.add(m[3]); referencedKeys.add(m[4]);
+    }
+    for (const m of code.matchAll(/NSLocalizedString\(expanded \? "([^"]+)" : "([^"]+)"/g)) {
+      referencedKeys.add(m[1]); referencedKeys.add(m[2]);
+    }
+    for (const m of code.matchAll(/titleKey:\s*composerHidden\s*\?\s*"([^"]+)"\s*:\s*"([^"]+)"/g)) {
+      referencedKeys.add(m[1]); referencedKeys.add(m[2]);
+    }
+  }
+  for (const key of referencedKeys) {
+    assert.ok(enStrings.has(key), `Missing key in en Localizable.strings: ${key}`);
+    assert.ok(viStrings.has(key), `Missing key in vi Localizable.strings: ${key}`);
+  }
+  for (const key of enStrings.keys()) {
+    assert.ok(referencedKeys.has(key), `Unused dead key in en Localizable.strings: ${key}`);
+  }
+  for (const key of viStrings.keys()) {
+    assert.ok(referencedKeys.has(key), `Unused dead key in vi Localizable.strings: ${key}`);
+  }
+
+  console.log('Download, links, OAuth, image preview, rich copy/share, focused paste, scroll & localization parity checks: PASS');
 })().catch(error => {console.error(error); process.exitCode = 1;});

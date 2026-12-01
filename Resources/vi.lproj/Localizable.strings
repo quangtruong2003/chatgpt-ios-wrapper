@@ -3,6 +3,12 @@
 "Open ChatGPT home" = "Mở trang chủ ChatGPT";
 "No internet connection" = "Không có kết nối Internet";
 "Retry" = "Thử lại";
+"OK" = "OK";
+"Cancel" = "Hủy";
+"Share" = "Chia sẻ";
+"Open" = "Mở";
+"Dismiss" = "Đóng";
+
 "The web content stopped repeatedly. Try opening it again." = "Nội dung web liên tục gặp sự cố. Hãy thử mở lại.";
 "You're offline. Check your connection and try again." = "Bạn đang ngoại tuyến. Hãy kiểm tra kết nối rồi thử lại.";
 "The page could not be loaded. Check your connection or try again." = "Không thể tải trang. Hãy kiểm tra kết nối hoặc thử lại.";
@@ -14,34 +20,46 @@
 
 "Downloading file…" = "Đang tải tệp…";
 "Download complete" = "Tải xuống hoàn tất";
-"Open" = "Mở";
-"Dismiss" = "Đóng";
+"Downloads" = "Tệp đã tải";
+"No downloaded files yet." = "Chưa có tệp nào được tải xuống.";
 "Downloaded file is no longer available." = "Tệp đã tải không còn tồn tại.";
 "File downloaded, but could not be saved to Downloads. Open it to save a copy." = "Đã tải tệp nhưng không thể lưu vào Downloads. Hãy mở tệp để lưu bản sao.";
-
-"Reload page" = "Tải lại trang";
-"Drag to move; tap to reload" = "Kéo để di chuyển; chạm để tải lại";
+"Cancel downloads" = "Hủy tải xuống";
 
 "Opening image…" = "Đang mở ảnh…";
 "Unable to preview this image." = "Không thể xem trước ảnh này.";
 
+"Reload page" = "Tải lại trang";
 "Go back" = "Quay lại";
+"Go forward" = "Tiến tới";
+"Find on page" = "Tìm trên trang";
 "Capture screenshot" = "Chụp màn hình";
+"Unable to capture screenshot." = "Không thể chụp màn hình.";
 "Collapse toolbar" = "Thu gọn thanh công cụ";
 "Expand toolbar" = "Mở thanh công cụ";
-"Unable to capture screenshot." = "Không thể chụp màn hình.";
-
-"Paste text" = "Dán văn bản";
-"Unable to paste into the message field." = "Không thể dán vào ô nhập tin nhắn.";
-"Clipboard has no text." = "Clipboard không có văn bản.";
-"Clipboard text is too large." = "Văn bản trong clipboard quá dài.";
-
-"Unavailable" = "Không khả dụng";
-
 "Expanded" = "Đã mở rộng";
 "Collapsed" = "Đã thu gọn";
 
+"Toolbar layout" = "Kiểu thanh công cụ";
+"Floating toolbar" = "Thanh công cụ nổi";
+"Docked toolbar" = "Thanh công cụ cố định";
+"Hold to choose toolbar layout" = "Nhấn giữ để mở tùy chọn thanh công cụ";
+"Show composer" = "Hiện ô nhập";
+"Hide composer" = "Ẩn ô nhập";
+"Visible" = "Đang hiện";
+"Hidden" = "Đang ẩn";
+
 "Paste" = "Dán nội dung";
+"Pasting…" = "Đang dán…";
+"Clipboard" = "Clipboard";
+"Image" = "Ảnh";
+"File" = "Tệp";
+"Link" = "Liên kết";
+"Text" = "Văn bản";
+"Choose clipboard item" = "Chọn mục trong clipboard";
+"Cancel clipboard selection" = "Hủy chọn mục clipboard";
+"Pastes only this clipboard item" = "Chỉ dán mục clipboard này";
+"Unable to paste into the message field." = "Không thể dán vào ô nhập tin nhắn.";
 "Page changed. Paste again in the intended chat." = "Trang đã thay đổi. Hãy dán lại trong cuộc trò chuyện mong muốn.";
 "Some clipboard content could not be pasted." = "Một phần nội dung clipboard không thể dán.";
 "ChatGPT did not accept these attachments. Use the attachment menu." = "ChatGPT không nhận các tệp này. Hãy dùng menu đính kèm.";
@@ -49,68 +67,22 @@
 "Clipboard is empty or paste access was denied." = "Clipboard trống hoặc chưa được cấp quyền dán.";
 "Clipboard content could not be read or pasted." = "Không thể đọc hoặc dán nội dung clipboard.";
 
-"Cancel downloads" = "Hủy tải xuống";
-"Pasting…" = "Đang dán…";
-
-"Files were passed to the web editor. Check that they appear as attachments before sending." = "Đã chuyển tệp vào trình soạn thảo web. Hãy kiểm tra tệp xuất hiện trong phần đính kèm trước khi gửi.";
-
-"Hold to take photo" = "Giữ để chụp ảnh";
-"Hold to preview; release to attach photo" = "Giữ để xem trước; thả để đính kèm ảnh";
-"Release to attach photo" = "Thả để đính kèm ảnh";
-"Starting camera…" = "Đang mở camera…";
-
-"Camera preview" = "Xem trước camera";
-
-"Go forward" = "Tiến tới";
-
-"Slide up to zoom · Release to capture" = "Vuốt lên để zoom · Thả để chụp";
-"Slide down to zoom · Release to capture" = "Vuốt xuống để zoom · Thả để chụp";
-"Tap to paste all; hold and slide to select" = "Chạm để dán tất cả; giữ và rê để chọn";
-"Clipboard" = "Clipboard";
-"Image" = "Ảnh";
-"File" = "Tệp";
-"Link" = "Liên kết";
-"Text" = "Văn bản";
-
-"Slide to zoom · Release to capture" = "Vuốt để thu phóng · Thả để chụp";
-"Use actions to zoom, capture, or cancel" = "Dùng menu thao tác để thu phóng, chụp hoặc hủy";
-"Camera status" = "Trạng thái camera";
-"Zoom level" = "Mức thu phóng";
-"Take photo" = "Chụp ảnh";
-"Open camera preview" = "Mở xem trước camera";
 "Quick camera" = "Camera nhanh";
-"Cancel camera" = "Đóng camera";
-"Cancel clipboard selection" = "Hủy chọn mục clipboard";
-"Tap to paste all; hold and slide to select; use actions to choose one item" = "Chạm để dán tất cả; giữ và rê để chọn; dùng menu thao tác để chọn một mục";
-"Hold to preview; release to attach photo; use actions for camera controls" = "Giữ để xem trước, thả để đính kèm ảnh; dùng menu thao tác để điều khiển camera";
+"Open camera preview" = "Mở xem trước camera";
 "Capture photo" = "Chụp ảnh";
+"Cancel camera" = "Đóng camera";
+"Release to cancel" = "Thả để hủy";
 "Zoom in" = "Phóng to";
 "Zoom out" = "Thu nhỏ";
-"Choose clipboard item" = "Chọn mục trong clipboard";
-"Pastes only this clipboard item" = "Chỉ dán mục clipboard này";
+"Wide" = "Góc rộng";
+"Ultra Wide" = "Siêu rộng";
+"Telephoto" = "Tele";
+"Camera is still switching or no frame is available. Hold briefly and try again." = "Camera đang chuyển ống kính hoặc chưa có khung hình. Hãy giữ thêm một chút rồi thử lại.";
+
 "Shows or hides the toolbar actions" = "Hiện hoặc ẩn các thao tác trên thanh công cụ";
 "Reloads the current page" = "Tải lại trang hiện tại";
 "Captures the visible page and opens sharing" = "Chụp nội dung đang hiển thị và mở bảng chia sẻ";
 "Navigates to the previous page" = "Đi tới trang trước";
 "Navigates to the next page" = "Đi tới trang tiếp theo";
-
-"Cancel" = "Hủy";
-"Slide sideways to cancel" = "Rê ngang để hủy";
-"Toolbar layout" = "Kiểu thanh công cụ";
-"Floating toolbar" = "Thanh công cụ nổi";
-"Docked toolbar" = "Thanh công cụ cố định";
-"Hold to choose toolbar layout" = "Nhấn giữ để chọn kiểu thanh công cụ";
-"Show composer" = "Hiện ô nhập";
-"Hide composer" = "Ẩn ô nhập";
-"Visible" = "Đang hiện";
-"Hidden" = "Đang ẩn";
-
-"Release to cancel" = "Thả để hủy";
-"Slide back to continue" = "Rê trở lại để tiếp tục";
-"Slide left to cancel" = "Vuốt sang trái để hủy";
-"Slide right to cancel" = "Vuốt sang phải để hủy";
-"Wide" = "Góc rộng";
-"Ultra Wide" = "Siêu rộng";
-"Telephoto" = "Tele";
-"Camera is still switching or no frame is available. Hold briefly and try again." = "Camera đang chuyển ống kính hoặc chưa có khung hình. Hãy giữ thêm một chút rồi thử lại.";
-"Wide (native crop)" = "Góc rộng (crop gốc)";
+"Tap to paste all; hold and slide to select; use actions to choose one item" = "Chạm để dán tất cả; giữ và rê để chọn; dùng menu thao tác để chọn một mục";
+"Hold to preview; release to attach photo; use actions for camera controls" = "Giữ để xem trước, thả để đính kèm ảnh; dùng menu thao tác để điều khiển camera";

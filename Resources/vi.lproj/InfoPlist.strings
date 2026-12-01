@@ -1,0 +1,3 @@
+"NSMicrophoneUsageDescription" = "Cho phép trò chuyện bằng giọng nói khi bạn bật micro.";
+"NSCameraUsageDescription" = "Cho phép chụp ảnh nhanh để đính kèm vào cuộc trò chuyện.";
+"NSPhotoLibraryAddUsageDescription" = "Cho phép lưu ảnh chụp màn hình và ảnh chia sẻ vào Thư viện ảnh khi bạn chọn Lưu ảnh.";

@@ -214,3 +214,57 @@ struct ClipboardPickerLayout {
         y = max(minimumY, min(maximumY, anchorY-safeHeaderHeight-safeRowHeight/2))
     }
 }
+
+/// Positions the toolbar quick-actions / layout menu beside a floating capsule or
+/// above/below a docked bar, clamping height so cramped keyboard viewports scroll
+/// instead of silently failing to open.
+struct ToolbarPopupLayout {
+    let x: Double, y: Double, width: Double, height: Double
+
+    init(viewWidth: Double, viewHeight: Double,
+         panelMinX: Double, panelMinY: Double, panelMaxX: Double, panelMaxY: Double,
+         anchorX: Double, anchorY: Double,
+         preferredWidth: Double = 236, preferredHeight: Double,
+         docked: Bool,
+         safeAreaTop: Double = 0, safeAreaBottom: Double = 0,
+         safeAreaLeft: Double = 0, safeAreaRight: Double = 0) {
+        let margin = 8.0, gap = 8.0
+        let topInset = safeAreaTop.isFinite ? max(0, safeAreaTop) : 0
+        let bottomInset = safeAreaBottom.isFinite ? max(0, safeAreaBottom) : 0
+        let leftInset = safeAreaLeft.isFinite ? max(0, safeAreaLeft) : 0
+        let rightInset = safeAreaRight.isFinite ? max(0, safeAreaRight) : 0
+        let minX = leftInset + margin
+        let maxX = max(minX, (viewWidth.isFinite ? viewWidth : 0) - rightInset - margin)
+        let minY = topInset + margin
+        let maxY = max(minY, (viewHeight.isFinite ? viewHeight : 0) - bottomInset - margin)
+        let safePreferredWidth = preferredWidth.isFinite ? max(150, preferredWidth) : 236
+        let safePreferredHeight = preferredHeight.isFinite ? max(64, preferredHeight) : 120
+        let leftSpace = panelMinX - gap - minX
+        let rightSpace = maxX - (panelMaxX + gap)
+
+        if !docked, max(leftSpace, rightSpace) >= 168 {
+            width = min(safePreferredWidth, max(leftSpace, rightSpace))
+            height = min(safePreferredHeight, max(0, maxY - minY))
+            x = leftSpace >= rightSpace ? panelMinX - gap - width : panelMaxX + gap
+            let safeAnchorY = anchorY.isFinite ? anchorY : (minY + maxY) / 2
+            y = max(minY, min(max(minY, maxY - height), safeAnchorY - height / 2))
+            return
+        }
+
+        width = min(safePreferredWidth, max(0, maxX - minX))
+        let safeAnchorX = anchorX.isFinite ? anchorX : (minX + maxX) / 2
+        x = max(minX, min(max(minX, maxX - width), safeAnchorX - width / 2))
+        let aboveSpace = panelMinY - gap - minY
+        let belowSpace = maxY - (panelMaxY + gap)
+        if aboveSpace >= safePreferredHeight || (aboveSpace >= belowSpace && aboveSpace >= 84) {
+            height = min(safePreferredHeight, max(0, aboveSpace))
+            y = max(minY, panelMinY - gap - height)
+        } else if belowSpace >= 84 {
+            height = min(safePreferredHeight, max(0, belowSpace))
+            y = min(maxY - height, panelMaxY + gap)
+        } else {
+            height = min(safePreferredHeight, max(0, maxY - minY))
+            y = max(minY, min(max(minY, maxY - height), (minY + maxY - height) / 2))
+        }
+    }
+}

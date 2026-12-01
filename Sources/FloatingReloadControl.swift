@@ -12,14 +12,32 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     var forward: () -> Void = {}
     var screenshot: () -> Void = {}
     var paste: () -> Void = {}
+    var findOnPage: () -> Void = {}
+    var openDownloads: () -> Void = {}
+    var openHome: () -> Void = {}
     var cameraBegin: () -> Bool = { false }
     var cameraEnd: (Bool) -> Void = { _ in }
     var cameraZoom: (CGFloat) -> Void = { _ in }
     var composerVisibilityChanged: (Bool) -> Void = { _ in }
+    var screenshotAnchorRect: CGRect {
+        guard actionButtons.indices.contains(2) else {
+            return CGRect(x: webView.bounds.midX, y: webView.bounds.midY, width: 1, height: 1)
+        }
+        return actionButtons[2].convert(actionButtons[2].bounds, to: webView)
+    }
+    private enum StyleMenuAction {
+        case floating
+        case docked
+        case findOnPage
+        case downloads
+        case home
+    }
     private var docked = UserDefaults.standard.bool(forKey: "toolbarDocked")
     private var composerHidden = false
     private var stylePicker: UIVisualEffectView?
+    private var styleScroll: UIScrollView?
     private var styleRows: [UIButton] = []
+    private var styleActions: [StyleMenuAction] = []
     private var styleFingerSelection: Int?
     private var styleFingerOrigin: CGPoint?
     private var cameraCancelButton: UIButton?
@@ -78,6 +96,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     private var availability: (back: Bool, forward: Bool, capturing: Bool, pasting: Bool)?
     private var laidOutPanelSize: CGSize?
     private var laidOutExpanded: Bool?
+    private var laidOutDocked: Bool?
+    private var hairline: CGFloat { 1 / max(1, traitCollection.displayScale) }
     private lazy var clipboardSymbol = UIImage(systemName: "clipboard")
     private lazy var hourglassSymbol = UIImage(systemName: "hourglass")
     private var clipboardRowHeight: CGFloat {
@@ -104,9 +124,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         panel.clipsToBounds = true
         panel.backgroundColor = UIColor(white: 0.13, alpha: 0.94)
         panel.layer.cornerCurve = .continuous
-        panel.layer.borderWidth = 1 / UIScreen.main.scale
-        let borderAlpha: CGFloat = UIAccessibility.isDarkerSystemColorsEnabled ? 0.48 : 0.22
-        panel.layer.borderColor = UIColor.white.withAlphaComponent(borderAlpha).cgColor
+        applyPanelBorderAppearance()
         addSubview(webView)
         addSubview(panel)
         stack.axis = .vertical
@@ -161,7 +179,10 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         styleHold.cancelsTouchesInView = true
         toggleButton.addGestureRecognizer(styleHold)
         toggleButton.accessibilityCustomActions = [
-            UIAccessibilityCustomAction(name: NSLocalizedString("Toolbar layout", comment: ""), target: self, selector: #selector(openToolbarStyle(_:)))
+            UIAccessibilityCustomAction(name: NSLocalizedString("Toolbar layout", comment: ""), target: self, selector: #selector(openToolbarStyle(_:))),
+            UIAccessibilityCustomAction(name: NSLocalizedString("Find on page", comment: ""), target: self, selector: #selector(accessibilityFindOnPage(_:))),
+            UIAccessibilityCustomAction(name: NSLocalizedString("Downloads", comment: ""), target: self, selector: #selector(accessibilityOpenDownloads(_:))),
+            UIAccessibilityCustomAction(name: NSLocalizedString("Open ChatGPT home", comment: ""), target: self, selector: #selector(accessibilityOpenHome(_:)))
         ]
         divider = UIView()
         divider.backgroundColor = UIColor.white.withAlphaComponent(0.18)
@@ -183,8 +204,15 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     required init?(coder: NSCoder) { return nil }
 
+    private func applyPanelBorderAppearance() {
+        panel.layer.borderWidth = hairline
+        let borderAlpha: CGFloat = (UIAccessibility.isDarkerSystemColorsEnabled || traitCollection.accessibilityContrast == .high) ? 0.48 : 0.22
+        panel.layer.borderColor = UIColor.white.withAlphaComponent(borderAlpha).cgColor
+    }
+
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        applyPanelBorderAppearance()
         if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory { hideStylePicker() }
         if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory,
            clipboardPicker != nil {
@@ -194,6 +222,47 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             clipboardEnd(nil)
         }
     }
+
+    override var keyCommands: [UIKeyCommand]? {
+        let busy = availability?.capturing == true || availability?.pasting == true
+        guard !busy, stylePicker == nil, cameraPreview == nil, !cameraHolding,
+              clipboardPicker == nil, !clipboardHolding else { return nil }
+        func command(_ input: String, modifiers: UIKeyModifierFlags = .command,
+                     titleKey: String, selector: Selector) -> UIKeyCommand {
+            let cmd = UIKeyCommand(title: NSLocalizedString(titleKey, comment: ""),
+                                   action: selector, input: input, modifierFlags: modifiers)
+            cmd.wantsPriorityOverSystemBehavior = true
+            return cmd
+        }
+        var commands: [UIKeyCommand] = [
+            command("r", titleKey: "Reload page", selector: #selector(handleReloadKeyCommand)),
+            command("f", titleKey: "Find on page", selector: #selector(handleFindKeyCommand)),
+            command("s", modifiers: [.command, .shift], titleKey: "Capture screenshot", selector: #selector(handleScreenshotKeyCommand)),
+            command("d", modifiers: [.command, .shift], titleKey: "Downloads", selector: #selector(handleDownloadsKeyCommand)),
+            command("h", modifiers: [.command, .shift], titleKey: "Open ChatGPT home", selector: #selector(handleHomeKeyCommand))
+        ]
+        if availability?.back == true {
+            commands.append(command("[", titleKey: "Go back", selector: #selector(handleBackKeyCommand)))
+        }
+        if availability?.forward == true {
+            commands.append(command("]", titleKey: "Go forward", selector: #selector(handleForwardKeyCommand)))
+        }
+        if docked {
+            commands.append(command("k", modifiers: [.command, .shift],
+                                    titleKey: composerHidden ? "Show composer" : "Hide composer",
+                                    selector: #selector(handleToggleComposerKeyCommand)))
+        }
+        return commands
+    }
+
+    @objc private func handleReloadKeyCommand() { reload() }
+    @objc private func handleBackKeyCommand() { back() }
+    @objc private func handleForwardKeyCommand() { forward() }
+    @objc private func handleFindKeyCommand() { findOnPage() }
+    @objc private func handleScreenshotKeyCommand() { screenshot() }
+    @objc private func handleDownloadsKeyCommand() { openDownloads() }
+    @objc private func handleHomeKeyCommand() { openHome() }
+    @objc private func handleToggleComposerKeyCommand() { if docked { toggle() } }
 
     override func accessibilityPerformEscape() -> Bool {
         if cameraPreview != nil { cancelCameraFromControl(); return true }
@@ -241,6 +310,25 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         button.setImage(UIImage(systemName: symbol), for: .normal)
         button.accessibilityLabel = NSLocalizedString(label, comment: "")
         button.accessibilityIdentifier = identifier
+        // Tactile press-down feedback on the glyph only; button hit bounds stay 100% fixed.
+        button.addAction(UIAction { [weak button] _ in
+            guard let icon = button?.imageView, !UIAccessibility.isReduceMotionEnabled else { return }
+            UIView.animate(withDuration: 0.08, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+                icon.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
+            }
+        }, for: .touchDown)
+        let restoreIcon = UIAction { [weak button] _ in
+            guard let icon = button?.imageView else { return }
+            if UIAccessibility.isReduceMotionEnabled {
+                icon.transform = .identity
+            } else {
+                UIView.animate(withDuration: 0.16, delay: 0, usingSpringWithDamping: 1.0, initialSpringVelocity: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    icon.transform = .identity
+                }
+            }
+        }
+        button.addAction(restoreIcon, for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
         button.addAction(UIAction { [weak self] _ in
             guard let self, self.stylePicker == nil, self.dragOrigin == nil, !self.cameraHolding, self.cameraPreview == nil,
                   !self.clipboardHolding, self.clipboardPicker == nil else { return }
@@ -623,9 +711,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         picker.frame = pickerFrame
         picker.layer.cornerRadius = 14
         picker.layer.cornerCurve = .continuous
-        let borderAlpha: CGFloat = UIAccessibility.isDarkerSystemColorsEnabled ? 0.48 : 0.20
+        let borderAlpha: CGFloat = (UIAccessibility.isDarkerSystemColorsEnabled || traitCollection.accessibilityContrast == .high) ? 0.48 : 0.20
         picker.layer.borderColor = UIColor.white.withAlphaComponent(borderAlpha).cgColor
-        picker.layer.borderWidth = 1 / UIScreen.main.scale
+        picker.layer.borderWidth = hairline
         picker.clipsToBounds = true
         picker.accessibilityIdentifier = "clipboard.picker"
         picker.accessibilityViewIsModal = true
@@ -830,17 +918,18 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             cameraCancelButton?.frame = CGRect(x: x, y: y, width: cancelWidth, height: 44)
         }
         let size = CGSize(width: docked ? min(560, max(0, bounds.width - safeAreaInsets.left - safeAreaInsets.right - margin * 2)) : panelWidth, height: panelHeight)
-        if laidOutPanelSize != size || laidOutExpanded != expanded {
+        if laidOutPanelSize != size || laidOutExpanded != expanded || laidOutDocked != docked {
             panel.bounds = CGRect(origin: .zero, size: size)
             panel.layer.cornerRadius = docked ? 20 : panelWidth / 2
             panel.layoutIfNeeded()
             stack.frame = panel.contentView.bounds.insetBy(dx: docked ? 2 : 0, dy: docked ? 0 : (expanded ? 4 : 0))
             stack.layoutIfNeeded()
             divider.frame = docked ?
-                CGRect(x: stack.frame.minX + stack.bounds.width * 6 / 7, y: 10, width: 1 / UIScreen.main.scale, height: max(0, panelHeight - 20)) :
-                CGRect(x: 10, y: stack.frame.minY + stack.bounds.height * 6 / 7, width: panelWidth - 20, height: 1 / UIScreen.main.scale)
+                CGRect(x: stack.frame.minX + stack.bounds.width * 6 / 7, y: 10, width: hairline, height: max(0, panelHeight - 20)) :
+                CGRect(x: 10, y: stack.frame.minY + stack.bounds.height * 6 / 7, width: panelWidth - 20, height: hairline)
             laidOutPanelSize = size
             laidOutExpanded = expanded
+            laidOutDocked = docked
         }
         updatePanelPosition()
     }
@@ -975,6 +1064,24 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         return stylePicker != nil
     }
 
+    @objc private func accessibilityFindOnPage(_ action: UIAccessibilityCustomAction) -> Bool {
+        guard availability?.capturing != true, availability?.pasting != true else { return false }
+        findOnPage()
+        return true
+    }
+
+    @objc private func accessibilityOpenDownloads(_ action: UIAccessibilityCustomAction) -> Bool {
+        guard availability?.capturing != true, availability?.pasting != true else { return false }
+        openDownloads()
+        return true
+    }
+
+    @objc private func accessibilityOpenHome(_ action: UIAccessibilityCustomAction) -> Bool {
+        guard availability?.capturing != true, availability?.pasting != true else { return false }
+        openHome()
+        return true
+    }
+
     @objc private func toolbarStyleHold(_ recognizer: UILongPressGestureRecognizer) {
         switch recognizer.state {
         case .began:
@@ -983,13 +1090,19 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         case .changed, .ended:
             let point = recognizer.location(in: self)
             let moved = styleFingerOrigin.map { hypot(point.x - $0.x, point.y - $0.y) >= 12 } ?? false
-            let selected = moved ? styleRows.firstIndex { $0.convert($0.bounds, to: self).contains(point) } : nil
+            let insidePicker: Bool = {
+                guard let scroll = styleScroll else { return true }
+                return scroll.bounds.contains(convert(point, to: scroll))
+            }()
+            let selected = (moved && insidePicker) ? styleRows.firstIndex { $0.convert($0.bounds, to: self).contains(point) } : nil
             if selected != styleFingerSelection {
                 styleFingerSelection = selected
                 if selected != nil { feedback.impactOccurred() }
                 for (i, row) in styleRows.enumerated() { row.backgroundColor = i == selected ? UIColor.white.withAlphaComponent(0.16) : .clear }
             }
-            if recognizer.state == .ended, let selected { chooseStyle(docked: selected == 1) }
+            if recognizer.state == .ended, let selected, styleActions.indices.contains(selected) {
+                executeStyleAction(styleActions[selected])
+            }
         case .cancelled, .failed:
             hideStylePicker()
         default: break
@@ -1001,41 +1114,73 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
               !clipboardHolding, dragOrigin == nil, availability?.capturing != true, availability?.pasting != true else { return }
         layoutIfNeeded()
         let anchor = toggleButton.convert(toggleButton.bounds, to: self)
-        let rowHeight = max(48, ceil(UIFont.preferredFont(forTextStyle: .body).lineHeight + 20))
-        let height = rowHeight * 2 + 8
-        let layout = ClipboardPickerLayout(viewWidth: Double(bounds.width), viewHeight: Double(bounds.height),
-            panelMinX: Double(panel.frame.minX), panelMaxX: Double(panel.frame.maxX), anchorY: Double(anchor.midY),
-            count: 2, rowHeight: Double(rowHeight), headerHeight: 24, safeAreaTop: Double(safeAreaInsets.top),
-            safeAreaBottom: Double(safeAreaInsets.bottom), safeAreaLeft: Double(safeAreaInsets.left), safeAreaRight: Double(safeAreaInsets.right))
-        let above = popupAbovePanel(anchorX: anchor.midX, preferredHeight: height)
-        let below = CGRect(x: above.minX, y: panel.frame.maxY + 8, width: above.width,
-                           height: min(height, max(0, bounds.height - safeAreaInsets.bottom - panel.frame.maxY - 16)))
-        let frame = docked || layout.width < 170 ? (above.height >= height ? above : below) :
-            CGRect(x: layout.x, y: layout.y, width: layout.width, height: height)
-        guard frame.width >= 150, frame.height >= height else { return }
+        let rowFont = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
+        let rowHeight = max(46, ceil(rowFont.lineHeight + 22))
+        let separatorBlockHeight: CGFloat = 10
+        let actions: [(action: StyleMenuAction, title: String, symbol: String, identifier: String, selected: Bool)] = [
+            (.floating, "Floating toolbar", "rectangle.portrait", "toolbar.layout.0", !docked),
+            (.docked, "Docked toolbar", "rectangle.bottomthird.inset.filled", "toolbar.layout.1", docked),
+            (.findOnPage, "Find on page", "magnifyingglass", "toolbar.action.find", false),
+            (.downloads, "Downloads", "arrow.down.circle", "toolbar.action.downloads", false),
+            (.home, "Open ChatGPT home", "house", "toolbar.action.home", false)
+        ]
+        let contentHeight = CGFloat(actions.count) * rowHeight + separatorBlockHeight + 8
+        let popup = ToolbarPopupLayout(
+            viewWidth: Double(bounds.width), viewHeight: Double(bounds.height),
+            panelMinX: Double(panel.frame.minX), panelMinY: Double(panel.frame.minY),
+            panelMaxX: Double(panel.frame.maxX), panelMaxY: Double(panel.frame.maxY),
+            anchorX: Double(anchor.midX), anchorY: Double(anchor.midY),
+            preferredWidth: 236, preferredHeight: Double(contentHeight),
+            docked: docked,
+            safeAreaTop: Double(safeAreaInsets.top), safeAreaBottom: Double(safeAreaInsets.bottom),
+            safeAreaLeft: Double(safeAreaInsets.left), safeAreaRight: Double(safeAreaInsets.right)
+        )
+        let frame = CGRect(x: popup.x, y: popup.y, width: popup.width, height: popup.height)
+        guard frame.width >= 150, frame.height >= 72 else { return }
         let picker = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterialDark))
         picker.frame = frame
         picker.layer.cornerRadius = 14
         picker.layer.cornerCurve = .continuous
-        picker.layer.borderWidth = 1 / UIScreen.main.scale
-        picker.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        picker.layer.borderWidth = hairline
+        let borderAlpha: CGFloat = (UIAccessibility.isDarkerSystemColorsEnabled || traitCollection.accessibilityContrast == .high) ? 0.48 : 0.22
+        picker.layer.borderColor = UIColor.white.withAlphaComponent(borderAlpha).cgColor
         picker.clipsToBounds = true
         picker.accessibilityIdentifier = "toolbar.layoutPicker"
         picker.accessibilityViewIsModal = true
-        for (index, title) in ["Floating toolbar", "Docked toolbar"].enumerated() {
+
+        let scroll = UIScrollView(frame: picker.contentView.bounds)
+        scroll.contentSize = CGSize(width: frame.width, height: contentHeight)
+        scroll.showsVerticalScrollIndicator = contentHeight > frame.height + 1
+        scroll.isScrollEnabled = contentHeight > frame.height + 1
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.bounces = false
+        picker.contentView.addSubview(scroll)
+
+        var y: CGFloat = 4
+        for (index, item) in actions.enumerated() {
+            if index == 2 {
+                let rule = UIView(frame: CGRect(x: 14, y: y + floor(separatorBlockHeight / 2), width: max(0, frame.width - 28), height: hairline))
+                rule.backgroundColor = UIColor.white.withAlphaComponent(0.16)
+                rule.isUserInteractionEnabled = false
+                scroll.addSubview(rule)
+                y += separatorBlockHeight
+            }
             var config = UIButton.Configuration.plain()
-            config.title = NSLocalizedString(title, comment: "")
-            config.image = UIImage(systemName: index == 0 ? "rectangle.portrait" : "rectangle.bottomthird.inset.filled")
+            config.title = NSLocalizedString(item.title, comment: "")
+            config.image = UIImage(systemName: item.symbol)
             config.imagePadding = 10
             config.baseForegroundColor = .white
-            config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 32)
+            config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: item.selected ? 32 : 12)
             config.titleLineBreakMode = .byTruncatingTail
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { value in
+                var result = value; result.font = rowFont; return result
+            }
             let row = UIButton(configuration: config)
             row.contentHorizontalAlignment = .leading
-            row.frame = CGRect(x: 4, y: 4 + CGFloat(index) * rowHeight, width: frame.width - 8, height: rowHeight)
+            row.frame = CGRect(x: 4, y: y, width: frame.width - 8, height: rowHeight)
             row.layer.cornerRadius = 9
-            row.accessibilityIdentifier = "toolbar.layout.\(index)"
-            if docked == (index == 1) {
+            row.accessibilityIdentifier = item.identifier
+            if item.selected {
                 row.accessibilityTraits.insert(.selected)
                 let check = UIImageView(image: UIImage(systemName: "checkmark"))
                 check.tintColor = .white
@@ -1044,11 +1189,15 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
                 check.isUserInteractionEnabled = false
                 row.addSubview(check)
             }
-            row.addAction(UIAction { [weak self] _ in self?.chooseStyle(docked: index == 1) }, for: .touchUpInside)
-            picker.contentView.addSubview(row)
+            let menuAction = item.action
+            row.addAction(UIAction { [weak self] _ in self?.executeStyleAction(menuAction) }, for: .touchUpInside)
+            scroll.addSubview(row)
             styleRows.append(row)
+            styleActions.append(menuAction)
+            y += rowHeight
         }
         stylePicker = picker
+        styleScroll = scroll
         addSubview(picker)
         animatePresentation(picker, duration: 0.18, initialScale: 0.97)
         feedback.impactOccurred()
@@ -1058,9 +1207,35 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     private func hideStylePicker() {
         stylePicker?.removeFromSuperview()
         stylePicker = nil
+        styleScroll = nil
         styleRows.removeAll()
+        styleActions.removeAll()
         styleFingerSelection = nil
         styleFingerOrigin = nil
+    }
+
+    private func executeStyleAction(_ action: StyleMenuAction) {
+        switch action {
+        case .floating:
+            chooseStyle(docked: false)
+        case .docked:
+            chooseStyle(docked: true)
+        case .findOnPage:
+            hideStylePicker()
+            guard availability?.capturing != true, availability?.pasting != true else { return }
+            feedback.impactOccurred()
+            findOnPage()
+        case .downloads:
+            hideStylePicker()
+            guard availability?.capturing != true, availability?.pasting != true else { return }
+            feedback.impactOccurred()
+            openDownloads()
+        case .home:
+            hideStylePicker()
+            guard availability?.capturing != true, availability?.pasting != true else { return }
+            feedback.impactOccurred()
+            openHome()
+        }
     }
 
     private func chooseStyle(docked newValue: Bool) {

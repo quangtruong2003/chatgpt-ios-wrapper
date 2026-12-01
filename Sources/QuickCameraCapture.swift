@@ -29,6 +29,7 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private var zoomScheduled = false
     private var zoomScale: CGFloat = 1
     private var nativeBases: [Double] = [1]
+    private var currentOpticalIndex: Int?
     private var availableZoom: ClosedRange<CGFloat> = 1...1
     private var economicalCapture = false
     private var lastZoomAppliedAt: TimeInterval = 0
@@ -203,6 +204,7 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
             if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
             if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { device.whiteBalanceMode = .continuousAutoWhiteBalance }
             device.videoZoomFactor = min(device.maxAvailableVideoZoomFactor, max(device.minAvailableVideoZoomFactor, 1 / zoomScale))
+            currentOpticalIndex = nativeBases.firstIndex(where: { abs($0 - 1.0) < 0.05 }) ?? 0
             lastZoomAppliedAt = 0
             return true
         } catch { return false }
@@ -224,12 +226,20 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
                 device.isAutoVideoFrameRateEnabled = false
             }
             let duration = CMTime(value: 1, timescale: rate)
-            // Ensure max duration is not shorter than the new minimum.
-            if CMTimeCompare(device.activeVideoMaxFrameDuration, duration) < 0 {
+            // Keep activeVideoMinFrameDuration <= activeVideoMaxFrameDuration at
+            // every step when stepping either down or back up across thermal/power states.
+            if CMTimeCompare(duration, device.activeVideoMaxFrameDuration) > 0 {
                 device.activeVideoMaxFrameDuration = duration
-            }
-            if device.activeVideoMinFrameDuration != duration {
-                device.activeVideoMinFrameDuration = duration
+                if device.activeVideoMinFrameDuration != duration {
+                    device.activeVideoMinFrameDuration = duration
+                }
+            } else {
+                if device.activeVideoMinFrameDuration != duration {
+                    device.activeVideoMinFrameDuration = duration
+                }
+                if device.activeVideoMaxFrameDuration != duration {
+                    device.activeVideoMaxFrameDuration = duration
+                }
             }
         } catch { return }
     }
@@ -283,7 +293,9 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         guard active, let request, let device = cameraDevice else { return }
         lastZoomAppliedAt = ProcessInfo.processInfo.systemUptime
         let displayed = min(availableZoom.upperBound, max(availableZoom.lowerBound, request.factor))
-        let optical = OpticalZoomPlan(bases: nativeBases).resolve(Double(displayed))?.factor ?? Double(displayed)
+        let resolved = OpticalZoomPlan(bases: nativeBases).resolve(Double(displayed), currentIndex: currentOpticalIndex)
+        currentOpticalIndex = resolved?.index
+        let optical = resolved?.factor ?? Double(displayed)
         do {
             try device.lockForConfiguration()
             defer { device.unlockForConfiguration() }
@@ -371,6 +383,7 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         frameLock.unlock()
         lensObservation?.invalidate()
         lensObservation = nil
+        currentOpticalIndex = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
         output.setSampleBufferDelegate(nil, queue: nil)
@@ -380,38 +393,26 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     }
 
     static func prepareFrame(_ buffer: CVPixelBuffer, context: CIContext) -> Data? {
-        let image = CIImage(cvPixelBuffer: buffer)
-        let extent = image.extent
+        let raw = CIImage(cvPixelBuffer: buffer)
+        let extent = raw.extent
         guard extent.width > 0, extent.height > 0 else { return nil }
+        let normalized = extent.origin == .zero ? raw :
+            raw.transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y))
         let scale = min(1, 2560 / max(extent.width, extent.height))
-        let resized = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        let rect = CGRect(x: 0, y: 0, width: floor(resized.extent.width), height: floor(resized.extent.height))
-        guard let cgImage = context.createCGImage(resized, from: rect) else { return nil }
-        return encodeJPEG(cgImage)
+        let resized = scale < 1 ? normalized.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) : normalized
+        let rect = CGRect(x: 0, y: 0, width: max(1, floor(resized.extent.width)), height: max(1, floor(resized.extent.height)))
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let cgImage = context.createCGImage(resized, from: rect, format: .RGBA8, colorSpace: colorSpace) else { return nil }
+        return ImagePreviewFile.encodeJPEG(cgImage)
     }
 
     /// Decode with EXIF orientation applied, then re-encode without original
     /// metadata. Bounded dimensions reduce transfer cost while retaining detail.
     static func prepareJPEG(_ data: Data) -> Data? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 2560,
-                kCGImageSourceShouldCacheImmediately: true
-              ] as CFDictionary) else { return nil }
-        return encodeJPEG(image)
-    }
-
-    private static func encodeJPEG(_ image: CGImage) -> Data? {
-        for quality in [0.94, 0.85, 0.70] {
-            let result = NSMutableData()
-            guard let destination = CGImageDestinationCreateWithData(result as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
-            CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-            if CGImageDestinationFinalize(destination), result.length <= 8 * 1024 * 1024 {
-                return result as Data
-            }
-        }
-        return nil
+        guard let normalized = ImagePreviewFile.normalizeForWebAttachment(data, maxOutputBytes: 8 * 1024 * 1024, maxDimension: 2560) else { return nil }
+        if normalized.type == .jpeg { return normalized.data }
+        guard let source = CGImageSourceCreateWithData(normalized.data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        return ImagePreviewFile.encodeJPEG(image)
     }
 }

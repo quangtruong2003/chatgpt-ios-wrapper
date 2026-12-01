@@ -104,6 +104,20 @@ struct ToolbarWebKitTest {
         try require((fallback as? Bool) == true,"Contenteditable fallback works without execCommand")
         let fallbackText = try js(web,"return document.querySelector('#prompt-textarea').textContent;") as? String
         try require(fallbackText == "Hello Việt Nam <b> + fallback","Fallback preserves draft and inserts literal text")
+        // Focused inline message-edit textarea must win over an unfocused #prompt-textarea.
+        _ = try js(web,"""
+            const editForm=document.createElement('form');
+            editForm.innerHTML='<textarea id="inline-turn-edit">Turn </textarea>';
+            document.querySelector('main').append(editForm);
+            const inline=document.getElementById('inline-turn-edit');
+            inline.focus();
+            inline.setSelectionRange(5,5);
+            return true;
+            """)
+        try require((try js(web,"return window.__chatWrapper.pasteText('edited');") as? Bool) == true,"Focused inline editor accepts paste")
+        try require((try js(web,"return document.getElementById('inline-turn-edit').value;") as? String) == "Turn edited","Inline editor receives pasted text")
+        try require((try js(web,"return document.querySelector('#prompt-textarea').textContent;") as? String) == "Hello Việt Nam <b> + fallback","Unfocused bottom composer stays untouched")
+        _ = try js(web,"document.getElementById('inline-turn-edit').closest('form').remove(); return true;")
         _ = try js(web,"document.querySelector('#prompt-textarea').addEventListener('paste', e=>{ if(e.clipboardData.files.length){ window.received=Array.from(e.clipboardData.files).map(f=>f.name+':'+f.size).join(','); e.preventDefault(); } }); return true;")
         let attached = try js(web,"return window.__chatWrapper.pasteClipboard('',files);",arguments:["files":[["name":"photo.png","mime":"image/png","base64":"AQID"],["name":"note.txt","mime":"text/plain","base64":"YWJj"]]])
         try require((attached as? String) == "files-forwarded","Synthetic paste reports handoff, not upload success")
