@@ -170,6 +170,7 @@ enum ClipboardPayload {
         var payload = Payload()
         var total = 0
         for provider in providers {
+            try Task.checkCancellation()
             let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
             let name = provider.suggestedName ?? ""
             let hasName = !URL(fileURLWithPath: name).pathExtension.isEmpty && !name.isEmpty
@@ -184,7 +185,10 @@ enum ClipboardPayload {
                         continue
                     }
                 } catch Failure.tooLarge { throw Failure.tooLarge }
-                catch { fileURLFailure = error }
+                catch {
+                    try Task.checkCancellation()
+                    fileURLFailure = error
+                }
             }
             // Prefer the actual image/file representation over alternative text or URLs.
             let binary = types.first(where: { $0.conforms(to: .image) && $0 != .image })
@@ -207,7 +211,9 @@ enum ClipboardPayload {
                     }
                 } catch Failure.tooLarge { throw Failure.tooLarge }
                 catch {
+                    try Task.checkCancellation()
                     guard type.conforms(to: .image), let png = await loadImage(provider) else { throw error }
+                    try Task.checkCancellation()
                     try await append(png, name: "Clipboard.png", type: .png, total: &total, payload: &payload)
                 }
             } else if provider.canLoadObject(ofClass: UIImage.self) {
@@ -230,6 +236,7 @@ enum ClipboardPayload {
                 throw Failure.unsupported
             }
             guard payload.text.utf8.count <= maxTextBytes else { throw Failure.tooLarge }
+            try Task.checkCancellation()
         }
         guard !payload.text.isEmpty || !payload.files.isEmpty else { throw Failure.unavailable }
         return payload

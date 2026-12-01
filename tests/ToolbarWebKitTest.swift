@@ -41,8 +41,15 @@ struct ToolbarWebKitTest {
             .replacingOccurrences(of: "if (location.hostname !== 'chatgpt.com') return;", with: "")
             .replacingOccurrences(of: "if (location.protocol && location.protocol !== 'https:') return false;", with: "")
             .replacingOccurrences(of: "if (location.protocol && location.protocol !== 'https:') return 'page-changed';", with: "")
+        guard let visibilityStart = swift.range(of: "private static let composerVisibilityScript = \"\"\"\n"),
+              let visibilityEnd = swift.range(of: "\n    \"\"\"", range: visibilityStart.upperBound..<swift.endIndex) else {
+            throw Failure.assertion("Cannot locate production composer visibility script")
+        }
+        let visibilityScript = String(swift[visibilityStart.upperBound..<visibilityEnd.lowerBound])
+            .replacingOccurrences(of: "if (location.hostname !== 'chatgpt.com') return;", with: "")
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        config.userContentController.addUserScript(WKUserScript(source: visibilityScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         config.userContentController.addUserScript(WKUserScript(source:script,injectionTime:.atDocumentEnd,forMainFrameOnly:true))
         let web = WKWebView(frame:NSRect(x:0,y:0,width:390,height:680),configuration:config)
         let window = NSWindow(contentRect:web.frame,styleMask:[.titled,.closable],backing:.buffered,defer:false)
@@ -68,6 +75,9 @@ struct ToolbarWebKitTest {
         web.loadFileURL(one,allowingReadAccessTo:folder)
         try wait("first page") { delegate.finished }
         try require((try js(web,"return typeof window.__chatWrapper?.pasteText === 'function'") as? Bool) == true,"Production paste helper is present")
+        try require((try js(web,"window.__nativeComposerVisibility(true); return document.querySelector('#prompt-textarea').getClientRects().length===0;") as? Bool) == true,"Docked toolbar hides composer")
+        try require((try js(web,"const e=document.querySelector('#prompt-textarea'); const replacement=e.cloneNode(true); replacement.removeAttribute('data-native-composer-hidden'); e.replaceWith(replacement); await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))); return document.querySelector('#prompt-textarea').getClientRects().length===0;") as? Bool) == true,"Hidden composer remains hidden after remount")
+        try require((try js(web,"window.__nativeComposerVisibility(false); const e=document.querySelector('#prompt-textarea'); return e.getClientRects().length>0 && e.textContent==='Hello world';") as? Bool) == true,"Showing composer preserves draft")
         _ = try js(web,"const e=document.querySelector('#prompt-textarea'); e.focus(); const r=document.createRange(); r.setStart(e.firstChild,6); r.setEnd(e.firstChild,11); const s=getSelection(); s.removeAllRanges(); s.addRange(r); return true;")
         let inserted = try js(web,"return window.__chatWrapper.pasteText(text);",arguments:["text":"Việt Nam <b>"])
         try require((inserted as? Bool) == true,"WebKit insertText")

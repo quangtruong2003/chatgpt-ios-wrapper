@@ -71,3 +71,36 @@
 "File" = "File";
 "Link" = "Link";
 "Text" = "Text";
+
+"Slide to zoom · Release to capture" = "Slide to zoom · Release to capture";
+"Use actions to zoom, capture, or cancel" = "Use actions to zoom, capture, or cancel";
+"Camera status" = "Camera status";
+"Zoom level" = "Zoom level";
+"Take photo" = "Take photo";
+"Open camera preview" = "Open camera preview";
+"Quick camera" = "Quick camera";
+"Cancel camera" = "Cancel camera";
+"Cancel clipboard selection" = "Cancel clipboard selection";
+"Tap to paste all; hold and slide to select; use actions to choose one item" = "Tap to paste all; hold and slide to select; use actions to choose one item";
+"Hold to preview; release to attach photo; use actions for camera controls" = "Hold to preview; release to attach photo; use actions for camera controls";
+"Capture photo" = "Capture photo";
+"Zoom in" = "Zoom in";
+"Zoom out" = "Zoom out";
+"Choose clipboard item" = "Choose clipboard item";
+"Pastes only this clipboard item" = "Pastes only this clipboard item";
+"Shows or hides the toolbar actions" = "Shows or hides the toolbar actions";
+"Reloads the current page" = "Reloads the current page";
+"Captures the visible page and opens sharing" = "Captures the visible page and opens sharing";
+"Navigates to the previous page" = "Navigates to the previous page";
+"Navigates to the next page" = "Navigates to the next page";
+
+"Cancel" = "Cancel";
+"Slide sideways to cancel" = "Slide sideways to cancel";
+"Toolbar layout" = "Toolbar layout";
+"Floating toolbar" = "Floating toolbar";
+"Docked toolbar" = "Docked toolbar";
+"Hold to choose toolbar layout" = "Hold to choose toolbar layout";
+"Show composer" = "Show composer";
+"Hide composer" = "Hide composer";
+"Visible" = "Visible";
+"Hidden" = "Hidden";

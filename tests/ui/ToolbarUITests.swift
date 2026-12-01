@@ -18,6 +18,85 @@ final class ToolbarUITests: XCTestCase {
         XCTFail("Fixture did not become ready: \(text)", file: file, line: line)
     }
 
+    func testDockedToolbarComposerVisibilityAndLayoutPersistence() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--toolbar-ui-test", "--toolbar-layout-ui-test", "--clipboard-ui-test"]
+        app.launch()
+        requireFixture("Waiting for text", in: app)
+        let toggle = app.buttons["toolbar.toggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        let editor = app.webViews.textViews["Composer"]
+        // WebKit may represent a contenteditable textbox as a text field.
+        let composer = app.webViews.descendants(matching: .any).matching(identifier: "Composer").firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 8) || editor.exists)
+        toggle.press(forDuration: 0.6)
+        let dock = app.buttons["toolbar.layout.1"]
+        XCTAssertTrue(dock.waitForExistence(timeout: 5))
+        dock.tap()
+        XCTAssertEqual(toggle.label, "Hide composer")
+        let reload = app.buttons["toolbar.reload"]
+        XCTAssertTrue(reload.isHittable)
+        XCTAssertEqual(reload.frame.midY, toggle.frame.midY, accuracy: 2)
+        XCTAssertLessThan(app.webViews.firstMatch.frame.maxY, toggle.frame.minY + 2)
+        toggle.tap()
+        XCTAssertEqual(toggle.label, "Show composer")
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: composer)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
+        toggle.tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        XCTAssertEqual(toggle.label, "Hide composer")
+        app.terminate()
+        app.launch()
+        requireFixture("Waiting for text", in: app)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        XCTAssertEqual(toggle.label, "Hide composer")
+        toggle.press(forDuration: 0.6)
+        let floating = app.buttons["toolbar.layout.0"]
+        XCTAssertTrue(floating.waitForExistence(timeout: 5))
+        floating.tap()
+        XCTAssertTrue(["Expand toolbar", "Collapse toolbar"].contains(toggle.label))
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+    }
+
+    func testToolbarControlsExposeStableAccessibilityLabelsAndState() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--toolbar-ui-test"]
+        app.launch()
+
+        let toggle = app.buttons["toolbar.toggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 12))
+        XCTAssertEqual(toggle.label, "Expand toolbar")
+        XCTAssertEqual(toggle.value as? String, "Collapsed")
+
+        toggle.tap()
+        let reload = app.buttons["toolbar.reload"]
+        let paste = app.buttons["toolbar.paste"]
+        let screenshot = app.buttons["toolbar.screenshot"]
+        let back = app.buttons["toolbar.back"]
+        let forward = app.buttons["toolbar.forward"]
+        let camera = app.buttons["toolbar.camera"]
+
+        XCTAssertTrue(reload.waitForExistence(timeout: 3))
+        XCTAssertEqual(toggle.label, "Collapse toolbar")
+        XCTAssertEqual(toggle.value as? String, "Expanded")
+        XCTAssertEqual(reload.label, "Reload page")
+        XCTAssertEqual(paste.label, "Paste")
+        XCTAssertEqual(screenshot.label, "Capture screenshot")
+        XCTAssertEqual(back.label, "Go back")
+        XCTAssertEqual(forward.label, "Go forward")
+        XCTAssertEqual(camera.label, "Quick camera")
+        XCTAssertGreaterThanOrEqual(reload.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(reload.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(toggle.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(toggle.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(camera.frame.height, 44)
+        XCTAssertTrue(toggle.isHittable)
+        let cameraHittable = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isHittable == true"), object: camera)
+        XCTAssertEqual(XCTWaiter.wait(for: [cameraHittable], timeout: 3), .completed)
+    }
+
     func testClipboardTextImageAndFileThroughRealToolbar() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

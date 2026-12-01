@@ -1,0 +1,59 @@
+import Foundation
+
+import Foundation
+
+@main
+struct ToolbarInteractionStateTest {
+    static func main() {
+        var state = ToolbarInteractionState()
+        precondition(state.isIdle)
+
+        let camera = UUID()
+        precondition(state.beginCamera(token: camera))
+        precondition(state.current == .cameraPreparing(camera))
+        precondition(!state.beginClipboard(token: UUID()))
+        precondition(!state.beginPaste(token: UUID()))
+        precondition(!state.markCameraReady(token: UUID()))
+        precondition(state.markCameraReady(token: camera))
+        precondition(state.current == .cameraPreview(camera))
+        precondition(state.beginCameraCapture(token: camera))
+        precondition(state.current == .cameraCapturing(camera))
+        state.finish(token: UUID())
+        precondition(!state.isIdle)
+        state.finish(token: camera)
+        precondition(state.isIdle)
+
+        let clipboard = UUID()
+        precondition(state.beginClipboard(token: clipboard))
+        precondition(state.current == .clipboardPreparing(clipboard))
+        precondition(state.markClipboardPickerReady(token: clipboard))
+        precondition(state.current == .clipboardPicking(clipboard))
+        precondition(!state.beginCamera(token: UUID()))
+        state.finish(token: clipboard)
+        precondition(state.isIdle)
+
+        let paste = UUID()
+        precondition(state.beginPaste(token: paste))
+        precondition(state.current == .pasting(paste))
+        precondition(!state.beginCamera(token: UUID()))
+        state.finish(token: paste)
+        precondition(state.isIdle)
+
+        let cancelledCamera = UUID()
+        precondition(state.beginCamera(token: cancelledCamera))
+        state.finish(token: cancelledCamera)
+        precondition(state.isIdle)
+        precondition(!state.markCameraReady(token: cancelledCamera))
+
+        let screenshot = UUID()
+        precondition(state.beginScreenshot(token: screenshot))
+        precondition(state.current == .screenshotCapturing(screenshot))
+        precondition(!state.beginCamera(token: UUID()))
+        precondition(!state.beginClipboard(token: UUID()))
+        precondition(!state.beginPaste(token: UUID()))
+        state.finish(token: screenshot)
+        precondition(state.isIdle)
+
+        print("Native toolbar interaction lifecycle: PASS")
+    }
+}

@@ -6,63 +6,129 @@ struct FloatingToolbarLayout {
     let panelWidth: Double
     let panelHeight: Double
     let margin: Double
+    let safeAreaTop: Double
+    let safeAreaBottom: Double
+    let safeAreaLeft: Double
+    let safeAreaRight: Double
+
+    init(width: Double, height: Double, panelWidth: Double, panelHeight: Double, margin: Double,
+         safeAreaTop: Double = 0, safeAreaBottom: Double = 0,
+         safeAreaLeft: Double = 0, safeAreaRight: Double = 0) {
+        self.width = width
+        self.height = height
+        self.panelWidth = panelWidth
+        self.panelHeight = panelHeight
+        self.margin = margin
+        self.safeAreaTop = safeAreaTop
+        self.safeAreaBottom = safeAreaBottom
+        self.safeAreaLeft = safeAreaLeft
+        self.safeAreaRight = safeAreaRight
+    }
 
     private func unit(_ value: Double) -> Double {
         value.isFinite ? min(1, max(0, value)) : 0.5
     }
-    private func limits(_ length: Double, _ panel: Double) -> (Double, Double) {
-        let length = max(0, length)
-        let low = min(length / 2, panel / 2 + margin)
-        return (low, length - low)
+
+    private func limits(_ length: Double, _ panel: Double, leadingInset: Double, trailingInset: Double) -> (Double, Double) {
+        let safeLength = max(0, length)
+        let leading = leadingInset.isFinite ? max(0, leadingInset) : 0
+        let trailing = trailingInset.isFinite ? max(0, trailingInset) : 0
+        let low = leading + panel / 2 + margin
+        let high = safeLength - trailing - panel / 2 - margin
+        if high >= low { return (low, high) }
+        let center = min(safeLength / 2, max(0, (leading + safeLength - trailing) / 2))
+        return (center, center)
     }
+
     func position(x: Double, y: Double) -> (x: Double, y: Double) {
-        let (left,right) = limits(width,panelWidth)
-        let (top,bottom) = limits(height,panelHeight)
+        let (left,right) = limits(width,panelWidth,leadingInset:safeAreaLeft,trailingInset:safeAreaRight)
+        let (top,bottom) = limits(height,panelHeight,leadingInset:safeAreaTop,trailingInset:safeAreaBottom)
         return (left + (right-left)*unit(x), top + (bottom-top)*unit(y))
     }
+
     func bounded(x: Double, y: Double) -> (x: Double, y: Double) {
-        let (left,right) = limits(width,panelWidth)
-        let (top,bottom) = limits(height,panelHeight)
+        let (left,right) = limits(width,panelWidth,leadingInset:safeAreaLeft,trailingInset:safeAreaRight)
+        let (top,bottom) = limits(height,panelHeight,leadingInset:safeAreaTop,trailingInset:safeAreaBottom)
         return (x.isFinite ? min(right,max(left,x)) : (left+right)/2,
                 y.isFinite ? min(bottom,max(top,y)) : (top+bottom)/2)
     }
+
     func moved(x: Double, y: Double, dx: Double, dy: Double) -> (x: Double, y: Double) {
         let start = position(x:x,y:y)
         let finish = bounded(x:start.x+dx,y:start.y+dy)
-        let (left,right) = limits(width,panelWidth)
-        let (top,bottom) = limits(height,panelHeight)
+        let (left,right) = limits(width,panelWidth,leadingInset:safeAreaLeft,trailingInset:safeAreaRight)
+        let (top,bottom) = limits(height,panelHeight,leadingInset:safeAreaTop,trailingInset:safeAreaBottom)
         return (right > left ? unit((finish.x-left)/(right-left)) : unit(x),
                 bottom > top ? unit((finish.y-top)/(bottom-top)) : unit(y))
     }
 }
 
 /// Direction is fixed for the entire hold, so crossing the midpoint cannot
-/// invert the zoom gesture. Use the capsule's center, not the camera icon.
+/// invert the zoom gesture. Near the midpoint, the first intentional movement
+/// chooses which direction means zoom-in. Use the capsule's center.
 struct HoldZoomGesture {
-    let direction: Double
+    private(set) var direction: Double?
     let pointsPerOctave: Double
     private(set) var factor: Double = 1
     private var lastY: Double
     private var started = false
+    private let viewportHeight: Double
+    private let initialY: Double
 
-    init(panelCenterY: Double, height: Double, startY: Double) {
-        direction = panelCenterY >= height / 2 ? -1 : 1
-        pointsPerOctave = max(76, min(160, height * 0.18))
-        lastY = startY
+    init(panelCenterY: Double, height: Double, startY: Double, neutralBand: Double? = nil) {
+        let safeHeight = height.isFinite ? max(0, height) : 0
+        let midpoint = safeHeight / 2
+        let band = neutralBand.flatMap { $0.isFinite ? max(0, $0) : nil } ?? max(18, safeHeight * 0.04)
+        let offset = panelCenterY - midpoint
+        if !offset.isFinite || abs(offset) <= band {
+            direction = nil
+        } else {
+            direction = offset > 0 ? -1 : 1
+        }
+        pointsPerOctave = max(76, min(160, safeHeight * 0.18))
+        viewportHeight = safeHeight
+        initialY = startY.isFinite ? startY : midpoint
+        lastY = initialY
     }
 
     mutating func update(y: Double, minimum: Double, maximum: Double) -> Double {
         guard y.isFinite, minimum.isFinite, maximum.isFinite, minimum > 0, maximum >= minimum else { return factor }
-        let delta = (y-lastY)*direction
-        if !started && abs(delta) < 8 { return factor }
-        started = true
+        let rawDelta = y - lastY
+        if !started {
+            guard abs(rawDelta) >= 8 else { return factor }
+            if direction == nil { direction = rawDelta < 0 ? -1 : 1 }
+            started = true
+        }
+        let delta = rawDelta * (direction ?? 1)
         lastY = y
-        factor = min(maximum, max(minimum, factor * pow(2, delta / pointsPerOctave)))
+        // Reserve enough reverse travel for ultra-wide even when the hold
+        // begins next to the top/bottom edge (especially the docked toolbar).
+        // Above 1× retain the existing smooth logarithmic sensitivity.
+        let reverseRoom = direction == -1 ? viewportHeight - initialY : initialY
+        let outOctaves = minimum < 1 ? -log2(minimum) : 0
+        let wideSensitivity = outOctaves > 0 ?
+            max(12, min(pointsPerOctave, max(12, reverseRoom - 10) / outOctaves)) : pointsPerOctave
+        let forwardRoom = direction == -1 ? initialY : viewportHeight - initialY
+        let inOctaves = maximum > 1 ? log2(maximum) : 0
+        let inSensitivity = inOctaves > 0 ?
+            max(18, min(pointsPerOctave, max(18, forwardRoom - 12) / inOctaves)) : pointsPerOctave
+        var level = log2(factor)
+        if delta < 0 && level > 0 {
+            let remaining = min(0, delta + level * inSensitivity)
+            level = max(0, level + delta / inSensitivity) + remaining / wideSensitivity
+        } else if delta > 0 && level < 0 {
+            let remaining = max(0, delta + level * wideSensitivity)
+            level = min(0, level + delta / wideSensitivity) + remaining / inSensitivity
+        } else {
+            level += delta / ((level < 0 || (level == 0 && delta < 0)) ? wideSensitivity : inSensitivity)
+        }
+        factor = min(maximum, max(minimum, pow(2, level)))
         return factor
     }
 
     static func shouldCancel(dx: Double, dy: Double, width: Double) -> Bool {
-        abs(dx) > max(64, width * 0.23) && abs(dx) > abs(dy) * 1.4
+        guard dx.isFinite, dy.isFinite, width.isFinite else { return false }
+        return abs(dx) > max(64, width * 0.23) && abs(dx) > abs(dy) * 1.4
     }
 }
 
@@ -70,13 +136,24 @@ struct HoldZoomGesture {
 struct ClipboardPickerLayout {
     let x: Double, y: Double, width: Double, height: Double
     init(viewWidth: Double, viewHeight: Double, panelMinX: Double, panelMaxX: Double,
-         anchorY: Double, count: Int) {
+         anchorY: Double, count: Int, rowHeight: Double = 54, headerHeight: Double = 40,
+         safeAreaTop: Double = 0, safeAreaBottom: Double = 0,
+         safeAreaLeft: Double = 0, safeAreaRight: Double = 0) {
         let margin = 8.0, gap = 8.0
-        let left = max(0, panelMinX - margin - gap)
-        let right = max(0, viewWidth - margin - gap - panelMaxX)
+        let topInset = safeAreaTop.isFinite ? max(0, safeAreaTop) : 0
+        let bottomInset = safeAreaBottom.isFinite ? max(0, safeAreaBottom) : 0
+        let leftInset = safeAreaLeft.isFinite ? max(0, safeAreaLeft) : 0
+        let rightInset = safeAreaRight.isFinite ? max(0, safeAreaRight) : 0
+        let left = max(0, panelMinX - margin - gap - leftInset)
+        let right = max(0, viewWidth - rightInset - margin - gap - panelMaxX)
+        let safeRowHeight = rowHeight.isFinite ? max(1, rowHeight) : 54
+        let safeHeaderHeight = headerHeight.isFinite ? max(24, headerHeight) : 40
         width = min(248, max(left,right))
-        height = min(max(0, viewHeight - 2*margin), 40 + Double(max(1,count))*54)
+        height = min(max(0, viewHeight - topInset - bottomInset - 2*margin),
+                     safeHeaderHeight + 4 + Double(max(1,count))*safeRowHeight)
         x = left >= right ? panelMinX-gap-width : panelMaxX+gap
-        y = max(margin, min(viewHeight-margin-height, anchorY-36-27))
+        let minimumY = topInset + margin
+        let maximumY = max(minimumY, viewHeight - bottomInset - margin - height)
+        y = max(minimumY, min(maximumY, anchorY-safeHeaderHeight-safeRowHeight/2))
     }
 }

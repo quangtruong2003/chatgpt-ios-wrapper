@@ -39,7 +39,13 @@ struct ChatGPTWrapperApp: App {
                 .onChange(of: phase) { value in
                     guard !Self.toolbarUITest else { return }
                     if value == .active { browser.recover() }
-                    else { browser.cancelClipboardPicker(); browser.cancelQuickCamera(); browser.save() }
+                    else {
+                        browser.cancelClipboardPicker()
+                        browser.cancelQuickCamera()
+                        browser.cancelScreenshot()
+                        browser.cancelPaste()
+                        browser.save()
+                    }
                 }
         }
     }
@@ -241,16 +247,23 @@ struct WebContainer: UIViewRepresentable {
         surface.back = { [weak browser] in browser?.goBackFromControl() }
         surface.forward = { [weak browser] in browser?.goForwardFromControl() }
         surface.screenshot = { [weak browser] in browser?.captureFromControl() }
-        surface.paste = { [weak browser] in browser?.pasteFromControl() }
-        surface.clipboardBegin = { [weak browser, weak surface] in
-            guard let surface else { return }
-            browser?.beginClipboardPicker(on: surface)
+        surface.paste = { [weak browser, weak surface] in
+            surface?.revealComposerForAttachment()
+            browser?.pasteFromControl()
         }
-        surface.clipboardEnd = { [weak browser] index in browser?.finishClipboardPicker(index: index) }
+        surface.composerVisibilityChanged = { [weak browser] hidden in browser?.setComposerHidden(hidden) }
+        surface.clipboardBegin = { [weak browser, weak surface] in
+            guard let surface else { return false }
+            return browser?.beginClipboardPicker(on: surface) ?? false
+        }
+        surface.clipboardEnd = { [weak browser, weak surface] index in
+            if index != nil { surface?.revealComposerForAttachment() }
+            browser?.finishClipboardPicker(index: index)
+        }
         surface.cameraZoom = { [weak browser] factor in browser?.zoomQuickCamera(factor) }
         surface.cameraBegin = { [weak browser, weak surface] in
-            guard let surface else { return }
-            browser?.beginQuickCamera(on: surface)
+            guard let surface else { return false }
+            return browser?.beginQuickCamera(on: surface) ?? false
         }
         surface.cameraEnd = { [weak browser] capture in browser?.finishQuickCamera(capture: capture) }
         return surface
@@ -268,6 +281,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private let home = URL(string: "https://chatgpt.com/")!
     private let defaults = UserDefaults.standard
     private let scriptBridge = WeakScriptMessageHandler()
+    private var composerHidden = false
+
+    func setComposerHidden(_ hidden: Bool) {
+        composerHidden = hidden
+        if hidden { webView.endEditing(true) }
+        webView.evaluateJavaScript("window.__nativeComposerVisibility?.(\(hidden ? "true" : "false"))", completionHandler: nil)
+    }
     private let networkMonitor = NWPathMonitor()
     private let networkQueue = DispatchQueue(label: "com.quangtruong.chatgptweb.network")
     private var started = false
@@ -313,6 +333,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         config.userContentController.add(scriptBridge, name: "chatWrapper")
         config.userContentController.addUserScript(WKUserScript(
             source: Self.pageScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        config.userContentController.addUserScript(WKUserScript(
+            source: Self.composerVisibilityScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         scriptBridge.target = self
@@ -577,46 +599,73 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         return components.url
     }
 
+    private var interaction = ToolbarInteractionState()
+    private var screenshotToken: UUID?
     private var clipboardRoute: URL?
     private weak var clipboardSurface: BrowserSurfaceView?
     private var clipboardProviders: [NSItemProvider] = []
     private var clipboardToken: UUID?
     private var clipboardChangeCount = 0
     private var clipboardPreviewTask: Task<Void, Never>?
+    private var pasteTask: Task<Void, Never>?
+    private var pasteToken: UUID?
 
-    func beginClipboardPicker(on surface: BrowserSurfaceView) {
+    func beginClipboardPicker(on surface: BrowserSurfaceView) -> Bool {
         guard !status.pasting, cameraToken == nil, clipboardToken == nil,
               let route = Self.attachmentRoute(webView.url), status.failure == nil, !terminated else {
             surface.hideClipboardPicker()
-            return
+            return false
         }
         let token = UUID()
+        guard interaction.beginClipboard(token: token) else {
+            surface.hideClipboardPicker()
+            return false
+        }
         clipboardToken = token
         clipboardSurface = surface
         clipboardRoute = route
+        let preparationStartedAt = ProcessInfo.processInfo.systemUptime
         let board = UIPasteboard.general
         let providers = ClipboardPayload.providersForPasteboard(board)
         clipboardChangeCount = board.changeCount
+        let preparationMS = Int((ProcessInfo.processInfo.systemUptime - preparationStartedAt) * 1000)
+        performanceLogger.info("Clipboard picker preparation=\(preparationMS, privacy: .public) ms items=\(providers.count, privacy: .public)")
         // An iOS paste permission alert may cancel the gesture during access.
-        guard clipboardToken == token else { return }
+        guard clipboardToken == token, interaction.owns(token) else {
+            cancelClipboardPicker()
+            return false
+        }
         clipboardProviders = providers
         let choices = providers.enumerated().map { ClipboardPayload.describe($0.element, index: $0.offset) }
         surface.showClipboardPicker(choices)
-        guard clipboardToken == token else { return }
+        guard clipboardToken == token,
+              interaction.markClipboardPickerReady(token: token) else {
+            cancelClipboardPicker()
+            return false
+        }
         clipboardPreviewTask = Task { @MainActor [weak self] in
+            let previewStartedAt = ProcessInfo.processInfo.systemUptime
             // Load previews sequentially, rather than decoding all images at
             // once. Selection does not depend on previews being ready.
             for (index, provider) in providers.enumerated() {
-                guard !Task.isCancelled, self?.clipboardToken == token else { return }
+                guard !Task.isCancelled, let self, self.clipboardToken == token,
+                      self.interaction.owns(token) else { return }
                 let choice = await ClipboardPayload.preview(provider, choice: choices[index])
-                guard !Task.isCancelled, let self, self.clipboardToken == token else { return }
+                guard !Task.isCancelled, self.clipboardToken == token,
+                      self.interaction.owns(token) else { return }
                 self.clipboardSurface?.updateClipboardChoice(index, choice: choice)
             }
+            guard let self, self.clipboardToken == token else { return }
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - previewStartedAt) * 1000)
+            self.performanceLogger.info("Clipboard previews prepared=\(elapsed, privacy: .public) ms items=\(providers.count, privacy: .public)")
         }
+        return true
     }
 
     func finishClipboardPicker(index: Int?) {
-        guard let index, clipboardProviders.indices.contains(index),
+        guard let token = clipboardToken,
+              interaction.current == .clipboardPicking(token),
+              let index, clipboardProviders.indices.contains(index),
               let route = clipboardRoute,
               Self.attachmentRoute(webView.url) == route,
               UIPasteboard.general.changeCount == clipboardChangeCount,
@@ -631,6 +680,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func cancelClipboardPicker() {
+        let token = clipboardToken
         clipboardToken = nil
         clipboardRoute = nil
         clipboardPreviewTask?.cancel()
@@ -638,10 +688,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         clipboardProviders.removeAll()
         clipboardSurface?.hideClipboardPicker()
         clipboardSurface = nil
+        if let token { interaction.finish(token: token) }
     }
 
     func pasteFromControl() {
-        guard !status.pasting, cameraToken == nil, clipboardToken == nil else { return }
+        guard interaction.isIdle, !status.pasting, cameraToken == nil, clipboardToken == nil else { return }
         guard let route = Self.attachmentRoute(webView.url), status.failure == nil, !terminated else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return
@@ -651,23 +702,42 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     private func pasteProviders(_ providers: [NSItemProvider], route: URL) {
-        guard !status.pasting, Self.attachmentRoute(webView.url) == route,
-              !terminated, status.failure == nil else { return }
+        guard interaction.isIdle, !status.pasting,
+              Self.attachmentRoute(webView.url) == route, !terminated, status.failure == nil else { return }
+        let token = UUID()
+        guard interaction.beginPaste(token: token) else { return }
+        pasteToken = token
         status.pasting = true
-        Task { @MainActor [weak self] in
+        pasteTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.status.pasting = false }
+            defer {
+                if self.pasteToken == token {
+                    self.pasteToken = nil
+                    self.pasteTask = nil
+                    self.status.pasting = false
+                    self.interaction.finish(token: token)
+                }
+            }
             do {
                 let payload = try await ClipboardPayload.read(providers)
-                guard Self.attachmentRoute(self.webView.url) == route, !self.terminated else {
-                    UINotificationFeedbackGenerator().notificationOccurred(.error)
-                    return
-                }
+                guard !Task.isCancelled, self.pasteToken == token,
+                      self.interaction.owns(token),
+                      Self.attachmentRoute(self.webView.url) == route, !self.terminated else { return }
                 try await self.deliverClipboardPayload(payload, route: route)
             } catch {
+                guard self.pasteToken == token else { return }
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
         }
+    }
+
+    func cancelPaste() {
+        guard let token = pasteToken else { return }
+        pasteToken = nil
+        pasteTask?.cancel()
+        pasteTask = nil
+        status.pasting = false
+        interaction.finish(token: token)
     }
 
     private func deliverClipboardPayload(_ payload: ClipboardPayload.Payload, route: URL) async throws {
@@ -729,10 +799,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var cameraTestZoom: CGFloat = 1
     #endif
 
-    func beginQuickCamera(on surface: BrowserSurfaceView) {
-        guard cameraToken == nil, clipboardToken == nil, !status.pasting, status.failure == nil, !terminated,
-              let route = Self.attachmentRoute(webView.url) else { return }
+    func beginQuickCamera(on surface: BrowserSurfaceView) -> Bool {
+        guard interaction.isIdle, cameraToken == nil, clipboardToken == nil,
+              !status.pasting, status.failure == nil, !terminated,
+              let route = Self.attachmentRoute(webView.url) else { return false }
         let token = UUID()
+        guard interaction.beginCamera(token: token) else { return false }
         cameraToken = token
         cameraStartedAt = ProcessInfo.processInfo.systemUptime
         cameraRoute = route
@@ -751,12 +823,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             cameraTestZoom = 1
             // Deterministic simulator fixture; model a cold-start delay.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self, weak surface] in
-                guard let self, self.cameraToken == token else { return }
+                guard let self, self.cameraToken == token,
+                      self.interaction.markCameraReady(token: token) else { return }
                 self.cameraReady = true
-                surface?.setCameraZoomMaximum(8)
+                surface?.setCameraZoomRange(0.5...8)
                 surface?.showCameraPreview(session: nil, orientation: self.cameraOrientation, ready: true)
             }
-            return
+            return true
         }
         #endif
         Task { @MainActor [weak self] in
@@ -795,10 +868,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                     self.quickCamera = nil
                     return
                 }
-                self.cameraSurface?.setCameraZoomMaximum(maximumZoom)
+                self.cameraSurface?.setCameraZoomRange(maximumZoom)
                 self.waitForCameraPreview(token: token, route: route)
             }
         }
+        return true
     }
 
     private func waitForCameraPreview(token: UUID, route: URL) {
@@ -810,6 +884,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                     return
                 }
                 if self.cameraSurface?.cameraPreviewIsLive == true, self.quickCamera?.hasFreshFrame == true {
+                    guard self.interaction.markCameraReady(token: token) else {
+                        self.cancelQuickCamera()
+                        return
+                    }
                     self.cameraReady = true
                     let elapsed = Int((ProcessInfo.processInfo.systemUptime - self.cameraStartedAt) * 1000)
                     self.cameraLogger.info("Camera hold-to-preview=\(elapsed, privacy: .public) ms")
@@ -826,7 +904,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func zoomQuickCamera(_ factor: CGFloat) {
-        guard cameraReady, !cameraCapturing, let token = cameraToken else { return }
+        guard cameraReady, !cameraCapturing, let token = cameraToken,
+              interaction.current == .cameraPreview(token) else { return }
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") {
             cameraTestZoom = factor
@@ -842,14 +921,19 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func finishQuickCamera(capture: Bool) {
         guard let token = cameraToken, let route = cameraRoute else { return }
-        guard capture, cameraReady, Self.attachmentRoute(webView.url) == route,
-              !terminated, status.failure == nil else { cancelQuickCamera(); return }
+        guard capture, cameraReady, interaction.current == .cameraPreview(token),
+              Self.attachmentRoute(webView.url) == route, !terminated, status.failure == nil,
+              interaction.beginCameraCapture(token: token) else {
+            cancelQuickCamera()
+            return
+        }
         cameraReady = false
         cameraCapturing = true
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") {
             cameraSurface?.hideCameraPreview()
-            webView.evaluateJavaScript("document.getElementById('camera-zoom-result').textContent='\(cameraTestZoom > 1.05 ? "Zoom applied" : "Normal zoom")'") { _, _ in }
+            let zoomResult = cameraTestZoom < 0.95 ? "Ultra-wide zoom" : (cameraTestZoom > 1.05 ? "Zoom applied" : "Normal zoom")
+            webView.evaluateJavaScript("document.getElementById('camera-zoom-result').textContent='\(zoomResult)'") { _, _ in }
             var buffer: CVPixelBuffer?
             CVPixelBufferCreate(kCFAllocatorDefault, 3000, 1500, kCVPixelFormatType_32BGRA,
                                 [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
@@ -871,26 +955,40 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     private func completeQuickCamera(_ data: Data?, token: UUID, route: URL) {
-        guard cameraToken == token else { return }
-        cancelQuickCamera()
+        guard cameraToken == token, interaction.current == .cameraCapturing(token) else { return }
         guard let data, !data.isEmpty, data.count <= ClipboardPayload.maxBytes,
               UIApplication.shared.applicationState == .active,
               Self.attachmentRoute(webView.url) == route, !terminated, status.failure == nil,
               !status.pasting else {
+            cancelQuickCamera()
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return
         }
+        cameraSurface?.revealComposerForAttachment()
+        cancelQuickCamera()
+        let pasteToken = UUID()
+        guard interaction.beginPaste(token: pasteToken) else {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return
+        }
+        self.pasteToken = pasteToken
         status.pasting = true
         let name = "Photo-\(UUID().uuidString.prefix(8)).jpg"
-        Task { @MainActor [weak self] in
+        pasteTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.status.pasting = false }
+            defer {
+                if self.pasteToken == pasteToken {
+                    self.pasteToken = nil
+                    self.pasteTask = nil
+                    self.status.pasting = false
+                    self.interaction.finish(token: pasteToken)
+                }
+            }
             // JPEG is ready; keep base64 encoding off the UI thread as well.
             let encoded = await Task.detached(priority: .userInitiated) { data.base64EncodedString() }.value
-            guard Self.attachmentRoute(self.webView.url) == route, !self.terminated else {
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
-                return
-            }
+            guard !Task.isCancelled, self.pasteToken == pasteToken, self.interaction.owns(pasteToken),
+                  UIApplication.shared.applicationState == .active,
+                  Self.attachmentRoute(self.webView.url) == route, !self.terminated else { return }
             let payload = ClipboardPayload.Payload(text: "", files: [[
                 "name": name, "mime": "image/jpeg", "base64": encoded
             ]])
@@ -901,7 +999,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func cancelQuickCamera() {
         guard cameraToken != nil || cameraSurface != nil else { return }
+        let token = cameraToken
         cameraToken = nil
+        if let token { interaction.finish(token: token) }
         cameraRoute = nil
         cameraReady = false
         cameraCapturing = false
@@ -912,22 +1012,36 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func captureFromControl() {
-        guard !status.capturingScreenshot else { return }
+        guard interaction.isIdle, !status.capturingScreenshot else { return }
         guard webView.window != nil, !webView.bounds.isEmpty,
               status.failure == nil, !terminated else {
             status.notice = NSLocalizedString("Unable to capture screenshot.", comment: "")
             return
         }
+        let sourceURL = webView.url
+        let token = UUID()
+        guard interaction.beginScreenshot(token: token) else { return }
+        screenshotToken = token
         status.capturingScreenshot = true
         let startedAt = ProcessInfo.processInfo.systemUptime
         let config = WKSnapshotConfiguration()
         config.rect = webView.bounds
         config.afterScreenUpdates = true
-        webView.takeSnapshot(with: config) { [weak self] image, error in
-            guard let self else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self, self.screenshotToken == token, self.interaction.owns(token) else { return }
+            self.screenshotToken = nil
             self.status.capturingScreenshot = false
+            self.interaction.finish(token: token)
+            self.status.notice = NSLocalizedString("Unable to capture screenshot.", comment: "")
+        }
+        webView.takeSnapshot(with: config) { [weak self] image, error in
+            guard let self, self.screenshotToken == token, self.interaction.owns(token) else { return }
+            self.screenshotToken = nil
+            self.status.capturingScreenshot = false
+            self.interaction.finish(token: token)
             let elapsed = Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000)
             self.performanceLogger.info("Screenshot snapshot=\(elapsed, privacy: .public) ms")
+            guard self.webView.url == sourceURL, !self.terminated else { return }
             guard error == nil, let image else {
                 self.status.notice = NSLocalizedString("Unable to capture screenshot.", comment: "")
                 return
@@ -935,6 +1049,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             self.presentShareSheet(items: [image])
         }
+    }
+
+    func cancelScreenshot() {
+        guard let token = screenshotToken else { return }
+        screenshotToken = nil
+        status.capturingScreenshot = false
+        interaction.finish(token: token)
     }
 
     func reloadFromControl() {
@@ -971,7 +1092,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     // The WebKit media delegate asks for microphone access on first actual
     // use. No permission prompt or audio setup on the normal launch path.
     func releaseIdleResources() {
-        guard cameraToken == nil, !status.pasting else { return }
+        guard interaction.isIdle, cameraToken == nil, clipboardToken == nil, !status.pasting else { return }
         quickCamera = nil
     }
 
@@ -1255,6 +1376,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         cancelClipboardPicker()
         cancelQuickCamera()
+        cancelScreenshot()
+        cancelPaste()
         stopProgress()
         activeNavigation = nil
         terminated = true
@@ -1264,6 +1387,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         cancelClipboardPicker()
         cancelQuickCamera()
+        cancelScreenshot()
+        cancelPaste()
         activeNavigation = navigation
         status.failure = nil
         stopProgress()
@@ -1284,6 +1409,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         refreshHistoryAvailability()
+        if composerHidden { setComposerHidden(true) }
         guard activeNavigation === navigation else { return }
         stopProgress()
         webView.scrollView.refreshControl?.endRefreshing()
@@ -1717,6 +1843,59 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
         root.present(alert, animated: true)
     }
+
+    // Hide only the actual composer, not the page footer or chat transcript.
+    // Attribute-based styling preserves the live React editor and its draft.
+    private static let composerVisibilityScript = """
+    (() => {
+      if (location.hostname !== 'chatgpt.com') return;
+      let hidden = false, observer = null, scheduled = false;
+      const marker = 'data-native-composer-hidden';
+      const selector = '#prompt-textarea,textarea[name="prompt"],[data-testid="composer"] [contenteditable="true"],[data-testid="composer"] textarea';
+      const fallback = 'form .ProseMirror[contenteditable="true"],form [contenteditable="true"][role="textbox"]';
+      const sync = () => {
+        scheduled = false;
+        const root = document.documentElement;
+        if (!root) return;
+        let style = document.getElementById('native-composer-visibility-style');
+        if (!style) {
+          style = document.createElement('style');
+          style.id = 'native-composer-visibility-style';
+          style.textContent = '[data-native-composer-hidden="true"]{display:none!important}';
+          (document.head || root).appendChild(style);
+        }
+        const candidates = query => Array.from(document.querySelectorAll(query)).filter(node =>
+          !node.closest('[hidden],[inert],[aria-hidden="true"]') &&
+          (node.closest('['+marker+']') || node.getClientRects().length));
+        const primary = hidden ? candidates(selector) : [];
+        const editors = hidden ? (primary.length ? primary : candidates(fallback)) : [];
+        const composers = new Set(editors.map(editor => editor.closest('form,[data-testid="composer"]') || editor));
+        document.querySelectorAll('['+marker+']').forEach(node => {
+          if (!composers.has(node)) node.removeAttribute(marker);
+        });
+        composers.forEach(composer => {
+          if (composer.getAttribute(marker) === 'true') return;
+          if (composer.contains(document.activeElement)) document.activeElement.blur();
+          composer.setAttribute(marker, 'true');
+        });
+      };
+      const schedule = () => {
+        if (scheduled) return;
+        scheduled = true;
+        requestAnimationFrame(sync);
+      };
+      window.__nativeComposerVisibility = value => {
+        hidden = !!value;
+        observer?.disconnect();
+        observer = null;
+        sync();
+        if (hidden) {
+          observer = new MutationObserver(schedule);
+          observer.observe(document, {childList:true,subtree:true,attributes:true,attributeFilter:['id','hidden','aria-hidden','inert','data-testid']});
+        }
+      };
+    })();
+    """
 
     private static let pageScript = """
     (() => {

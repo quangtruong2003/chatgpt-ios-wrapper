@@ -1,6 +1,7 @@
 import UIKit
 import WebKit
 import AVFoundation
+import OSLog
 
 /// A single UIKit surface owns BOTH WKWebView and the small floating capsule.
 /// There is no full-screen toolbar overlay or independent SwiftUI hosting view.
@@ -11,10 +12,18 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     var forward: () -> Void = {}
     var screenshot: () -> Void = {}
     var paste: () -> Void = {}
-    var cameraBegin: () -> Void = {}
+    var cameraBegin: () -> Bool = { false }
     var cameraEnd: (Bool) -> Void = { _ in }
     var cameraZoom: (CGFloat) -> Void = { _ in }
-    var clipboardBegin: () -> Void = {}
+    var composerVisibilityChanged: (Bool) -> Void = { _ in }
+    private var docked = UserDefaults.standard.bool(forKey: "toolbarDocked")
+    private var composerHidden = false
+    private var stylePicker: UIVisualEffectView?
+    private var styleRows: [UIButton] = []
+    private var styleFingerSelection: Int?
+    private var cameraCancelButton: UIButton?
+    private var zoomMinimum: CGFloat = 1
+    var clipboardBegin: () -> Bool = { false }
     var clipboardEnd: (Int?) -> Void = { _ in }
     private var clipboardHolding = false
     private var clipboardPicker: UIVisualEffectView?
@@ -27,6 +36,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     private var cameraGesture: HoldZoomGesture?
     private var cameraOrigin: CGPoint?
     private var zoomMaximum: CGFloat = 1
+    private var appliedZoom: CGFloat = 1
+    private var requestedZoom: CGFloat = 1
     private var zoomLabel: UILabel?
     private var zoomReady = false
     private var cameraPreview: UIView?
@@ -35,12 +46,18 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     private var cameraButton: UIButton!
     private var cameraHolding = false
     private var cameraViewport: CGSize?
+    private var cameraSafeAreaInsets: UIEdgeInsets?
+    private var cameraInterfaceOrientation: UIInterfaceOrientation?
+    private var clipboardSafeAreaInsets: UIEdgeInsets?
     var cameraPreviewIsLive: Bool { previewLayer?.isPreviewing == true }
 
     private let defaults = UserDefaults.standard
     private let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterialDark))
     private let stack = UIStackView()
     private let feedback = UIImpactFeedbackGenerator(style: .light)
+    private let performanceLogger = Logger(subsystem: "com.quangtruong.chatgptweb", category: "Toolbar")
+    private var dragStartedAt: TimeInterval?
+    private var expansionAnimationGeneration: UInt64 = 0
     private let panelWidth: CGFloat = 44
     private let margin: CGFloat = 6
     private var storedX: Double
@@ -48,6 +65,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     private var expanded: Bool
     private var dragOrigin: CGPoint?
     private var dragTranslation: CGPoint = .zero
+    private weak var panGesture: UIPanGestureRecognizer?
+    private var lastViewportSize: CGSize?
+    private var lastSafeAreaInsets: UIEdgeInsets?
     private var actionButtons: [UIButton] = []
     private var toggleButton: UIButton!
     private var divider: UIView!
@@ -56,6 +76,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     private var laidOutExpanded: Bool?
     private lazy var clipboardSymbol = UIImage(systemName: "clipboard")
     private lazy var hourglassSymbol = UIImage(systemName: "hourglass")
+    private var clipboardRowHeight: CGFloat {
+        let title = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
+        let subtitle = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
+        return max(54, ceil(title.lineHeight + subtitle.lineHeight + 12))
+    }
 
     init(webView: WKWebView) {
         self.webView = webView
@@ -63,13 +88,20 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         storedX = initialDefaults.object(forKey: "floatingReloadX") as? Double ?? 1
         storedY = initialDefaults.object(forKey: "floatingReloadY") as? Double ?? 0.6
         expanded = initialDefaults.bool(forKey: "floatingToolbarExpanded")
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--toolbar-ui-test") &&
+           !ProcessInfo.processInfo.arguments.contains("--toolbar-layout-ui-test") {
+            docked = false
+        }
+        #endif
         super.init(frame: .zero)
         backgroundColor = .clear
         isOpaque = false
         panel.clipsToBounds = true
         panel.layer.cornerCurve = .continuous
         panel.layer.borderWidth = 1 / UIScreen.main.scale
-        panel.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        let borderAlpha: CGFloat = UIAccessibility.isDarkerSystemColorsEnabled ? 0.48 : 0.22
+        panel.layer.borderColor = UIColor.white.withAlphaComponent(borderAlpha).cgColor
         addSubview(webView)
         addSubview(panel)
         stack.axis = .vertical
@@ -89,9 +121,24 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         clipboardHoldRecognizer.allowableMovement = 18
         clipboardHoldRecognizer.cancelsTouchesInView = true
         actionButtons[1].addGestureRecognizer(clipboardHoldRecognizer)
-        actionButtons[1].accessibilityHint = NSLocalizedString("Tap to paste all; hold and slide to select", comment: "")
-        cameraButton = button("camera.fill", "Hold to take photo", "toolbar.camera") {}
-        cameraButton.accessibilityHint = NSLocalizedString("Hold to preview; release to attach photo", comment: "")
+        actionButtons[0].accessibilityHint = NSLocalizedString("Reloads the current page", comment: "")
+        actionButtons[1].accessibilityHint = NSLocalizedString("Tap to paste all; hold and slide to select; use actions to choose one item", comment: "")
+        actionButtons[2].accessibilityHint = NSLocalizedString("Captures the visible page and opens sharing", comment: "")
+        actionButtons[3].accessibilityHint = NSLocalizedString("Navigates to the previous page", comment: "")
+        actionButtons[4].accessibilityHint = NSLocalizedString("Navigates to the next page", comment: "")
+        actionButtons[1].accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: NSLocalizedString("Choose clipboard item", comment: ""),
+                                         target: self, selector: #selector(openClipboardPickerForAccessibility(_:)))
+        ]
+        cameraButton = button("camera.fill", "Quick camera", "toolbar.camera") { [weak self] in
+            guard let self, UIAccessibility.isVoiceOverRunning else { return }
+            _ = self.beginAccessibleCameraPreview()
+        }
+        cameraButton.accessibilityHint = NSLocalizedString("Hold to preview; release to attach photo; use actions for camera controls", comment: "")
+        cameraButton.accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: NSLocalizedString("Open camera preview", comment: ""),
+                                         target: self, selector: #selector(accessibilityOpenCameraPreview(_:)))
+        ]
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(cameraHold(_:)))
         hold.minimumPressDuration = 0.10
         hold.numberOfTouchesRequired = 1
@@ -101,7 +148,16 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         actionButtons.append(cameraButton)
         for button in actionButtons { stack.addArrangedSubview(button) }
         toggleButton = button("ellipsis", "Expand toolbar", "toolbar.toggle") { [weak self] in self?.toggle() }
+        toggleButton.accessibilityHint = NSLocalizedString("Shows or hides the toolbar actions", comment: "")
         stack.addArrangedSubview(toggleButton)
+        let styleHold = UILongPressGestureRecognizer(target: self, action: #selector(toolbarStyleHold(_:)))
+        styleHold.minimumPressDuration = 0.32
+        styleHold.allowableMovement = 12
+        styleHold.cancelsTouchesInView = true
+        toggleButton.addGestureRecognizer(styleHold)
+        toggleButton.accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: NSLocalizedString("Toolbar layout", comment: ""), target: self, selector: #selector(openToolbarStyle(_:)))
+        ]
         divider = UIView()
         divider.backgroundColor = UIColor.white.withAlphaComponent(0.18)
         divider.isUserInteractionEnabled = false
@@ -112,12 +168,58 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         pan.maximumNumberOfTouches = 1
         pan.delegate = self
         pan.require(toFail: clipboardHoldRecognizer)
+        pan.require(toFail: styleHold)
+        panGesture = pan
         panel.addGestureRecognizer(pan)
+        pan.isEnabled = !docked
         refreshExpandedState()
         updateAvailability(canBack: false, canForward: false, capturing: false, pasting: false)
     }
 
     required init?(coder: NSCoder) { return nil }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory { hideStylePicker() }
+        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory,
+           clipboardPicker != nil {
+            // Re-open on demand with the new metrics instead of leaving a picker
+            // whose row hit regions no longer match its Dynamic Type layout.
+            hideClipboardPicker()
+            clipboardEnd(nil)
+        }
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
+    }
+
+    private func animatePresentation(_ view: UIView, duration: TimeInterval, initialScale: CGFloat) {
+        let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        view.alpha = 0
+        if !reduceMotion {
+            view.transform = CGAffineTransform(scaleX: initialScale, y: initialScale)
+        }
+        UIView.animate(withDuration: reduceMotion ? 0.12 : duration, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+            view.alpha = 1
+            view.transform = .identity
+        }
+    }
+
+    private func animateDismissal(_ view: UIView, duration: TimeInterval, finalScale: CGFloat,
+                                  completion: @escaping () -> Void) {
+        let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        UIView.animate(withDuration: reduceMotion ? 0.10 : duration, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseIn],
+                       animations: {
+            view.alpha = 0
+            if !reduceMotion {
+                view.transform = CGAffineTransform(scaleX: finalScale, y: finalScale)
+            }
+        }, completion: { _ in completion() })
+    }
 
     private func button(_ symbol: String, _ label: String, _ identifier: String,
                         action: @escaping () -> Void) -> UIButton {
@@ -128,7 +230,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         button.accessibilityLabel = NSLocalizedString(label, comment: "")
         button.accessibilityIdentifier = identifier
         button.addAction(UIAction { [weak self] _ in
-            guard let self, self.dragOrigin == nil, !self.cameraHolding, !self.clipboardHolding, self.clipboardPicker == nil else { return }
+            guard let self, self.dragOrigin == nil, !self.cameraHolding, self.cameraPreview == nil,
+                  !self.clipboardHolding, self.clipboardPicker == nil else { return }
             self.feedback.impactOccurred()
             action()
         }, for: .touchUpInside)
@@ -138,23 +241,29 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     func updateAvailability(canBack: Bool, canForward: Bool, capturing: Bool, pasting: Bool) {
         // SwiftUI updates this representable for other browser status changes.
         // Touch UIKit properties only when the relevant state actually changes.
-        if availability?.pasting != pasting {
-            actionButtons[1].isEnabled = !pasting
-            actionButtons[1].alpha = pasting ? 0.45 : 1
+        let busy = capturing || pasting
+        let busyChanged = availability?.capturing != capturing || availability?.pasting != pasting
+        if busyChanged {
+            actionButtons[0].isEnabled = !busy
+            actionButtons[0].alpha = busy ? 0.45 : 1
+            actionButtons[1].isEnabled = !busy
+            actionButtons[1].alpha = busy ? 0.45 : 1
             actionButtons[1].setImage(pasting ? hourglassSymbol : clipboardSymbol, for: .normal)
             actionButtons[1].accessibilityLabel = NSLocalizedString(pasting ? "Pasting…" : "Paste", comment: "")
+            actionButtons[2].isEnabled = !busy
+            actionButtons[2].alpha = busy ? 0.35 : 1
+            cameraButton.isEnabled = !busy
+            cameraButton.alpha = busy ? 0.45 : 1
         }
-        if availability?.capturing != capturing {
-            actionButtons[2].isEnabled = !capturing
-            actionButtons[2].alpha = capturing ? 0.35 : 1
+        if availability?.back != canBack || busyChanged {
+            let enabled = canBack && !busy
+            actionButtons[3].isEnabled = enabled
+            actionButtons[3].alpha = enabled ? 1 : 0.35
         }
-        if availability?.back != canBack {
-            actionButtons[3].isEnabled = canBack
-            actionButtons[3].alpha = canBack ? 1 : 0.35
-        }
-        if availability?.forward != canForward {
-            actionButtons[4].isEnabled = canForward
-            actionButtons[4].alpha = canForward ? 1 : 0.35
+        if availability?.forward != canForward || busyChanged {
+            let enabled = canForward && !busy
+            actionButtons[4].isEnabled = enabled
+            actionButtons[4].alpha = enabled ? 1 : 0.35
         }
         availability = (canBack, canForward, capturing, pasting)
     }
@@ -162,7 +271,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         // The camera hold has its own gesture; the other buttons still drag.
         if gestureRecognizer is UIPanGestureRecognizer {
-            if cameraHolding || cameraPreview != nil || clipboardHolding || clipboardPicker != nil { return false }
+            if docked || stylePicker != nil || cameraHolding || cameraPreview != nil || clipboardHolding || clipboardPicker != nil { return false }
             if let view = touch.view, view === cameraButton || view.isDescendant(of: cameraButton) { return false }
         }
         return true
@@ -171,33 +280,53 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     @objc private func cameraHold(_ recognizer: UILongPressGestureRecognizer) {
         switch recognizer.state {
         case .began:
-            guard !cameraHolding, !clipboardHolding, clipboardPicker == nil else { return }
+            guard stylePicker == nil, !cameraHolding, cameraPreview == nil, !clipboardHolding, clipboardPicker == nil,
+                  availability?.capturing != true, availability?.pasting != true else { return }
             cameraHolding = true
             cameraOrigin = recognizer.location(in: self)
             cameraGesture = HoldZoomGesture(panelCenterY: Double(panel.center.y), height: Double(bounds.height),
                                             startY: Double(cameraOrigin?.y ?? panel.center.y))
+            zoomMinimum = 1
             zoomMaximum = 1
+            appliedZoom = 1
+            requestedZoom = 1
             zoomReady = false
             cameraButton.tintColor = .systemYellow
-            cameraBegin()
+            guard cameraBegin() else {
+                cameraHolding = false
+                cameraGesture = nil
+                cameraOrigin = nil
+                cameraButton.tintColor = .white
+                return
+            }
         case .changed:
             guard cameraHolding, let origin = cameraOrigin else { return }
             let point = recognizer.location(in: self)
-            if HoldZoomGesture.shouldCancel(dx: Double(point.x-origin.x), dy: Double(point.y-origin.y), width: Double(bounds.width)) {
-                cameraHolding = false
-                cameraButton.tintColor = .white
-                cameraEnd(false)
+            if cameraCancelButton.map({ $0.convert($0.bounds, to: self).insetBy(dx: -6, dy: -6).contains(point) }) == true || HoldZoomGesture.shouldCancel(dx: Double(point.x-origin.x), dy: Double(point.y-origin.y), width: Double(bounds.width)) {
+                cancelCameraFromControl()
                 return
             }
             guard zoomReady, var gesture = cameraGesture else { return }
-            let factor = gesture.update(y: Double(point.y), minimum: 1, maximum: Double(zoomMaximum))
+            let previous = gesture.factor
+            let factor = gesture.update(y: Double(point.y), minimum: Double(zoomMinimum), maximum: Double(zoomMaximum))
             cameraGesture = gesture
-            cameraZoom(CGFloat(factor))
+            updateCameraHint()
+            if abs(factor - previous) >= 0.005 {
+                requestedZoom = CGFloat(factor)
+                cameraZoom(CGFloat(factor))
+            }
         case .ended, .cancelled, .failed:
             guard cameraHolding else { return }
-            cameraHolding = false
-            cameraButton.tintColor = .white
-            cameraEnd(recognizer.state == .ended)
+            let point = recognizer.location(in: self)
+            let cancelTarget = cameraCancelButton.map { $0.convert($0.bounds, to: self).insetBy(dx: -6, dy: -6).contains(point) } ?? false
+            let sideways = cameraOrigin.map { HoldZoomGesture.shouldCancel(dx: Double(point.x - $0.x), dy: Double(point.y - $0.y), width: Double(bounds.width)) } ?? false
+            if cancelTarget || sideways || recognizer.state != .ended {
+                cancelCameraFromControl()
+            } else {
+                cameraHolding = false
+                cameraButton.tintColor = .white
+                cameraEnd(true)
+            }
         default: break
         }
     }
@@ -209,31 +338,61 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             preview.clipsToBounds = true
             // Intentionally block chat touches ONLY during camera preview.
             preview.isUserInteractionEnabled = true
-            preview.isAccessibilityElement = true
-            preview.accessibilityLabel = NSLocalizedString("Camera preview", comment: "")
+            preview.isAccessibilityElement = false
+            preview.accessibilityViewIsModal = true
             cameraViewport = bounds.size
+            cameraSafeAreaInsets = safeAreaInsets
+            cameraInterfaceOrientation = window?.windowScene?.interfaceOrientation
             preview.accessibilityIdentifier = "camera.preview"
             let hint = UILabel()
             hint.textAlignment = .center
             hint.textColor = .white
             hint.backgroundColor = UIColor.black.withAlphaComponent(0.65)
-            hint.font = .systemFont(ofSize: 14, weight: .medium)
-            hint.numberOfLines = 2
+            hint.font = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
+            hint.adjustsFontForContentSizeCategory = true
+            hint.numberOfLines = 3
+            hint.accessibilityLabel = NSLocalizedString("Camera status", comment: "")
+            hint.isAccessibilityElement = true
             preview.addSubview(hint)
             let zoom = UILabel()
             zoom.textAlignment = .center
             zoom.textColor = .white
-            zoom.font = .monospacedDigitSystemFont(ofSize: 19, weight: .semibold)
-            zoom.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+            zoom.font = UIFontMetrics(forTextStyle: .headline).scaledFont(
+                for: .monospacedDigitSystemFont(ofSize: 19, weight: .semibold),
+                compatibleWith: traitCollection
+            )
+            zoom.adjustsFontForContentSizeCategory = true
+            zoom.backgroundColor = UIColor.black.withAlphaComponent(0.72)
             zoom.layer.cornerRadius = 16
             zoom.clipsToBounds = true
             zoom.accessibilityIdentifier = "camera.zoom"
+            zoom.accessibilityLabel = NSLocalizedString("Zoom level", comment: "")
+            zoom.accessibilityValue = "1.0×"
+            zoom.isAccessibilityElement = true
             zoom.text = "1.0×"
             preview.addSubview(zoom)
+            var config = UIButton.Configuration.filled()
+            config.title = NSLocalizedString("Cancel", comment: "")
+            config.image = UIImage(systemName: "xmark")
+            config.imagePadding = 6
+            config.baseBackgroundColor = UIColor(white: 0.15, alpha: 0.88)
+            config.baseForegroundColor = .white
+            config.cornerStyle = .capsule
+            let cancel = UIButton(configuration: config)
+            cancel.accessibilityIdentifier = "camera.cancel"
+            cancel.accessibilityLabel = NSLocalizedString("Cancel camera", comment: "")
+            cancel.addAction(UIAction { [weak self] _ in self?.cancelCameraFromControl() }, for: .touchUpInside)
+            preview.addSubview(cancel)
+            cameraCancelButton = cancel
+            preview.accessibilityElements = [cancel, hint, zoom]
             zoomLabel = zoom
-            insertSubview(preview, belowSubview: panel)
             cameraPreview = preview
             cameraHint = hint
+            insertSubview(preview, belowSubview: panel)
+            animatePresentation(preview, duration: 0.20, initialScale: 0.985)
+            if UIAccessibility.isVoiceOverRunning {
+                UIAccessibility.post(notification: .screenChanged, argument: hint)
+            }
         }
         if let session, previewLayer == nil, let preview = cameraPreview {
             let layer = AVCaptureVideoPreviewLayer(session: session)
@@ -245,39 +404,137 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             previewLayer = layer
         }
         zoomReady = ready
-        let direction = cameraGesture?.direction ?? -1
-        let hint = ready ? (direction < 0 ? "Slide up to zoom · Release to capture" : "Slide down to zoom · Release to capture") : "Starting camera…"
-        cameraHint?.text = NSLocalizedString(hint, comment: "")
-        cameraPreview?.accessibilityValue = cameraHint?.text
+        updateCameraAccessibilityActions(ready: ready)
+        updateCameraHint()
         cameraButton.tintColor = ready ? .systemGreen : .systemYellow
+        if ready, UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement, argument: cameraHint?.text)
+        }
         setNeedsLayout()
         layoutIfNeeded()
     }
 
-    func setCameraZoomMaximum(_ maximum: CGFloat) {
-        zoomMaximum = max(1, maximum)
+    private func updateCameraAccessibilityActions(ready: Bool) {
+        guard let preview = cameraPreview else { return }
+        var actions = [
+            UIAccessibilityCustomAction(name: NSLocalizedString("Cancel camera", comment: ""),
+                                         target: self, selector: #selector(accessibilityCancelCamera(_:)))
+        ]
+        if ready {
+            actions.insert(UIAccessibilityCustomAction(name: NSLocalizedString("Capture photo", comment: ""),
+                                                       target: self, selector: #selector(accessibilityCapturePreview(_:))), at: 0)
+            actions.append(UIAccessibilityCustomAction(name: NSLocalizedString("Zoom in", comment: ""),
+                                                        target: self, selector: #selector(accessibilityZoomIn(_:))))
+            actions.append(UIAccessibilityCustomAction(name: NSLocalizedString("Zoom out", comment: ""),
+                                                        target: self, selector: #selector(accessibilityZoomOut(_:))))
+        }
+        preview.accessibilityCustomActions = actions
+        zoomLabel?.accessibilityCustomActions = actions
+    }
+
+    private func updateCameraHint() {
+        let text: String
+        if !zoomReady {
+            text = "Starting camera…"
+        } else if let direction = cameraGesture?.direction {
+            text = direction < 0 ? "Slide up to zoom · Release to capture" : "Slide down to zoom · Release to capture"
+        } else if UIAccessibility.isVoiceOverRunning {
+            text = "Use actions to zoom, capture, or cancel"
+        } else {
+            text = "Slide to zoom · Release to capture"
+        }
+        let instruction = NSLocalizedString(text, comment: "")
+        cameraHint?.text = cameraHolding ? instruction + "\n" + NSLocalizedString("Slide sideways to cancel", comment: "") : instruction
+        cameraHint?.accessibilityValue = cameraHint?.text
+    }
+
+    @objc private func accessibilityOpenCameraPreview(_ action: UIAccessibilityCustomAction) -> Bool {
+        beginAccessibleCameraPreview()
+    }
+
+    private func beginAccessibleCameraPreview() -> Bool {
+        guard !cameraHolding, !clipboardHolding, cameraPreview == nil, clipboardPicker == nil,
+              availability?.capturing != true, availability?.pasting != true else { return false }
+        return cameraBegin()
+    }
+
+    @objc private func accessibilityCapturePreview(_ action: UIAccessibilityCustomAction) -> Bool {
+        guard cameraPreview != nil, zoomReady else { return false }
+        cameraEnd(true)
+        return true
+    }
+
+    private func cancelCameraFromControl() {
+        guard cameraPreview != nil || cameraHolding else { return }
+        cameraHolding = false
+        feedback.impactOccurred()
+        cameraButton.tintColor = .white
+        cameraEnd(false)
+    }
+
+    @objc private func accessibilityCancelCamera(_ action: UIAccessibilityCustomAction) -> Bool {
+        guard cameraPreview != nil else { return false }
+        cancelCameraFromControl()
+        return true
+    }
+
+    @objc private func accessibilityZoomIn(_ action: UIAccessibilityCustomAction) -> Bool {
+        guard cameraPreview != nil, zoomReady, requestedZoom < zoomMaximum else { return false }
+        requestedZoom = min(zoomMaximum, requestedZoom * 1.25)
+        cameraZoom(requestedZoom)
+        return true
+    }
+
+    @objc private func accessibilityZoomOut(_ action: UIAccessibilityCustomAction) -> Bool {
+        guard cameraPreview != nil, zoomReady, requestedZoom > zoomMinimum else { return false }
+        requestedZoom = max(zoomMinimum, requestedZoom / 1.25)
+        cameraZoom(requestedZoom)
+        return true
+    }
+
+    func setCameraZoomRange(_ range: ClosedRange<CGFloat>) {
+        zoomMinimum = range.lowerBound.isFinite ? max(0.01, range.lowerBound) : 1
+        zoomMaximum = range.upperBound.isFinite ? max(zoomMinimum, range.upperBound) : 1
+        requestedZoom = min(zoomMaximum, max(zoomMinimum, 1))
+        showAppliedZoom(requestedZoom)
     }
 
     func showAppliedZoom(_ factor: CGFloat) {
-        guard cameraPreview != nil else { return }
-        let text = String(format: "%.1f×", Double(factor))
+        guard cameraPreview != nil, factor.isFinite else { return }
+        appliedZoom = max(zoomMinimum, min(zoomMaximum, factor))
+        let text = String(format: "%.1f×", Double(appliedZoom))
         if zoomLabel?.text != text { zoomLabel?.text = text }
-        cameraPreview?.accessibilityValue = "\(cameraHint?.text ?? "") · \(text)"
+        zoomLabel?.accessibilityValue = text
+        if abs(appliedZoom - requestedZoom) < 0.02 { requestedZoom = appliedZoom }
     }
 
     func hideCameraPreview() {
+        guard cameraPreview != nil || cameraHolding || cameraViewport != nil || cameraGesture != nil else { return }
         cameraHolding = false
         cameraGesture = nil
         cameraOrigin = nil
         zoomReady = false
         zoomLabel = nil
+        cameraCancelButton = nil
         previewLayer?.removeFromSuperlayer()
         previewLayer = nil
-        cameraPreview?.removeFromSuperview()
+        let preview = cameraPreview
+        preview?.accessibilityElementsHidden = true
+        preview?.accessibilityViewIsModal = false
         cameraPreview = nil
         cameraHint = nil
         cameraViewport = nil
+        cameraSafeAreaInsets = nil
+        cameraInterfaceOrientation = nil
         cameraButton.tintColor = .white
+        if let preview {
+            animateDismissal(preview, duration: 0.16, finalScale: 0.99) {
+                preview.removeFromSuperview()
+            }
+        }
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .layoutChanged, argument: cameraButton)
+        }
     }
 
     // One continuous touch: press to open, slide into a row, release to paste.
@@ -288,7 +545,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             guard !cameraHolding, cameraPreview == nil, !clipboardHolding, availability?.pasting != true else { return }
             clipboardHolding = true
             clipboardFinger = recognizer.location(in: self)
-            clipboardBegin()
+            guard clipboardBegin() else { hideClipboardPicker(); return }
         case .changed:
             guard clipboardHolding else { return }
             clipboardFinger = recognizer.location(in: self)
@@ -304,58 +561,113 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    @objc private func openClipboardPickerForAccessibility(_ action: UIAccessibilityCustomAction) -> Bool {
+        guard !cameraHolding, cameraPreview == nil, !clipboardHolding,
+              clipboardPicker == nil, availability?.pasting != true else { return false }
+        clipboardHolding = true
+        clipboardFinger = nil
+        guard clipboardBegin() else {
+            hideClipboardPicker()
+            return false
+        }
+        return true
+    }
+
+    @objc private func accessibilityCancelClipboardPicker(_ action: UIAccessibilityCustomAction) -> Bool {
+        guard clipboardHolding, clipboardPicker != nil else { return false }
+        hideClipboardPicker()
+        clipboardEnd(nil)
+        return true
+    }
+
+    private func commitClipboardSelection(_ index: Int) {
+        guard clipboardHolding, clipboardRows.indices.contains(index) else { return }
+        feedback.impactOccurred()
+        hideClipboardPicker()
+        clipboardEnd(index)
+    }
+
     func showClipboardPicker(_ choices: [ClipboardPayload.Choice]) {
         guard clipboardHolding else { return }
+        let rowHeight = clipboardRowHeight
+        let headerFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
+        let preferredHeaderHeight = max(40, ceil(headerFont.lineHeight * 2 + 8))
+        let headerHeight = min(preferredHeaderHeight, max(32, bounds.height - 60))
         let anchor = actionButtons[1].convert(actionButtons[1].bounds, to: self)
         let layout = ClipboardPickerLayout(viewWidth: Double(bounds.width), viewHeight: Double(bounds.height),
             panelMinX: Double(panel.frame.minX), panelMaxX: Double(panel.frame.maxX),
-            anchorY: Double(anchor.midY), count: choices.count)
-        guard layout.width >= 70, layout.height >= 70 else { hideClipboardPicker(); clipboardEnd(nil); return }
+            anchorY: Double(anchor.midY), count: choices.count,
+            rowHeight: Double(rowHeight), headerHeight: Double(headerHeight),
+            safeAreaTop: Double(safeAreaInsets.top), safeAreaBottom: Double(safeAreaInsets.bottom),
+            safeAreaLeft: Double(safeAreaInsets.left), safeAreaRight: Double(safeAreaInsets.right))
+        let pickerFrame = docked ? popupAbovePanel(anchorX: anchor.midX, preferredHeight: headerHeight + 4 + CGFloat(max(1, choices.count)) * rowHeight) :
+            CGRect(x: layout.x, y: layout.y, width: layout.width, height: layout.height)
+        guard pickerFrame.width >= 70, pickerFrame.height >= 70 else { hideClipboardPicker(); clipboardEnd(nil); return }
         let picker = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterialDark))
-        picker.frame = CGRect(x: layout.x, y: layout.y, width: layout.width, height: layout.height)
+        picker.frame = pickerFrame
         picker.layer.cornerRadius = 14
         picker.layer.cornerCurve = .continuous
-        picker.layer.borderColor = UIColor.white.withAlphaComponent(0.20).cgColor
+        let borderAlpha: CGFloat = UIAccessibility.isDarkerSystemColorsEnabled ? 0.48 : 0.20
+        picker.layer.borderColor = UIColor.white.withAlphaComponent(borderAlpha).cgColor
         picker.layer.borderWidth = 1 / UIScreen.main.scale
         picker.clipsToBounds = true
         picker.accessibilityIdentifier = "clipboard.picker"
-        let header = UILabel(frame: CGRect(x: 12,y: 0,width: picker.bounds.width-24,height: 36))
-        header.font = .systemFont(ofSize: 12, weight: .semibold)
+        picker.accessibilityViewIsModal = true
+        let header = UILabel(frame: CGRect(x: 12, y: 0, width: picker.bounds.width-24, height: headerHeight))
+        header.font = headerFont
+        header.adjustsFontForContentSizeCategory = true
+        header.numberOfLines = 2
+        header.lineBreakMode = .byTruncatingTail
         header.textColor = .secondaryLabel
         header.text = choices.isEmpty ? NSLocalizedString("Clipboard is empty or paste access was denied.", comment: "") :
             "\(NSLocalizedString("Clipboard", comment: "")) · \(choices.count)"
-        header.adjustsFontSizeToFitWidth = true
+        header.adjustsFontSizeToFitWidth = false
+        header.accessibilityIdentifier = "clipboard.header"
+        header.isAccessibilityElement = true
+        header.accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: NSLocalizedString("Cancel clipboard selection", comment: ""),
+                                         target: self, selector: #selector(accessibilityCancelClipboardPicker(_:)))
+        ]
         picker.contentView.addSubview(header)
-        let scroll = UIScrollView(frame: CGRect(x: 4, y: 36, width: picker.bounds.width-8, height: picker.bounds.height-40))
-        scroll.contentSize = CGSize(width: scroll.bounds.width, height: CGFloat(choices.count)*54)
+        let scroll = UIScrollView(frame: CGRect(x: 4, y: headerHeight, width: picker.bounds.width-8, height: picker.bounds.height-headerHeight-4))
+        scroll.contentSize = CGSize(width: scroll.bounds.width, height: CGFloat(choices.count)*rowHeight)
         scroll.showsVerticalScrollIndicator = true
         scroll.contentInsetAdjustmentBehavior = .never
         scroll.bounces = false
         picker.contentView.addSubview(scroll)
         for (index, choice) in choices.enumerated() {
             let row = UIButton(type: .system)
-            row.frame = CGRect(x: 0, y: CGFloat(index)*54, width: scroll.bounds.width, height: 52)
+            row.frame = CGRect(x: 0, y: CGFloat(index)*rowHeight, width: scroll.bounds.width, height: rowHeight-2)
             row.layer.cornerRadius = 8
             row.accessibilityIdentifier = "clipboard.item.\(index)"
             row.configuration = clipboardConfiguration(choice)
             row.accessibilityLabel = "\(choice.title), \(choice.subtitle)"
+            row.accessibilityHint = NSLocalizedString("Pastes only this clipboard item", comment: "")
+            row.addAction(UIAction { [weak self] _ in self?.commitClipboardSelection(index) }, for: .touchUpInside)
             scroll.addSubview(row)
             clipboardRows.append(row)
         }
         clipboardPicker = picker
         clipboardScroll = scroll
         clipboardViewport = bounds.size
+        clipboardSafeAreaInsets = safeAreaInsets
         addSubview(picker)
+        animatePresentation(picker, duration: 0.18, initialScale: 0.97)
         let link = CADisplayLink(target: self, selector: #selector(scrollClipboardIfNeeded))
         link.isPaused = true
         link.add(to: .main, forMode: .common)
         clipboardScrollLink = link
         feedback.impactOccurred()
         updateClipboardSelection()
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .screenChanged, argument: header)
+        }
     }
 
     private func clipboardConfiguration(_ choice: ClipboardPayload.Choice) -> UIButton.Configuration {
         var config = UIButton.Configuration.plain()
+        let titleFont = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
+        let subtitleFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
         config.title = choice.title
         config.subtitle = choice.subtitle
         config.image = choice.thumbnail?.withRenderingMode(.alwaysOriginal) ?? UIImage(systemName: choice.symbol)
@@ -366,10 +678,10 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         config.titleLineBreakMode = .byTruncatingTail
         config.subtitleLineBreakMode = .byTruncatingTail
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { value in
-            var result = value; result.font = .systemFont(ofSize: 14, weight: .semibold); return result
+            var result = value; result.font = titleFont; return result
         }
         config.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { value in
-            var result = value; result.font = .systemFont(ofSize: 11); result.foregroundColor = .secondaryLabel; return result
+            var result = value; result.font = subtitleFont; result.foregroundColor = .secondaryLabel; return result
         }
         return config
     }
@@ -384,7 +696,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         guard let scroll = clipboardScroll, let finger = clipboardFinger else { return }
         let point = convert(finger, to: scroll)
         let inside = scroll.bounds.contains(point)
-        let index = inside ? Int(floor(point.y / 54)) : -1
+        let index = inside ? Int(floor(point.y / clipboardRowHeight)) : -1
         let selected = clipboardRows.indices.contains(index) ? index : nil
         if clipboardSelected != selected {
             if let old = clipboardSelected { clipboardRows[old].backgroundColor = .clear }
@@ -412,58 +724,109 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     }
 
     func hideClipboardPicker() {
+        guard clipboardPicker != nil || clipboardHolding || clipboardScrollLink != nil || !clipboardRows.isEmpty else { return }
         clipboardHolding = false
         clipboardScrollLink?.invalidate()
         clipboardScrollLink = nil
-        clipboardPicker?.removeFromSuperview()
+        let picker = clipboardPicker
+        picker?.accessibilityElementsHidden = true
+        picker?.accessibilityViewIsModal = false
         clipboardPicker = nil
         clipboardScroll = nil
         clipboardRows.removeAll()
         clipboardSelected = nil
         clipboardFinger = nil
         clipboardViewport = nil
+        clipboardSafeAreaInsets = nil
+        if let picker {
+            animateDismissal(picker, duration: 0.14, finalScale: 0.985) {
+                picker.removeFromSuperview()
+            }
+        }
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .layoutChanged, argument: actionButtons[1])
+        }
     }
 
     private var panelHeight: CGFloat {
+        if docked { return min(50, bounds.height) }
         guard expanded else { return min(44, bounds.height) }
-        return min(288, max(44, bounds.height - margin * 2))
+        // Six actions plus the toggle need seven 44 pt rows where the safe viewport permits.
+        let usableHeight = bounds.height - safeAreaInsets.top - safeAreaInsets.bottom - margin * 2
+        return min(328, max(44, usableHeight))
     }
 
     private var geometry: FloatingToolbarLayout {
         FloatingToolbarLayout(width: Double(bounds.width), height: Double(bounds.height),
                               panelWidth: Double(panelWidth), panelHeight: Double(panelHeight),
-                              margin: Double(margin))
+                              margin: Double(margin),
+                              safeAreaTop: Double(safeAreaInsets.top), safeAreaBottom: Double(safeAreaInsets.bottom),
+                              safeAreaLeft: Double(safeAreaInsets.left), safeAreaRight: Double(safeAreaInsets.right))
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 0, bounds.height > 0 else { return }
-        if webView.frame != bounds { webView.frame = bounds }
+        let viewportChanged = (lastViewportSize != nil && lastViewportSize != bounds.size) ||
+            (lastSafeAreaInsets != nil && lastSafeAreaInsets != safeAreaInsets)
+        lastViewportSize = bounds.size
+        lastSafeAreaInsets = safeAreaInsets
+        if viewportChanged, dragOrigin != nil {
+            dragOrigin = nil
+            dragTranslation = .zero
+            dragStartedAt = nil
+            panGesture?.isEnabled = false
+            panGesture?.isEnabled = !docked
+        }
+        if viewportChanged { hideStylePicker() }
+        let dockReserve = docked ? panelHeight + max(0, safeAreaInsets.bottom) + margin * 2 : 0
+        let webFrame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - dockReserve))
+        if webView.frame != webFrame { webView.frame = webFrame }
         if let viewport = cameraViewport,
-           abs(viewport.width - bounds.width) > 40 || abs(viewport.height - bounds.height) > 80 {
+           viewport != bounds.size ||
+            cameraSafeAreaInsets != safeAreaInsets ||
+            cameraInterfaceOrientation != window?.windowScene?.interfaceOrientation {
             cameraHolding = false
             cameraEnd(false)
         }
-        if let viewport = clipboardViewport, viewport != bounds.size {
+        if let viewport = clipboardViewport,
+           viewport != bounds.size || clipboardSafeAreaInsets != safeAreaInsets {
             hideClipboardPicker()
             clipboardEnd(nil)
         }
         if let preview = cameraPreview {
             preview.frame = bounds
             previewLayer?.frame = preview.bounds
-            cameraHint?.frame = CGRect(x: 12, y: max(0, preview.bounds.height - 78),
-                                      width: max(0, preview.bounds.width - 24), height: 44)
-            zoomLabel?.frame = CGRect(x: (preview.bounds.width-80)/2, y: 18, width: 80, height: 36)
+            let hintHeight = min(max(44, ceil((cameraHint?.font.lineHeight ?? 14) * 3 + 12)),
+                                 max(44, preview.bounds.height - 24))
+            let hintY = panel.center.y > bounds.midY ? max(12, safeAreaInsets.top + 58) : max(12, preview.bounds.height - safeAreaInsets.bottom - hintHeight - 16)
+            cameraHint?.frame = CGRect(x: 12, y: hintY,
+                                      width: max(0, preview.bounds.width - 24), height: hintHeight)
+            let zoomHeight = min(max(36, ceil((zoomLabel?.font.lineHeight ?? 19) + 14)),
+                                 max(36, preview.bounds.height - 24))
+            let zoomWidth = min(max(80, ceil(zoomLabel?.intrinsicContentSize.width ?? 60) + 20),
+                                max(80, preview.bounds.width - 24))
+            zoomLabel?.frame = CGRect(x: (preview.bounds.width-zoomWidth)/2, y: safeAreaInsets.top + 8,
+                                      width: zoomWidth, height: zoomHeight)
+            let origin = cameraOrigin ?? cameraButton.convert(CGPoint(x: cameraButton.bounds.midX, y: cameraButton.bounds.midY), to: self)
+            let cancelWidth = min(112, max(64, bounds.width - safeAreaInsets.left - safeAreaInsets.right - 24))
+            let side: CGFloat = origin.x >= bounds.midX ? -1 : 1
+            let x = min(bounds.width - safeAreaInsets.right - cancelWidth - 8,
+                        max(safeAreaInsets.left + 8, origin.x + side * (cancelWidth / 2 + 56) - cancelWidth / 2))
+            let desiredY = docked ? panel.frame.minY - 56 : origin.y - 24
+            let y = min(bounds.height - safeAreaInsets.bottom - 48, max(safeAreaInsets.top + 8, desiredY))
+            cameraCancelButton?.frame = CGRect(x: x, y: y, width: cancelWidth, height: 44)
         }
-        let size = CGSize(width: panelWidth, height: panelHeight)
+        let size = CGSize(width: docked ? min(560, max(0, bounds.width - safeAreaInsets.left - safeAreaInsets.right - margin * 2)) : panelWidth, height: panelHeight)
         if laidOutPanelSize != size || laidOutExpanded != expanded {
             panel.bounds = CGRect(origin: .zero, size: size)
-            panel.layer.cornerRadius = panelWidth / 2
+            panel.layer.cornerRadius = docked ? 20 : panelWidth / 2
             panel.layoutIfNeeded()
-            stack.frame = panel.contentView.bounds.insetBy(dx: 0, dy: expanded ? 4 : 0)
+            stack.frame = panel.contentView.bounds.insetBy(dx: docked ? 2 : 0, dy: docked ? 0 : (expanded ? 4 : 0))
             stack.layoutIfNeeded()
-            divider.frame = CGRect(x: 10, y: stack.frame.minY + stack.bounds.height * 6 / 7,
-                                   width: panelWidth - 20, height: 1 / UIScreen.main.scale)
+            divider.frame = docked ?
+                CGRect(x: stack.frame.minX + stack.bounds.width * 6 / 7, y: 10, width: 1 / UIScreen.main.scale, height: max(0, panelHeight - 20)) :
+                CGRect(x: 10, y: stack.frame.minY + stack.bounds.height * 6 / 7, width: panelWidth - 20, height: 1 / UIScreen.main.scale)
             laidOutPanelSize = size
             laidOutExpanded = expanded
         }
@@ -471,6 +834,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func updatePanelPosition() {
+        if docked {
+            panel.center = CGPoint(x: (bounds.width + safeAreaInsets.left - safeAreaInsets.right) / 2,
+                                   y: bounds.height - safeAreaInsets.bottom - margin - panelHeight / 2)
+            return
+        }
         let layout = geometry
         let origin = layout.position(x: storedX, y: storedY)
         let start = dragOrigin ?? CGPoint(x: CGFloat(origin.x), y: CGFloat(origin.y))
@@ -485,39 +853,229 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01, isUserInteractionEnabled,
               bounds.contains(point) else { return nil }
+        if let picker = stylePicker {
+            let local = convert(point, to: picker)
+            if picker.bounds.contains(local) { return picker.hitTest(local, with: event) ?? picker }
+            hideStylePicker()
+            return self
+        }
         if let picker = clipboardPicker {
             let local = convert(point, to: picker)
-            return picker.hitTest(local, with: event) ?? picker
+            if picker.bounds.contains(local) {
+                return picker.hitTest(local, with: event) ?? picker
+            }
+            // Only the picker itself is modal to touch. A fresh touch outside
+            // dismisses it and is still delivered to the toolbar or WebKit.
+            hideClipboardPicker()
+            clipboardEnd(nil)
+            if !panel.isHidden,
+               UIBezierPath(roundedRect: panel.frame, cornerRadius: panel.layer.cornerRadius).contains(point) {
+                return panel
+            }
         }
         if !panel.isHidden, UIBezierPath(roundedRect: panel.frame,
                                         cornerRadius: panel.layer.cornerRadius).contains(point) {
             let local = convert(point, to: panel)
             if let hit = panel.hitTest(local, with: event) { return hit }
         }
-        if let preview = cameraPreview { return preview }
+        if let preview = cameraPreview { return preview.hitTest(convert(point, to: preview), with: event) ?? preview }
         return webView.hitTest(convert(point, to: webView), with: event)
     }
 
     private func refreshExpandedState() {
-        for button in actionButtons { button.isHidden = !expanded }
-        divider.isHidden = !expanded
-        toggleButton.setImage(UIImage(systemName: expanded ? "chevron.up" : "ellipsis"), for: .normal)
-        toggleButton.accessibilityLabel = NSLocalizedString(expanded ? "Collapse toolbar" : "Expand toolbar", comment: "")
-        toggleButton.accessibilityValue = NSLocalizedString(expanded ? "Expanded" : "Collapsed", comment: "")
+        stack.axis = docked ? .horizontal : .vertical
+        for button in actionButtons { button.isHidden = !docked && !expanded }
+        divider.isHidden = !docked && !expanded
+        toggleButton.setImage(UIImage(systemName: docked ? (composerHidden ? "keyboard" : "keyboard.chevron.compact.down") : (expanded ? "chevron.up" : "ellipsis")), for: .normal)
+        toggleButton.accessibilityLabel = NSLocalizedString(docked ? (composerHidden ? "Show composer" : "Hide composer") : (expanded ? "Collapse toolbar" : "Expand toolbar"), comment: "")
+        toggleButton.accessibilityValue = NSLocalizedString(docked ? (composerHidden ? "Hidden" : "Visible") : (expanded ? "Expanded" : "Collapsed"), comment: "")
+        toggleButton.accessibilityHint = NSLocalizedString("Hold to choose toolbar layout", comment: "")
         setNeedsLayout()
     }
 
     private func toggle() {
+        guard stylePicker == nil, !cameraHolding, cameraPreview == nil, !clipboardHolding, clipboardPicker == nil,
+              dragOrigin == nil else { return }
+        if docked {
+            setComposerHidden(!composerHidden)
+            return
+        }
+        expansionAnimationGeneration &+= 1
+        let generation = expansionAnimationGeneration
+        if UIAccessibility.isReduceMotionEnabled {
+            panel.layer.removeAllAnimations()
+            stack.layer.removeAllAnimations()
+            divider.layer.removeAllAnimations()
+            toggleButton.layer.removeAllAnimations()
+            for button in actionButtons { button.layer.removeAllAnimations() }
+            expanded.toggle()
+            defaults.set(expanded, forKey: "floatingToolbarExpanded")
+            refreshExpandedState()
+            layoutIfNeeded()
+            return
+        }
+
+        layoutIfNeeded()
         expanded.toggle()
         defaults.set(expanded, forKey: "floatingToolbarExpanded")
+        for button in actionButtons {
+            button.isHidden = false
+            button.alpha = expanded ? 0 : 1
+        }
+        divider.isHidden = false
+        divider.alpha = expanded ? 0 : 1
+        toggleButton.setImage(UIImage(systemName: expanded ? "chevron.up" : "ellipsis"), for: .normal)
+        toggleButton.accessibilityLabel = NSLocalizedString(expanded ? "Collapse toolbar" : "Expand toolbar", comment: "")
+        toggleButton.accessibilityValue = NSLocalizedString(expanded ? "Expanded" : "Collapsed", comment: "")
+        setNeedsLayout()
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut],
+                       animations: {
+            for button in self.actionButtons { button.alpha = self.expanded ? 1 : 0 }
+            self.divider.alpha = self.expanded ? 1 : 0
+            self.layoutIfNeeded()
+        }, completion: { [weak self] _ in
+            guard let self, self.expansionAnimationGeneration == generation else { return }
+            for button in self.actionButtons {
+                button.isHidden = !self.expanded
+                button.alpha = 1
+            }
+            self.divider.isHidden = !self.expanded
+            self.divider.alpha = 1
+        })
+    }
+
+    func revealComposerForAttachment() {
+        if composerHidden { setComposerHidden(false) }
+    }
+
+    private func setComposerHidden(_ hidden: Bool) {
+        composerHidden = hidden
+        composerVisibilityChanged(hidden)
         refreshExpandedState()
-        // Lay out the new buttons synchronously: one tap changes the actual hit regions.
+    }
+
+    private func popupAbovePanel(anchorX: CGFloat, preferredHeight: CGFloat) -> CGRect {
+        let width = min(260, max(0, bounds.width - safeAreaInsets.left - safeAreaInsets.right - 16))
+        let height = min(preferredHeight, max(0, panel.frame.minY - safeAreaInsets.top - 16))
+        let x = min(bounds.width - safeAreaInsets.right - width - 8, max(safeAreaInsets.left + 8, anchorX - width / 2))
+        return CGRect(x: x, y: panel.frame.minY - 8 - height, width: width, height: height)
+    }
+
+    @objc private func openToolbarStyle(_ action: UIAccessibilityCustomAction) -> Bool {
+        showStylePicker()
+        return stylePicker != nil
+    }
+
+    @objc private func toolbarStyleHold(_ recognizer: UILongPressGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            showStylePicker()
+        case .changed, .ended:
+            let point = recognizer.location(in: self)
+            let selected = styleRows.firstIndex { $0.convert($0.bounds, to: self).contains(point) }
+            if selected != styleFingerSelection {
+                styleFingerSelection = selected
+                if selected != nil { feedback.impactOccurred() }
+                for (i, row) in styleRows.enumerated() { row.backgroundColor = i == selected ? UIColor.white.withAlphaComponent(0.16) : .clear }
+            }
+            if recognizer.state == .ended, let selected { chooseStyle(docked: selected == 1) }
+        case .cancelled, .failed:
+            hideStylePicker()
+        default: break
+        }
+    }
+
+    private func showStylePicker() {
+        guard stylePicker == nil, cameraPreview == nil, !cameraHolding, clipboardPicker == nil,
+              !clipboardHolding, dragOrigin == nil, availability?.capturing != true, availability?.pasting != true else { return }
         layoutIfNeeded()
+        let anchor = toggleButton.convert(toggleButton.bounds, to: self)
+        let rowHeight = max(48, ceil(UIFont.preferredFont(forTextStyle: .body).lineHeight + 20))
+        let height = rowHeight * 2 + 8
+        let layout = ClipboardPickerLayout(viewWidth: Double(bounds.width), viewHeight: Double(bounds.height),
+            panelMinX: Double(panel.frame.minX), panelMaxX: Double(panel.frame.maxX), anchorY: Double(anchor.midY),
+            count: 2, rowHeight: Double(rowHeight), headerHeight: 24, safeAreaTop: Double(safeAreaInsets.top),
+            safeAreaBottom: Double(safeAreaInsets.bottom), safeAreaLeft: Double(safeAreaInsets.left), safeAreaRight: Double(safeAreaInsets.right))
+        let above = popupAbovePanel(anchorX: anchor.midX, preferredHeight: height)
+        let below = CGRect(x: above.minX, y: panel.frame.maxY + 8, width: above.width,
+                           height: min(height, max(0, bounds.height - safeAreaInsets.bottom - panel.frame.maxY - 16)))
+        let frame = docked || layout.width < 170 ? (above.height >= height ? above : below) :
+            CGRect(x: layout.x, y: layout.y, width: layout.width, height: height)
+        guard frame.width >= 150, frame.height >= height else { return }
+        let picker = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterialDark))
+        picker.frame = frame
+        picker.layer.cornerRadius = 14
+        picker.layer.cornerCurve = .continuous
+        picker.layer.borderWidth = 1 / UIScreen.main.scale
+        picker.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        picker.clipsToBounds = true
+        picker.accessibilityIdentifier = "toolbar.layoutPicker"
+        picker.accessibilityViewIsModal = true
+        for (index, title) in ["Floating toolbar", "Docked toolbar"].enumerated() {
+            var config = UIButton.Configuration.plain()
+            config.title = NSLocalizedString(title, comment: "")
+            config.image = UIImage(systemName: index == 0 ? "rectangle.portrait" : "rectangle.bottomthird.inset.filled")
+            config.imagePadding = 10
+            config.baseForegroundColor = .white
+            config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 32)
+            config.titleLineBreakMode = .byTruncatingTail
+            let row = UIButton(configuration: config)
+            row.contentHorizontalAlignment = .leading
+            row.frame = CGRect(x: 4, y: 4 + CGFloat(index) * rowHeight, width: frame.width - 8, height: rowHeight)
+            row.layer.cornerRadius = 9
+            row.accessibilityIdentifier = "toolbar.layout.\(index)"
+            if docked == (index == 1) {
+                row.accessibilityTraits.insert(.selected)
+                let check = UIImageView(image: UIImage(systemName: "checkmark"))
+                check.tintColor = .white
+                check.frame = CGRect(x: row.bounds.width - 26, y: (rowHeight - 18) / 2, width: 18, height: 18)
+                check.contentMode = .scaleAspectFit
+                check.isUserInteractionEnabled = false
+                row.addSubview(check)
+            }
+            row.addAction(UIAction { [weak self] _ in self?.chooseStyle(docked: index == 1) }, for: .touchUpInside)
+            picker.contentView.addSubview(row)
+            styleRows.append(row)
+        }
+        stylePicker = picker
+        addSubview(picker)
+        animatePresentation(picker, duration: 0.18, initialScale: 0.97)
+        feedback.impactOccurred()
+        if UIAccessibility.isVoiceOverRunning { UIAccessibility.post(notification: .screenChanged, argument: styleRows.first) }
+    }
+
+    private func hideStylePicker() {
+        stylePicker?.removeFromSuperview()
+        stylePicker = nil
+        styleRows.removeAll()
+        styleFingerSelection = nil
+    }
+
+    private func chooseStyle(docked newValue: Bool) {
+        hideStylePicker()
+        guard docked != newValue else { return }
+        expansionAnimationGeneration &+= 1
+        panel.layer.removeAllAnimations()
+        stack.layer.removeAllAnimations()
+        for button in actionButtons { button.layer.removeAllAnimations(); button.alpha = 1 }
+        divider.alpha = 1
+        if !newValue { setComposerHidden(false) }
+        docked = newValue
+        defaults.set(docked, forKey: "toolbarDocked")
+        panGesture?.isEnabled = !docked
+        laidOutPanelSize = nil
+        refreshExpandedState()
+        layoutIfNeeded()
+        feedback.impactOccurred()
+        if UIAccessibility.isVoiceOverRunning { UIAccessibility.post(notification: .layoutChanged, argument: toggleButton) }
     }
 
     @objc private func didPan(_ recognizer: UIPanGestureRecognizer) {
         switch recognizer.state {
         case .began:
+            dragStartedAt = ProcessInfo.processInfo.systemUptime
+            feedback.prepare()
             dragOrigin = panel.center
             dragTranslation = recognizer.translation(in: self)
             updatePanelPosition()
@@ -535,8 +1093,14 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             dragOrigin = nil
             dragTranslation = .zero
             feedback.impactOccurred()
+            if let started = dragStartedAt {
+                let elapsed = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+                performanceLogger.info("Toolbar drag duration=\(elapsed, privacy: .public) ms")
+            }
+            dragStartedAt = nil
             updatePanelPosition()
         case .cancelled, .failed:
+            dragStartedAt = nil
             dragOrigin = nil
             dragTranslation = .zero
             updatePanelPosition()

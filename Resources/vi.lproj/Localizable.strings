@@ -71,3 +71,36 @@
 "File" = "Tệp";
 "Link" = "Liên kết";
 "Text" = "Văn bản";
+
+"Slide to zoom · Release to capture" = "Vuốt để thu phóng · Thả để chụp";
+"Use actions to zoom, capture, or cancel" = "Dùng menu thao tác để thu phóng, chụp hoặc hủy";
+"Camera status" = "Trạng thái camera";
+"Zoom level" = "Mức thu phóng";
+"Take photo" = "Chụp ảnh";
+"Open camera preview" = "Mở xem trước camera";
+"Quick camera" = "Camera nhanh";
+"Cancel camera" = "Đóng camera";
+"Cancel clipboard selection" = "Hủy chọn mục clipboard";
+"Tap to paste all; hold and slide to select; use actions to choose one item" = "Chạm để dán tất cả; giữ và rê để chọn; dùng menu thao tác để chọn một mục";
+"Hold to preview; release to attach photo; use actions for camera controls" = "Giữ để xem trước, thả để đính kèm ảnh; dùng menu thao tác để điều khiển camera";
+"Capture photo" = "Chụp ảnh";
+"Zoom in" = "Phóng to";
+"Zoom out" = "Thu nhỏ";
+"Choose clipboard item" = "Chọn mục trong clipboard";
+"Pastes only this clipboard item" = "Chỉ dán mục clipboard này";
+"Shows or hides the toolbar actions" = "Hiện hoặc ẩn các thao tác trên thanh công cụ";
+"Reloads the current page" = "Tải lại trang hiện tại";
+"Captures the visible page and opens sharing" = "Chụp nội dung đang hiển thị và mở bảng chia sẻ";
+"Navigates to the previous page" = "Đi tới trang trước";
+"Navigates to the next page" = "Đi tới trang tiếp theo";
+
+"Cancel" = "Hủy";
+"Slide sideways to cancel" = "Rê ngang để hủy";
+"Toolbar layout" = "Kiểu thanh công cụ";
+"Floating toolbar" = "Thanh công cụ nổi";
+"Docked toolbar" = "Thanh công cụ cố định";
+"Hold to choose toolbar layout" = "Nhấn giữ để chọn kiểu thanh công cụ";
+"Show composer" = "Hiện ô nhập";
+"Hide composer" = "Ẩn ô nhập";
+"Visible" = "Đang hiện";
+"Hidden" = "Đang ẩn";
