@@ -126,13 +126,18 @@ jobs:
           plutil -lint "$app/Info.plist"
           test -n "$(/usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$app/Info.plist")"
           test -n "$(/usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "$app/Info.plist")"
+          test -n "$(/usr/libexec/PlistBuddy -c 'Print :NSPhotoLibraryAddUsageDescription' "$app/Info.plist")"
           test "$(/usr/libexec/PlistBuddy -c 'Print :UIFileSharingEnabled' "$app/Info.plist")" = true
           test "$(/usr/libexec/PlistBuddy -c 'Print :LSSupportsOpeningDocumentsInPlace' "$app/Info.plist")" = true
           mkdir -p "$app/en.lproj" "$app/vi.lproj"
-          cp Resources/PrivacyInfo.xcprivacy "$app/PrivacyInfo.xcprivacy"
-          cp Resources/en.lproj/Localizable.strings "$app/en.lproj/Localizable.strings"
-          cp Resources/vi.lproj/Localizable.strings "$app/vi.lproj/Localizable.strings"
+          cp -f Resources/PrivacyInfo.xcprivacy "$app/PrivacyInfo.xcprivacy"
+          cp -f Resources/en.lproj/Localizable.strings "$app/en.lproj/Localizable.strings"
+          cp -f Resources/en.lproj/InfoPlist.strings "$app/en.lproj/InfoPlist.strings"
+          cp -f Resources/vi.lproj/Localizable.strings "$app/vi.lproj/Localizable.strings"
+          cp -f Resources/vi.lproj/InfoPlist.strings "$app/vi.lproj/InfoPlist.strings"
           plutil -lint "$app/PrivacyInfo.xcprivacy"
+          plutil -lint "$app/en.lproj/Localizable.strings" "$app/en.lproj/InfoPlist.strings"
+          plutil -lint "$app/vi.lproj/Localizable.strings" "$app/vi.lproj/InfoPlist.strings"
           test -s "$app/en.lproj/Localizable.strings"
           test -s "$app/vi.lproj/Localizable.strings"
           mkdir -p Payload dist

@@ -49,6 +49,12 @@ struct ToolbarInteractionState {
         return true
     }
 
+    mutating func transitionCameraCaptureToPaste(cameraToken: UUID, pasteToken: UUID) -> Bool {
+        guard current == .cameraCapturing(cameraToken) else { return false }
+        current = .pasting(pasteToken)
+        return true
+    }
+
     mutating func beginClipboard(token: UUID) -> Bool {
         guard isIdle else { return false }
         current = .clipboardPreparing(token)

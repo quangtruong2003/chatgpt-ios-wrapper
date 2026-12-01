@@ -135,6 +135,29 @@ struct FloatingToolbarLayoutTest {
         precondition(safePicker.y + safePicker.height <= 708)
         let right = ClipboardPickerLayout(viewWidth:390,viewHeight:320,panelMinX:340,panelMaxX:384,anchorY:300,count:12)
         precondition(right.x >= 8 && right.x+right.width <= 340 && right.y >= 8 && right.y+right.height <= 312)
-        print("Floating toolbar bounds, drag, persisted position, adaptive zoom, clipboard menu: PASS")
+
+        // Quick menu popup stays beside floating capsule, above docked bar, and scrolls cleanly in cramped viewports.
+        let floatingRightPopup = ToolbarPopupLayout(viewWidth: 390, viewHeight: 844,
+            panelMinX: 340, panelMinY: 420, panelMaxX: 384, panelMaxY: 748,
+            anchorX: 362, anchorY: 726, preferredHeight: 248, docked: false,
+            safeAreaTop: 59, safeAreaBottom: 34)
+        precondition(floatingRightPopup.x + floatingRightPopup.width <= 332.001)
+        precondition(floatingRightPopup.y >= 67 && floatingRightPopup.y + floatingRightPopup.height <= 802.001)
+
+        let dockedPopup = ToolbarPopupLayout(viewWidth: 390, viewHeight: 844,
+            panelMinX: 6, panelMinY: 754, panelMaxX: 384, panelMaxY: 804,
+            anchorX: 356, anchorY: 779, preferredHeight: 248, docked: true,
+            safeAreaTop: 59, safeAreaBottom: 34)
+        precondition(dockedPopup.y + dockedPopup.height <= 746.001)
+        precondition(dockedPopup.height == 248)
+
+        let crampedPopup = ToolbarPopupLayout(viewWidth: 667, viewHeight: 190,
+            panelMinX: 53, panelMinY: 134, panelMaxX: 614, panelMaxY: 184,
+            anchorX: 590, anchorY: 159, preferredHeight: 248, docked: true,
+            safeAreaTop: 0, safeAreaBottom: 0, safeAreaLeft: 47, safeAreaRight: 47)
+        precondition(crampedPopup.height >= 118 && crampedPopup.height < 248)
+        precondition(crampedPopup.y >= 8 && crampedPopup.y + crampedPopup.height <= 182.001)
+
+        print("Floating toolbar bounds, drag, persisted position, adaptive zoom, quick menu & clipboard menu: PASS")
     }
 }

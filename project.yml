@@ -17,7 +17,9 @@ targets:
     resources:
       - path: Resources/PrivacyInfo.xcprivacy
       - path: Resources/en.lproj/Localizable.strings
+      - path: Resources/en.lproj/InfoPlist.strings
       - path: Resources/vi.lproj/Localizable.strings
+      - path: Resources/vi.lproj/InfoPlist.strings
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.quangtruong.chatgptweb
@@ -27,13 +29,14 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Allow voice conversations when using the microphone."
         INFOPLIST_KEY_NSCameraUsageDescription: "Allow taking photos to attach to a chat."
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Allow saving screenshots and shared images to Photos when you choose Save Image."
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED: NO
-        MARKETING_VERSION: "1.8.0"
-        CURRENT_PROJECT_VERSION: "29"
+        MARKETING_VERSION: "1.9.0"
+        CURRENT_PROJECT_VERSION: "30"
 
   ToolbarUITests:
     type: bundle.ui-testing

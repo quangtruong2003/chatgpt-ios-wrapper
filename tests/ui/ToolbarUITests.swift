@@ -33,6 +33,9 @@ final class ToolbarUITests: XCTestCase {
         toggle.press(forDuration: 0.6)
         let dock = app.buttons["toolbar.layout.1"]
         XCTAssertTrue(dock.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["toolbar.action.find"].exists)
+        XCTAssertTrue(app.buttons["toolbar.action.downloads"].exists)
+        XCTAssertTrue(app.buttons["toolbar.action.home"].exists)
         dock.tap()
         XCTAssertEqual(toggle.label, "Hide composer")
         let reload = app.buttons["toolbar.reload"]

@@ -38,18 +38,26 @@ struct ChatGPTWrapperApp: App {
                 }
                 .onChange(of: phase) { value in
                     guard !Self.toolbarUITest else { return }
-                    if value == .active { browser.recover() }
-                    else {
-                        browser.cancelClipboardPicker()
-                        browser.cancelQuickCamera()
-                        browser.cancelScreenshot()
-                        browser.cancelPaste()
+                    switch value {
+                    case .active:
+                        browser.recover()
+                    case .inactive:
+                        browser.handleSceneInactive()
+                    case .background:
+                        browser.handleSceneBackground()
+                    @unknown default:
                         browser.save()
-                        if value == .background { browser.releaseIdleResources() }
                     }
                 }
         }
     }
+}
+
+struct BrowserNotice: Identifiable, Equatable {
+    enum Kind: Equatable { case info, warning, error }
+    let id = UUID()
+    let text: String
+    let kind: Kind
 }
 
 @MainActor
@@ -65,7 +73,7 @@ final class BrowserStatus: ObservableObject {
     @Published var capturingScreenshot = false
     @Published var pasting = false
     @Published var canCancelDownloads = false
-    @Published var notice: String?
+    @Published var notice: BrowserNotice?
     @Published var isOffline = false
 }
 
@@ -77,6 +85,23 @@ struct DownloadedFile: Identifiable {
 struct BrowserScreen: View {
     let browser: Browser
     @ObservedObject var status: BrowserStatus
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private func noticeSymbol(_ kind: BrowserNotice.Kind) -> String {
+        switch kind {
+        case .info: return "info.circle.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .error: return "xmark.circle.fill"
+        }
+    }
+
+    private func noticeTint(_ kind: BrowserNotice.Kind) -> Color {
+        switch kind {
+        case .info: return .secondary
+        case .warning: return .yellow
+        case .error: return .red
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -112,9 +137,20 @@ struct BrowserScreen: View {
             }
         }
         .overlay(alignment: .top) {
-            if status.isOffline || status.imageLoading || status.downloadCount > 0 ||
-                status.download != nil || status.progress != nil {
+            if status.progress != nil || status.isOffline || status.imageLoading ||
+                status.downloadCount > 0 || status.download != nil || status.notice != nil {
             VStack(spacing: 0) {
+                if let progress = status.progress {
+                    GeometryReader { geometry in
+                        Capsule()
+                            .fill(Color.primary.opacity(0.85))
+                            .frame(width: geometry.size.width * max(0.04, min(progress, 1)), height: 2)
+                    }
+                    .frame(height: 2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+                }
                 if status.isOffline {
                     HStack(spacing: 8) {
                         Image(systemName: "wifi.slash")
@@ -129,7 +165,32 @@ struct BrowserScreen: View {
                     .background(.ultraThinMaterial, in: Capsule())
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                }
+                if let notice = status.notice {
+                    HStack(spacing: 10) {
+                        Image(systemName: noticeSymbol(notice.kind))
+                            .foregroundStyle(noticeTint(notice.kind))
+                        Text(notice.text)
+                            .font(.footnote.weight(.medium))
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button { browser.dismissNotice() } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(6)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(NSLocalizedString("Dismiss", comment: "")))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                 }
                 if status.imageLoading {
                     HStack(spacing: 8) {
@@ -167,7 +228,7 @@ struct BrowserScreen: View {
                         }
                     }
                     .padding(12)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
                 }
@@ -188,42 +249,34 @@ struct BrowserScreen: View {
                             browser.openDownloadedFile(file)
                         }
                         .font(.footnote.weight(.semibold))
+                        Button {
+                            browser.shareDownloadedFile(file)
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.footnote.weight(.semibold))
+                                .padding(6)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(NSLocalizedString("Share", comment: "")))
                         Button { status.download = nil } label: {
                             Image(systemName: "xmark")
                                 .font(.caption.weight(.semibold))
                                 .padding(6)
                         }
+                        .buttonStyle(.plain)
                         .accessibilityLabel(Text(NSLocalizedString("Dismiss", comment: "")))
                     }
                     .padding(12)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
                 }
-                if let progress = status.progress {
-                    GeometryReader { geometry in
-                        Capsule()
-                            .fill(Color.primary.opacity(0.8))
-                            .frame(width: geometry.size.width * max(0.04, min(progress, 1)), height: 2)
-                    }
-                    .frame(height: 2)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                    .transition(.opacity)
-                }
             }
-            .animation(.easeInOut(duration: 0.2), value: status.isOffline)
+            .animation(.easeInOut(duration: reduceMotion ? 0.12 : 0.2), value: status.isOffline)
+            .animation(.easeInOut(duration: reduceMotion ? 0.12 : 0.2), value: status.notice)
             .animation(.linear(duration: 0.12), value: status.progress)
-            .allowsHitTesting(status.isOffline || status.download != nil || status.canCancelDownloads)
+            .allowsHitTesting(status.isOffline || status.download != nil || status.canCancelDownloads || status.notice != nil)
             }
-        }
-        .alert("ChatGPT Web", isPresented: Binding(
-            get: { status.notice != nil },
-            set: { if !$0 { status.notice = nil } }
-        )) {
-            Button("OK", role: .cancel) { status.notice = nil }
-        } message: {
-            Text(status.notice ?? "")
         }
     }
 }
@@ -232,6 +285,36 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     weak var target: WKScriptMessageHandler?
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
+private final class DialogCompletion<Value> {
+    private let lock = NSLock()
+    private var handler: ((Value) -> Void)?
+    private let fallback: Value
+
+    init(fallback: Value, handler: @escaping (Value) -> Void) {
+        self.fallback = fallback
+        self.handler = handler
+    }
+
+    func complete(_ value: Value) {
+        lock.lock()
+        let callback = handler
+        handler = nil
+        lock.unlock()
+        callback?(value)
+    }
+
+    deinit {
+        if let callback = handler {
+            let value = fallback
+            if Thread.isMainThread {
+                callback(value)
+            } else {
+                DispatchQueue.main.async { callback(value) }
+            }
+        }
     }
 }
 
@@ -247,7 +330,12 @@ struct WebContainer: UIViewRepresentable {
         surface.reload = { [weak browser] in browser?.reloadFromControl() }
         surface.back = { [weak browser] in browser?.goBackFromControl() }
         surface.forward = { [weak browser] in browser?.goForwardFromControl() }
-        surface.screenshot = { [weak browser] in browser?.captureFromControl() }
+        surface.screenshot = { [weak browser, weak surface] in
+            browser?.captureFromControl(sourceRect: surface?.screenshotAnchorRect)
+        }
+        surface.findOnPage = { [weak browser] in browser?.findOnPageFromControl() }
+        surface.openDownloads = { [weak browser] in browser?.openDownloadsHub() }
+        surface.openHome = { [weak browser] in browser?.openHome() }
         surface.paste = { [weak browser, weak surface] in
             surface?.revealComposerForAttachment()
             browser?.pasteFromControl()
@@ -317,10 +405,55 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var lastExternalOpenAt = Date.distantPast
     private let routeKey = "lastChatGPTRoute"
     private let scrollKey = "lastChatGPTScroll"
+    private let scrollMapKey = "lastChatGPTScrollMap"
+    private var noticeDismissTask: Task<Void, Never>?
     private let tapFeedback = UIImpactFeedbackGenerator(style: .light)
     private let performanceLogger = Logger(subsystem: "com.quangtruong.chatgptweb", category: "Performance")
     private var lastHapticAt = Date.distantPast
     private var pendingMediaRequests: [AVMediaType: Task<Bool, Never>] = [:]
+    private var isAwaitingMediaPermission: Bool { !pendingMediaRequests.isEmpty }
+
+    func showNotice(_ key: String, kind: BrowserNotice.Kind = .error) {
+        let text = NSLocalizedString(key, comment: "")
+        noticeDismissTask?.cancel()
+        let notice = BrowserNotice(text: text, kind: kind)
+        status.notice = notice
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement, argument: text)
+        }
+        let duration: UInt64 = UIAccessibility.isVoiceOverRunning ? 5_500_000_000 : 3_600_000_000
+        let id = notice.id
+        noticeDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: duration)
+            guard !Task.isCancelled, let self, self.status.notice?.id == id else { return }
+            self.status.notice = nil
+        }
+    }
+
+    func dismissNotice() {
+        noticeDismissTask?.cancel()
+        noticeDismissTask = nil
+        status.notice = nil
+    }
+
+    func handleSceneInactive() {
+        // System TCC ("Allow Camera") and pasteboard ("Allow Paste") prompts
+        // temporarily transition scenePhase to .inactive; keep in-flight paste
+        // and permission requests alive, while releasing an active camera stream.
+        if !isAwaitingMediaPermission {
+            cancelQuickCamera()
+        }
+        save()
+    }
+
+    func handleSceneBackground() {
+        cancelClipboardPicker()
+        cancelQuickCamera()
+        cancelScreenshot()
+        cancelPaste()
+        save()
+        releaseIdleResources()
+    }
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -331,6 +464,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         config.websiteDataStore = .default()
         #endif
         config.allowsInlineMediaPlayback = true
+        config.allowsAirPlayForMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = true
         config.userContentController.add(scriptBridge, name: "chatWrapper")
         config.userContentController.addUserScript(WKUserScript(
             source: Self.pageScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -341,6 +476,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         scriptBridge.target = self
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        webView.isFindInteractionEnabled = true
+        #if DEBUG
+        if #available(iOS 16.4, *) { webView.isInspectable = true }
+        #endif
         // The wrapper has an opaque dark backing. Avoid alpha-compositing an
         // otherwise full-screen WebKit surface over the SwiftUI background.
         webView.isOpaque = true
@@ -384,7 +523,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             let offline = path.status != .satisfied
             DispatchQueue.main.async {
                 guard let self, self.status.isOffline != offline else { return }
+                let wasOffline = self.status.isOffline
                 self.status.isOffline = offline
+                // Automatically recover from the full-screen failure state when connectivity
+                // returns; never reload an already-loaded live conversation.
+                if wasOffline && !offline && self.status.failure != nil &&
+                    UIApplication.shared.applicationState == .active {
+                    self.retry()
+                }
             }
         }
         networkMonitor.start(queue: networkQueue)
@@ -408,6 +554,38 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
     private func last() -> URL? { Self.route(defaults.string(forKey: routeKey).flatMap(URL.init(string:))) }
 
+    private struct ScrollRecord: Codable {
+        let path: String
+        var y: Double
+    }
+
+    private func recordScrollOffset(_ y: Double, for path: String) {
+        guard y.isFinite, y >= 0, y <= 10_000_000, !path.isEmpty else { return }
+        var entries = (defaults.data(forKey: scrollMapKey))
+            .flatMap { try? JSONDecoder().decode([ScrollRecord].self, from: $0) } ?? []
+        if let index = entries.firstIndex(where: { $0.path == path }) {
+            if abs(entries[index].y - y) < 1 && index == entries.count - 1 { return }
+            entries.remove(at: index)
+        }
+        entries.append(ScrollRecord(path: path, y: y))
+        if entries.count > 12 {
+            entries.removeFirst(entries.count - 12)
+        }
+        if let encoded = try? JSONEncoder().encode(entries) {
+            defaults.set(encoded, forKey: scrollMapKey)
+        }
+        defaults.set(y, forKey: scrollKey)
+    }
+
+    private func savedScrollOffset(for path: String) -> Double {
+        if let data = defaults.data(forKey: scrollMapKey),
+           let entries = try? JSONDecoder().decode([ScrollRecord].self, from: data),
+           let match = entries.last(where: { $0.path == path }) {
+            return match.y
+        }
+        return defaults.double(forKey: scrollKey)
+    }
+
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         let origin = message.frameInfo.securityOrigin
         guard message.name == "chatWrapper",
@@ -423,7 +601,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                   let y = body["y"] as? NSNumber,
                   y.doubleValue.isFinite, y.doubleValue >= 0, y.doubleValue <= 10_000_000,
                   let current = Self.route(webView.url), current.path == path else { return }
-            defaults.set(y.doubleValue, forKey: scrollKey)
+            recordScrollOffset(y.doubleValue, for: path)
 
         case "download":
             guard let raw = body["url"] as? String, raw.utf8.count <= 16_384,
@@ -434,7 +612,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             guard let raw = body["url"] as? String, raw.utf8.count <= 16_384,
                   let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
                   url.host != nil, url.user == nil, url.password == nil,
-                  !Self.internalURL(url) else { return }
+                  !Self.internalURL(url), !Self.oauthNavigationURL(url, from: webView.url) else { return }
             if Self.directDownloadURL(url) {
                 startFileDownload(URLRequest(url: url))
             } else {
@@ -461,7 +639,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             pendingImageID = nil
             status.imageLoading = false
             guard let encoded = body["base64"] as? String, encoded.utf8.count <= 22_369_624 else {
-                status.notice = NSLocalizedString("Unable to preview this image.", comment: "")
+                showNotice("Unable to preview this image.")
                 return
             }
             Task { @MainActor [weak self] in
@@ -473,12 +651,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                     guard let root = self.presenter(), root.viewIfLoaded?.window != nil,
                           !(root is QLPreviewController), !root.isBeingDismissed else {
                         try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
-                        self.status.notice = NSLocalizedString("Unable to preview this image.", comment: "")
+                        self.showNotice("Unable to preview this image.")
                         return
                     }
                     guard QLPreviewController.canPreview(file as NSURL) else {
                         try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
-                        self.status.notice = NSLocalizedString("Unable to preview this image.", comment: "")
+                        self.showNotice("Unable to preview this image.")
                         return
                     }
                     let preview = NativeImagePreviewController(file: file)
@@ -486,7 +664,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                     root.present(preview, animated: true)
                     self.playTapFeedback()
                 } catch {
-                    self.status.notice = NSLocalizedString("Unable to preview this image.", comment: "")
+                    self.showNotice("Unable to preview this image.")
                 }
             }
 
@@ -494,73 +672,124 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             playTapFeedback()
 
         case "copyImage":
-            guard let encoded = body["base64"] as? String, encoded.utf8.count <= 22_369_624,
-                  let data = Data(base64Encoded: encoded), !data.isEmpty, data.count <= 16 * 1024 * 1024,
-                  let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  let identifier = CGImageSourceGetType(source),
-                  let type = UTType(identifier as String), type.conforms(to: .image),
-                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
-                  let width = props[kCGImagePropertyPixelWidth as String] as? NSNumber,
-                  let height = props[kCGImagePropertyPixelHeight as String] as? NSNumber,
-                  width.doubleValue > 0, height.doubleValue > 0,
-                  width.doubleValue * height.doubleValue <= 60_000_000 else { return }
-            UIPasteboard.general.setItems([[type.identifier: data]])
-            playTapFeedback()
+            guard let encoded = body["base64"] as? String, encoded.utf8.count <= 22_369_624 else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let validated: (Data, String)? = await Task.detached(priority: .userInitiated) {
+                    guard let data = Data(base64Encoded: encoded),
+                          let type = ImagePreviewFile.validatedType(for: data) else { return nil }
+                    return (data, type.identifier)
+                }.value
+                guard let validated else { return }
+                UIPasteboard.general.setItems([[validated.1: validated.0]])
+                self.playTapFeedback()
+            }
 
         case "copy":
             guard let text = body["text"] as? String,
                   !text.isEmpty, text.utf8.count <= 1_000_000 else { return }
-            UIPasteboard.general.string = text
+            if let html = body["html"] as? String,
+               !html.isEmpty, html.utf8.count <= 1_000_000 {
+                UIPasteboard.general.setItems([[
+                    UTType.utf8PlainText.identifier: Data(text.utf8),
+                    UTType.html.identifier: Data(html.utf8)
+                ]])
+            } else {
+                UIPasteboard.general.string = text
+            }
             playTapFeedback()
 
         case "share":
-            var items: [Any] = []
-            if let text = body["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                items.append(text)
+            var textItems: [Any] = []
+            if let text = body["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               text.utf8.count <= 1_000_000 {
+                textItems.append(text)
             }
-            if let rawURL = body["url"] as? String,
+            if let rawURL = body["url"] as? String, rawURL.utf8.count <= 16_384,
                let url = URL(string: rawURL),
                ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
                url.host != nil {
-                items.append(url)
+                textItems.append(url)
             }
-            if items.isEmpty,
+            if textItems.isEmpty,
                let title = body["title"] as? String,
-               !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                items.append(title)
+               !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               title.utf8.count <= 4_096 {
+                textItems.append(title)
             }
-            guard !items.isEmpty else { return }
-            presentShareSheet(items: items)
+            if let rawFiles = body["files"] as? [[String: Any]], !rawFiles.isEmpty {
+                guard rawFiles.count <= 4 else {
+                    showNotice("Unable to open the share menu. Please try again.")
+                    return
+                }
+                let specs: [ImagePreviewFile.SharedFilePayload] = rawFiles.compactMap { item in
+                    guard let base64 = item["base64"] as? String else { return nil }
+                    let name = (item["name"] as? String) ?? "Shared"
+                    let mime = (item["mime"] as? String) ?? "application/octet-stream"
+                    return ImagePreviewFile.SharedFilePayload(name: name, mime: mime, base64: base64)
+                }
+                guard specs.count == rawFiles.count else {
+                    showNotice("Unable to open the share menu. Please try again.")
+                    return
+                }
+                let baseItems = textItems
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    guard let staged = await Task.detached(priority: .userInitiated, operation: {
+                        ImagePreviewFile.stageSharedFiles(specs)
+                    }).value else {
+                        self.showNotice("Unable to open the share menu. Please try again.")
+                        return
+                    }
+                    self.presentShareSheet(items: staged.urls + baseItems, cleanupFolder: staged.folder)
+                }
+                return
+            }
+            guard !textItems.isEmpty else { return }
+            presentShareSheet(items: textItems)
 
         default:
             return
         }
     }
 
-    private func presentShareSheet(items: [Any]) {
-        guard !items.isEmpty else { return }
+    private func presentShareSheet(items: [Any], sourceRect: CGRect? = nil, cleanupFolder: URL? = nil) {
+        guard !items.isEmpty else {
+            if let cleanupFolder { try? FileManager.default.removeItem(at: cleanupFolder) }
+            return
+        }
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+            guard let self else {
+                if let cleanupFolder { try? FileManager.default.removeItem(at: cleanupFolder) }
+                return
+            }
             guard let root = self.presenter(), root.viewIfLoaded?.window != nil else {
-                self.status.notice = NSLocalizedString("Unable to open the share menu. Please try again.", comment: "")
+                if let cleanupFolder { try? FileManager.default.removeItem(at: cleanupFolder) }
+                self.showNotice("Unable to open the share menu. Please try again.")
                 return
             }
 
             let activity = UIActivityViewController(activityItems: items, applicationActivities: nil)
             if let popover = activity.popoverPresentationController {
                 popover.sourceView = self.webView
-                popover.sourceRect = CGRect(
-                    x: self.webView.bounds.midX,
-                    y: self.webView.bounds.midY,
-                    width: 1,
-                    height: 1
-                )
-                popover.permittedArrowDirections = []
+                if let sourceRect, !sourceRect.isEmpty, self.webView.bounds.intersects(sourceRect) {
+                    popover.sourceRect = sourceRect
+                    popover.permittedArrowDirections = .any
+                } else {
+                    popover.sourceRect = CGRect(
+                        x: self.webView.bounds.midX,
+                        y: self.webView.bounds.midY,
+                        width: 1,
+                        height: 1
+                    )
+                    popover.permittedArrowDirections = []
+                }
             }
             activity.completionWithItemsHandler = { [weak self] _, _, _, error in
-                guard let error else { return }
+                if let cleanupFolder { try? FileManager.default.removeItem(at: cleanupFolder) }
+                guard error != nil else { return }
                 DispatchQueue.main.async {
-                    self?.status.notice = NSLocalizedString("Unable to complete sharing. Please try again.", comment: "")
+                    self?.showNotice("Unable to complete sharing. Please try again.")
                 }
             }
             root.present(activity, animated: true)
@@ -592,6 +821,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard webView.canGoForward else { return }
         webView.endEditing(true)
         _ = webView.goForward()
+    }
+
+    func findOnPageFromControl() {
+        guard status.failure == nil, !terminated, webView.window != nil else { return }
+        webView.findInteraction?.presentFindNavigator(showingReplace: false)
     }
 
     // Attachment operations use a canonical web route, including temporary-chat
@@ -703,6 +937,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard interaction.isIdle, !status.pasting, cameraToken == nil, clipboardToken == nil else { return }
         guard let route = Self.attachmentRoute(webView.url), status.failure == nil, !terminated else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
+            showNotice("Unable to paste into the message field.")
             return
         }
         // Access the clipboard only in response to this button press.
@@ -732,9 +967,21 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                       self.interaction.owns(token),
                       Self.attachmentRoute(self.webView.url) == route, !self.terminated else { return }
                 try await self.deliverClipboardPayload(payload, route: route)
-            } catch {
-                guard self.pasteToken == token else { return }
+            } catch let failure as ClipboardPayload.Failure {
+                guard self.pasteToken == token, !Task.isCancelled else { return }
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
+                switch failure {
+                case .unavailable:
+                    self.showNotice("Clipboard is empty or paste access was denied.", kind: .warning)
+                case .tooLarge:
+                    self.showNotice("Clipboard exceeds the paste limit (16 MB of files or 1 MB of text). Use the attachment menu for larger files.", kind: .warning)
+                case .unsupported:
+                    self.showNotice("Clipboard content could not be read or pasted.", kind: .error)
+                }
+            } catch {
+                guard self.pasteToken == token, !Task.isCancelled else { return }
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                self.showNotice("Clipboard content could not be read or pasted.", kind: .error)
             }
         }
     }
@@ -778,8 +1025,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 in: nil, in: .page
             ) { result in continuation.resume(with: result) }
         }
-        // Paste must never interrupt the composer with a native alert.
-        // A forwarded event is only a handoff; do not claim an upload.
+        // Paste never interrupts focus with a modal alert; non-modal top banners
+        // explain actionable failures while keeping successful/forwarded handoffs silent.
         switch result as? String {
         case "ok":
             UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -787,8 +1034,16 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             break
         case "partial":
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            showNotice("Some clipboard content could not be pasted.", kind: .warning)
+        case "files-rejected":
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            showNotice("ChatGPT did not accept these attachments. Use the attachment menu.", kind: .error)
+        case "page-changed":
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            showNotice("Page changed. Paste again in the intended chat.", kind: .warning)
         default:
             UINotificationFeedbackGenerator().notificationOccurred(.error)
+            showNotice("Unable to paste into the message field.", kind: .error)
         }
     }
 
@@ -976,15 +1231,23 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard let data, !data.isEmpty, data.count <= ClipboardPayload.maxBytes else {
             cancelQuickCamera()
             UINotificationFeedbackGenerator().notificationOccurred(.error)
+            showNotice("Camera is still switching or no frame is available. Hold briefly and try again.", kind: .warning)
             return
         }
-        cameraSurface?.revealComposerForAttachment()
-        cancelQuickCamera()
         let pasteToken = UUID()
-        guard interaction.beginPaste(token: pasteToken) else {
+        guard interaction.transitionCameraCaptureToPaste(cameraToken: token, pasteToken: pasteToken) else {
+            cancelQuickCamera()
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return
         }
+        cameraSurface?.revealComposerForAttachment()
+        cameraToken = nil
+        cameraRoute = nil
+        cameraReady = false
+        cameraCapturing = false
+        cameraSurface?.hideCameraPreview()
+        cameraSurface = nil
+        quickCamera?.stop()
         self.pasteToken = pasteToken
         status.pasting = true
         let name = "Photo-\(UUID().uuidString.prefix(8)).jpg"
@@ -1028,11 +1291,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         quickCamera?.stop()
     }
 
-    func captureFromControl() {
+    func captureFromControl(sourceRect: CGRect? = nil) {
         guard interaction.isIdle, !status.capturingScreenshot else { return }
         guard webView.window != nil, !webView.bounds.isEmpty,
               status.failure == nil, !terminated else {
-            status.notice = NSLocalizedString("Unable to capture screenshot.", comment: "")
+            showNotice("Unable to capture screenshot.")
             return
         }
         let sourceURL = webView.url
@@ -1049,7 +1312,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             self.screenshotToken = nil
             self.status.capturingScreenshot = false
             self.interaction.finish(token: token)
-            self.status.notice = NSLocalizedString("Unable to capture screenshot.", comment: "")
+            self.showNotice("Unable to capture screenshot.")
         }
         webView.takeSnapshot(with: config) { [weak self] image, error in
             guard let self, self.screenshotToken == token, self.interaction.owns(token) else { return }
@@ -1060,11 +1323,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             self.performanceLogger.info("Screenshot snapshot=\(elapsed, privacy: .public) ms")
             guard self.webView.url == sourceURL, !self.terminated else { return }
             guard error == nil, let image else {
-                self.status.notice = NSLocalizedString("Unable to capture screenshot.", comment: "")
+                self.showNotice("Unable to capture screenshot.")
                 return
             }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
-            self.presentShareSheet(items: [image])
+            self.presentShareSheet(items: [image], sourceRect: sourceRect)
         }
     }
 
@@ -1077,7 +1340,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func reloadFromControl() {
         guard !status.isOffline else {
-            status.notice = NSLocalizedString("You're offline. Check your connection and try again.", comment: "")
+            showNotice("You're offline. Check your connection and try again.", kind: .warning)
             return
         }
         if status.failure != nil || terminated {
@@ -1116,11 +1379,15 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     @objc private func refreshPage() {
         guard !status.isOffline else {
             webView.scrollView.refreshControl?.endRefreshing()
-            status.notice = NSLocalizedString("You're offline. Check your connection and try again.", comment: "")
+            showNotice("You're offline. Check your connection and try again.", kind: .warning)
             return
         }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         webView.reload()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self, !self.webView.isLoading else { return }
+            self.webView.scrollView.refreshControl?.endRefreshing()
+        }
     }
 
     func loadToolbarUITestFixture() {
@@ -1324,6 +1591,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func start() {
         guard !started else { return }
         started = true
+        Task.detached(priority: .utility) {
+            ImagePreviewFile.sweepStaleTemporaryItems()
+        }
         restoring = last()
         load(restoring ?? home)
     }
@@ -1336,13 +1606,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func retry() {
         guard !status.isOffline else {
-            status.notice = NSLocalizedString("You're offline. Check your connection and try again.", comment: "")
+            showNotice("You're offline. Check your connection and try again.", kind: .warning)
             return
         }
         recentTerminations.removeAll()
         terminated = false
         let url = failedURL ?? Self.route(webView.url) ?? last() ?? home
-        restoring = Self.route(url) == last() ? last() : nil
+        restoring = Self.route(url)
         load(url)
     }
 
@@ -1350,7 +1620,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         recentTerminations.removeAll()
         terminated = false
         restoring = nil
+        webView.endEditing(true)
         defaults.removeObject(forKey: scrollKey)
+        defaults.removeObject(forKey: scrollMapKey)
         defaults.removeObject(forKey: routeKey)
         load(home)
     }
@@ -1358,7 +1630,6 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private func remember() {
         guard let url = Self.route(webView.url) else { return }
         if defaults.string(forKey: routeKey) != url.absoluteString {
-            defaults.removeObject(forKey: scrollKey)
             defaults.set(url.absoluteString, forKey: routeKey)
         }
     }
@@ -1371,9 +1642,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         webView.evaluateJavaScript("window.__chatWrapper?.position() ?? window.scrollY") { [weak self] value, _ in
             guard let self, Self.route(self.webView.url) == url, let n = value as? NSNumber,
                   n.doubleValue.isFinite else { return }
-            if self.defaults.double(forKey: self.scrollKey) != n.doubleValue {
-                self.defaults.set(n.doubleValue, forKey: self.scrollKey)
-            }
+            self.recordScrollOffset(n.doubleValue, for: url.path)
         }
     }
 
@@ -1439,7 +1708,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return
         }
         restoring = nil
-        let y = defaults.double(forKey: scrollKey)
+        let y = savedScrollOffset(for: url.path)
         guard y.isFinite, y > 0 else { return }
         webView.evaluateJavaScript("window.__chatWrapper?.restore(\(y))", completionHandler: nil)
     }
@@ -1469,6 +1738,43 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
         return host == "chatgpt.com" || host.hasSuffix(".chatgpt.com")
             || host == "openai.com" || host.hasSuffix(".openai.com")
+    }
+
+    private static func isAuthenticationPage(_ url: URL?) -> Bool {
+        guard let url, url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased() else { return false }
+        let path = url.path.lowercased()
+        if host == "auth.openai.com" || host == "auth0.openai.com" { return true }
+        return (host == "chatgpt.com" || host.hasSuffix(".chatgpt.com")) &&
+            (path.hasPrefix("/auth") || path.hasPrefix("/login"))
+    }
+
+    // Keep SSO / OAuth redirects inside WKWebView so authentication cookies return to
+    // the active session instead of landing in SFSafariViewController's isolated store.
+    private static func oauthNavigationURL(_ url: URL, from currentURL: URL?) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil,
+              let host = url.host?.lowercased() else { return false }
+        let path = url.path.lowercased()
+        let onAuthPage = isAuthenticationPage(currentURL)
+        if host == "appleid.apple.com" {
+            return path.hasPrefix("/auth") || onAuthPage
+        }
+        if host == "login.microsoftonline.com" || host == "login.live.com" || host.hasSuffix(".microsoftonline.com") {
+            return path.contains("oauth") || path.contains("authorize") || path.contains("login") || onAuthPage
+        }
+        if host == "accounts.google.com" {
+            return path.hasPrefix("/o/oauth2") || path.hasPrefix("/signin/oauth") ||
+                path.hasPrefix("/v3/signin") || path.hasPrefix("/accountchooser") || onAuthPage
+        }
+        return false
+    }
+
+    private static func trustedOrigin(_ value: WKSecurityOrigin) -> Bool {
+        let host = value.host.lowercased()
+        return value.protocol == "https" &&
+            (host == "chatgpt.com" || host.hasSuffix(".chatgpt.com") ||
+             host == "openai.com" || host.hasSuffix(".openai.com"))
     }
 
     // Only explicit file URLs are diverted from the normal in-app browser.
@@ -1575,10 +1881,61 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func openDownloadedFile(_ file: DownloadedFile) {
         guard FileManager.default.fileExists(atPath: file.url.path) else {
             status.download = nil
-            status.notice = NSLocalizedString("Downloaded file is no longer available.", comment: "")
+            showNotice("Downloaded file is no longer available.", kind: .warning)
+            return
+        }
+        if QLPreviewController.canPreview(file.url as NSURL),
+           let root = presenter(), root.viewIfLoaded?.window != nil,
+           !(root is QLPreviewController), !root.isBeingDismissed {
+            let preview = NativeImagePreviewController(files: [file.url])
+            preview.modalPresentationStyle = .fullScreen
+            root.present(preview, animated: true)
+            playTapFeedback()
             return
         }
         presentShareSheet(items: [file.url])
+    }
+
+    func shareDownloadedFile(_ file: DownloadedFile) {
+        guard FileManager.default.fileExists(atPath: file.url.path) else {
+            status.download = nil
+            showNotice("Downloaded file is no longer available.", kind: .warning)
+            return
+        }
+        presentShareSheet(items: [file.url])
+    }
+
+    func openDownloadsHub() {
+        let manager = FileManager.default
+        guard let documents = try? manager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: false) else {
+            showNotice("No downloaded files yet.", kind: .info)
+            return
+        }
+        let folder = documents.appendingPathComponent("Downloads", isDirectory: true)
+        let keys: [URLResourceKey] = [.isRegularFileKey, .contentModificationDateKey]
+        let files = ((try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? [])
+            .compactMap { url -> (url: URL, date: Date)? in
+                guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                      values.isRegularFile == true else { return nil }
+                return (url, values.contentModificationDate ?? .distantPast)
+            }
+            .sorted { $0.date > $1.date }
+            .map(\.url)
+        guard !files.isEmpty else {
+            showNotice("No downloaded files yet.", kind: .info)
+            return
+        }
+        let previewable = files.filter { QLPreviewController.canPreview($0 as NSURL) }
+        if !previewable.isEmpty,
+           let root = presenter(), root.viewIfLoaded?.window != nil,
+           !(root is QLPreviewController), !root.isBeingDismissed {
+            let preview = NativeImagePreviewController(files: previewable)
+            preview.modalPresentationStyle = .fullScreen
+            root.present(preview, animated: true)
+            playTapFeedback()
+            return
+        }
+        presentShareSheet(items: [files[0]])
     }
 
     private func openSafariSheet(_ url: URL) {
@@ -1586,7 +1943,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             guard let root = self.presenter(), root.viewIfLoaded?.window != nil else {
-                self.status.notice = NSLocalizedString("Unable to open this link. Please try again.", comment: "")
+                self.showNotice("Unable to open this link. Please try again.")
                 return
             }
 
@@ -1625,7 +1982,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             UIApplication.shared.open(url) { [weak self] success in
                 guard !success else { return }
                 DispatchQueue.main.async {
-                    self?.status.notice = NSLocalizedString("Unable to open this link. Please try again.", comment: "")
+                    self?.showNotice("Unable to open this link. Please try again.")
                 }
             }
         }
@@ -1662,7 +2019,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if action.targetFrame == nil {
             decisionHandler(.cancel)
             if url.scheme?.lowercased() == "about" { return }
-            if Self.internalURL(url) || url.scheme?.lowercased() == "blob" {
+            if Self.internalURL(url) || Self.oauthNavigationURL(url, from: webView.url) || url.scheme?.lowercased() == "blob" {
                 DispatchQueue.main.async { [weak self] in self?.webView.load(action.request) }
             } else {
                 openExternal(url)
@@ -1676,7 +2033,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return
         }
 
-        if Self.internalURL(url) || ["about", "blob"].contains(url.scheme?.lowercased() ?? "") {
+        if Self.internalURL(url) || Self.oauthNavigationURL(url, from: webView.url) || ["about", "blob"].contains(url.scheme?.lowercased() ?? "") {
             decisionHandler(.allow)
         } else {
             // This wrapper intentionally keeps third-party top-level pages out of its
@@ -1702,7 +2059,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         // A blank auxiliary window must never replace the active conversation.
         if url.scheme?.lowercased() == "about" { return nil }
-        if Self.internalURL(url) || url.scheme?.lowercased() == "blob" {
+        if Self.internalURL(url) || Self.oauthNavigationURL(url, from: webView.url) || url.scheme?.lowercased() == "blob" {
             webView.load(action.request)
         } else {
             openExternal(url)
@@ -1727,7 +2084,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
            !(200...299).contains(http.statusCode) || (http.mimeType?.lowercased() == "text/html" &&
             originalIsFile && !(http.value(forHTTPHeaderField: "Content-Disposition")?.lowercased().hasPrefix("attachment") ?? false)) {
             untrackDownload(download)
-            status.notice = NSLocalizedString("Download failed. Please try again.", comment: "")
+            showNotice("Download failed. Please try again.")
             completionHandler(nil)
             return
         }
@@ -1746,7 +2103,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             completionHandler(url)
         } catch {
             untrackDownload(download)
-            status.notice = NSLocalizedString("Could not prepare the download.", comment: "")
+            showNotice("Could not prepare the download.")
             completionHandler(nil)
         }
     }
@@ -1777,7 +2134,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         } catch {
             // Keep the staged file available even if moving to Documents fails.
             status.download = DownloadedFile(url: url)
-            status.notice = NSLocalizedString("File downloaded, but could not be saved to Downloads. Open it to save a copy.", comment: "")
+            showNotice("File downloaded, but could not be saved to Downloads. Open it to save a copy.", kind: .warning)
         }
     }
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
@@ -1786,7 +2143,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if let url = downloads.removeValue(forKey: ObjectIdentifier(download)) {
             try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
         }
-        status.notice = NSLocalizedString("Download failed. Please try again.", comment: "")
+        showNotice("Download failed. Please try again.")
     }
 
     private func presenter() -> UIViewController? {
@@ -1814,13 +2171,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                  initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
                  decisionHandler: @escaping (WKPermissionDecision) -> Void) {
-        func trustedOrigin(_ value: WKSecurityOrigin) -> Bool {
-            let host = value.host.lowercased()
-            return value.protocol == "https" &&
-                (host == "chatgpt.com" || host.hasSuffix(".chatgpt.com") ||
-                 host == "openai.com" || host.hasSuffix(".openai.com"))
-        }
-        guard trustedOrigin(origin), trustedOrigin(frame.securityOrigin),
+        guard Self.trustedOrigin(origin), Self.trustedOrigin(frame.securityOrigin),
               let current = webView.url, Self.internalURL(current) else {
             decisionHandler(.deny)
             return
@@ -1850,17 +2201,50 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
-        guard let root = presenter() else { completionHandler(); return }
-        let alert = UIAlertController(title: "ChatGPT Web", message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
+        let box = DialogCompletion<Void>(fallback: (), handler: completionHandler)
+        guard Self.trustedOrigin(frame.securityOrigin),
+              let root = presenter(), root.viewIfLoaded?.window != nil, !root.isBeingDismissed else {
+            box.complete(())
+            return
+        }
+        let alert = UIAlertController(title: "ChatGPT Web", message: String(message.prefix(2000)), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: ""), style: .default) { _ in box.complete(()) })
         root.present(alert, animated: true)
     }
+
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
-        guard let root = presenter() else { completionHandler(false); return }
-        let alert = UIAlertController(title: "ChatGPT Web", message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
-        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
+        let box = DialogCompletion<Bool>(fallback: false, handler: completionHandler)
+        guard Self.trustedOrigin(frame.securityOrigin),
+              let root = presenter(), root.viewIfLoaded?.window != nil, !root.isBeingDismissed else {
+            box.complete(false)
+            return
+        }
+        let alert = UIAlertController(title: "ChatGPT Web", message: String(message.prefix(2000)), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { _ in box.complete(false) })
+        alert.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: ""), style: .default) { _ in box.complete(true) })
+        root.present(alert, animated: true)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
+                 defaultText: String?, initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping (String?) -> Void) {
+        let box = DialogCompletion<String?>(fallback: nil, handler: completionHandler)
+        guard Self.trustedOrigin(frame.securityOrigin),
+              let root = presenter(), root.viewIfLoaded?.window != nil, !root.isBeingDismissed else {
+            box.complete(nil)
+            return
+        }
+        let alert = UIAlertController(title: "ChatGPT Web", message: String(prompt.prefix(2000)), preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = defaultText
+        }
+        alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { _ in
+            box.complete(nil)
+        })
+        alert.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: ""), style: .default) { [weak alert] _ in
+            box.complete(alert?.textFields?.first?.text ?? "")
+        })
         root.present(alert, animated: true)
     }
 
@@ -2022,8 +2406,19 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if (host === 'chatgpt.com' && ((path.startsWith('/backend-api/files/') && path.endsWith('/download')) || path === '/backend-api/estuary/content')) return true;
         return /\\.(ipa|apk|zip|rar|7z|tar|gz|xz|dmg|exe|msi|pdf|docx|xlsx|pptx|csv|epub|mobileconfig|deb|pkg)$/i.test(path);
       };
+      const isOAuthProvider = url => {
+        if (url.protocol !== 'https:' || url.username || url.password) return false;
+        const host = url.hostname.toLowerCase(), path = url.pathname.toLowerCase();
+        if (host === 'appleid.apple.com') return path.startsWith('/auth');
+        if (host === 'login.microsoftonline.com' || host === 'login.live.com' || host.endsWith('.microsoftonline.com'))
+          return path.includes('oauth') || path.includes('authorize') || path.includes('login');
+        if (host === 'accounts.google.com')
+          return path.startsWith('/o/oauth2') || path.startsWith('/signin/oauth') || path.startsWith('/v3/signin') || path.startsWith('/accountchooser');
+        return false;
+      };
       const isExternalWeb = url => {
         if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return false;
+        if (isOAuthProvider(url)) return false;
         const host = url.hostname.toLowerCase();
         return !(url.protocol === 'https:' && (host === 'chatgpt.com' || host.endsWith('.chatgpt.com') ||
                  host === 'openai.com' || host.endsWith('.openai.com')));
@@ -2071,33 +2466,45 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         let timer;
         const page = location.pathname;
         try {
-          const controller = new AbortController();
-          timer = setTimeout(() => controller.abort(), 12000);
-          const response = await fetch(url.href, {credentials:'same-origin', referrerPolicy:'no-referrer', signal:controller.signal});
-          if (!response.ok || Number(response.headers.get('content-length') || 0) > maxImageBytes) throw new Error('Image unavailable');
-          let blob;
-          if (response.body?.getReader) {
-            const reader = response.body.getReader();
-            const parts = [];
-            let size = 0;
-            try {
-              for (;;) {
-                const {done,value} = await reader.read();
-                if (done) break;
-                size += value.byteLength;
-                if (size > maxImageBytes) {
-                  await reader.cancel();
-                  throw new Error('Image too large');
-                }
-                parts.push(value);
-              }
-            } finally { reader.releaseLock(); }
-            blob = new Blob(parts,{type:response.headers.get('content-type') || ''});
+          let base64;
+          if (url.protocol === 'data:') {
+            const raw = url.href;
+            const comma = raw.indexOf(',');
+            if (comma < 0 || !raw.slice(0, comma).toLowerCase().startsWith('data:image/') ||
+                !raw.slice(0, comma).toLowerCase().includes(';base64')) {
+              throw new Error('Unsupported data image');
+            }
+            base64 = raw.slice(comma + 1);
+            if (!base64 || base64.length > 22369624) throw new Error('Image too large');
           } else {
-            blob = await response.blob();
+            const controller = new AbortController();
+            timer = setTimeout(() => controller.abort(), 12000);
+            const response = await fetch(url.href, {credentials:'same-origin', referrerPolicy:'no-referrer', signal:controller.signal});
+            if (!response.ok || Number(response.headers.get('content-length') || 0) > maxImageBytes) throw new Error('Image unavailable');
+            let blob;
+            if (response.body?.getReader) {
+              const reader = response.body.getReader();
+              const parts = [];
+              let size = 0;
+              try {
+                for (;;) {
+                  const {done,value} = await reader.read();
+                  if (done) break;
+                  size += value.byteLength;
+                  if (size > maxImageBytes) {
+                    await reader.cancel();
+                    throw new Error('Image too large');
+                  }
+                  parts.push(value);
+                }
+              } finally { reader.releaseLock(); }
+              blob = new Blob(parts,{type:response.headers.get('content-type') || ''});
+            } else {
+              blob = await response.blob();
+            }
+            if (!blob.type.startsWith('image/') || !blob.size || blob.size > maxImageBytes) throw new Error('Unsupported image');
+            base64 = await readImage(blob);
           }
-          if (!blob.type.startsWith('image/') || !blob.size || blob.size > maxImageBytes) throw new Error('Unsupported image');
-          const base64 = await readImage(blob);
           if (location.pathname !== page || !image.isConnected) throw new Error('Page changed');
           if (!postNative({type:'imagePreview',id,base64})) throw new Error('Preview unavailable');
         } catch (_) {
@@ -2153,11 +2560,22 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         };
       } catch (_) {}
 
-      const writeNativeClipboard = text => {
-        if (!postNative({type:'copy', text:String(text)})) {
+      const writeNativeClipboard = (text, html = '') => {
+        const payload = {type:'copy', text:String(text)};
+        if (typeof html === 'string' && html.length > 0 && html.length <= 1000000) payload.html = html;
+        if (!postNative(payload)) {
           return Promise.reject(new Error('Native clipboard is unavailable.'));
         }
         return Promise.resolve();
+      };
+      const htmlToPlainText = html => {
+        try {
+          if (typeof DOMParser === 'function') {
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            return String(doc?.body?.textContent || '').trim();
+          }
+        } catch (_) {}
+        return '';
       };
       const writeNativeClipboardItems = async items => {
         const item = Array.from(items || [])[0];
@@ -2175,16 +2593,20 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           if (!postNative({type:'copyImage',base64})) throw new Error('Native clipboard is unavailable.');
           return;
         }
-        if (!types.includes('text/plain')) throw new TypeError('Unsupported clipboard type.');
-        const blob = await item.getType('text/plain');
-        return writeNativeClipboard(await blob.text());
+        const hasPlain = types.includes('text/plain');
+        const hasHTML = types.includes('text/html');
+        if (!hasPlain && !hasHTML) throw new TypeError('Unsupported clipboard type.');
+        const html = hasHTML ? await (await item.getType('text/html')).text() : '';
+        const text = hasPlain ? await (await item.getType('text/plain')).text() : htmlToPlainText(html);
+        if (!text) throw new TypeError('Empty clipboard text.');
+        return writeNativeClipboard(text, html);
       };
 
       try {
         const originalClipboard = navigator.clipboard;
         const clipboardBridge = new Proxy(originalClipboard || {}, {
           get(target, property) {
-            if (property === 'writeText') return writeNativeClipboard;
+            if (property === 'writeText') return text => writeNativeClipboard(text);
             if (property === 'write') return writeNativeClipboardItems;
             const value = Reflect.get(target, property, target);
             return typeof value === 'function' ? value.bind(target) : value;
@@ -2198,24 +2620,59 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         try {
           Object.defineProperty(navigator.clipboard, 'writeText', {
             configurable: true,
-            value: writeNativeClipboard
+            value: text => writeNativeClipboard(text)
           });
         } catch (_) {}
       }
 
-      const shareNative = data => {
+      const canShareFiles = files => {
+        if (!files) return false;
+        const list = Array.from(files);
+        if (!list.length || list.length > 4) return false;
+        let total = 0;
+        for (const file of list) {
+          if (!file || typeof file.size !== 'number' || file.size <= 0) return false;
+          total += file.size;
+          if (total > maxImageBytes) return false;
+        }
+        return true;
+      };
+      const canShareNative = data => {
+        if (!data) return false;
+        const hasFiles = data.files != null;
+        if (hasFiles && !canShareFiles(data.files)) return false;
+        return hasFiles || !!(data.text || data.url || data.title);
+      };
+      const shareNative = async data => {
         const payload = {
           type: 'share',
           title: typeof data?.title === 'string' ? data.title : '',
           text: typeof data?.text === 'string' ? data.text : '',
           url: typeof data?.url === 'string' ? data.url : ''
         };
-        if (!payload.text && !payload.url && payload.title) payload.text = payload.title;
-        if (!payload.text && !payload.url) {
-          return Promise.reject(new TypeError('Share data must contain text or a URL.'));
+        if (data?.files != null) {
+          if (!(navigator.userActivation?.isActive || performance.now()-lastFileGesture<1500)) {
+            throw new Error('File sharing requires a user action.');
+          }
+          if (!canShareFiles(data.files)) {
+            throw new TypeError('Unsupported share files.');
+          }
+          const serialized = [];
+          for (const file of Array.from(data.files)) {
+            const base64 = await readImage(file);
+            serialized.push({
+              name: typeof file.name === 'string' && file.name ? file.name : 'Shared',
+              mime: typeof file.type === 'string' && file.type ? file.type : 'application/octet-stream',
+              base64
+            });
+          }
+          payload.files = serialized;
         }
-        if (!postNative(payload)) return Promise.reject(new Error('Native sharing is unavailable.'));
-        return Promise.resolve();
+        if (!payload.text && !payload.url && !payload.files && payload.title) payload.text = payload.title;
+        if (!payload.text && !payload.url && !payload.files) {
+          throw new TypeError('Share data must contain text, a URL, or files.');
+        }
+        if (!postNative(payload)) throw new Error('Native sharing is unavailable.');
       };
 
       // Older web code may still call execCommand('copy') instead of the Clipboard API.
@@ -2240,11 +2697,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         Object.defineProperty(navigator, 'canShare', {
           configurable: true,
           writable: true,
-          value: data => !!data && !data.files && !!(data.text || data.url || data.title)
+          value: canShareNative
         });
       } catch (_) {
         try { navigator.share = shareNative; } catch (_) {}
-        try { navigator.canShare = data => !!data && !data.files && !!(data.text || data.url || data.title); } catch (_) {}
+        try { navigator.canShare = canShareNative; } catch (_) {}
       }
 
       let scroller = null, touched = false, scrollPath = location.pathname;
@@ -2318,11 +2775,17 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         candidate.getAttribute('aria-disabled')!=='true' &&
         (candidate.isContentEditable || candidate.tagName==='TEXTAREA');
       const getPasteEditor = () => {
+        const active = document.activeElement;
+        if (active) {
+          for (const selector of editorSelectors) {
+            const candidates = Array.from(document.querySelectorAll(selector)).filter(isPasteEditor);
+            const focused = candidates.find(node=>node===active || node.contains(active));
+            if (focused) return focused;
+          }
+        }
         for (const selector of editorSelectors) {
           const candidates = Array.from(document.querySelectorAll(selector)).filter(isPasteEditor);
           if (!candidates.length) continue;
-          const focused = candidates.find(node=>node===document.activeElement || node.contains(document.activeElement));
-          if (focused) return focused;
           if (candidates.length===1) return candidates[0];
           // Never pick the hidden or inactive composer simply because it is first.
           // Multiple visible candidates without a focused editor are ambiguous.

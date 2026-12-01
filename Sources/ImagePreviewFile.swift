@@ -1,28 +1,38 @@
 import Foundation
+import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 
 enum ImagePreviewFile {
     enum Failure: Error { case invalidImage }
     static let maxBytes = 16 * 1024 * 1024
+    static let maxSourceBytes = 64 * 1024 * 1024
+    static let webSafeImageTypes: Set<UTType> = [.png, .jpeg, .gif, .webP]
+
+    static func validatedType(for data: Data, maxBytes: Int = maxBytes, maxPixels: Double = 60_000_000) -> UTType? {
+        guard !data.isEmpty, data.count <= maxBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) > 0,
+              let identifier = CGImageSourceGetType(source),
+              let type = UTType(identifier as String),
+              type.conforms(to: .image),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+              let width = props[kCGImagePropertyPixelWidth as String] as? NSNumber,
+              let height = props[kCGImagePropertyPixelHeight as String] as? NSNumber,
+              width.doubleValue > 0, height.doubleValue > 0,
+              width.doubleValue * height.doubleValue <= maxPixels else {
+            return nil
+        }
+        return type
+    }
 
     // Validate the real image format and pixel dimensions, not the web-provided MIME type.
     // Preserve original available bytes (including orientation and animation).
     static func create(base64: String) throws -> URL {
         guard base64.utf8.count <= 22_369_624,
               let data = Data(base64Encoded: base64),
-              !data.isEmpty, data.count <= maxBytes,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              CGImageSourceGetCount(source) > 0,
-              let identifier = CGImageSourceGetType(source),
-              let type = UTType(identifier as String),
-              type.conforms(to: .image),
-              let ext = type.preferredFilenameExtension,
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
-              let width = props[kCGImagePropertyPixelWidth as String] as? NSNumber,
-              let height = props[kCGImagePropertyPixelHeight as String] as? NSNumber,
-              width.doubleValue > 0, height.doubleValue > 0,
-              width.doubleValue * height.doubleValue <= 60_000_000 else {
+              let type = validatedType(for: data),
+              let ext = type.preferredFilenameExtension else {
             throw Failure.invalidImage
         }
         let manager = FileManager.default
@@ -39,6 +49,132 @@ enum ImagePreviewFile {
         } catch {
             try? manager.removeItem(at: folder)
             throw error
+        }
+    }
+
+    /// Preserves web-compatible images (PNG, JPEG, GIF, WebP) byte-for-byte when within
+    /// limits, and normalizes non-web formats (such as HEIC/TIFF/BMP) or oversized images
+    /// into an orientation-applied, metadata-stripped PNG or JPEG accepted by ChatGPT Web.
+    static func normalizeForWebAttachment(_ data: Data, maxOutputBytes: Int = maxBytes,
+                                          maxDimension: Int = 2560) -> (data: Data, type: UTType)? {
+        guard maxOutputBytes > 0, !data.isEmpty, data.count <= maxSourceBytes else { return nil }
+        if data.count <= maxOutputBytes,
+           let type = validatedType(for: data, maxBytes: maxOutputBytes),
+           webSafeImageTypes.contains(type) {
+            return (data, type)
+        }
+        return autoreleasepool {
+            guard let type = validatedType(for: data, maxBytes: maxSourceBytes, maxPixels: 120_000_000),
+                  type.conforms(to: .image),
+                  let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: max(64, maxDimension),
+                    kCGImageSourceShouldCacheImmediately: true
+                  ] as CFDictionary) else { return nil }
+            let alpha = image.alphaInfo
+            let hasAlpha = alpha == .first || alpha == .last ||
+                alpha == .premultipliedFirst || alpha == .premultipliedLast || alpha == .alphaOnly
+            if hasAlpha, let png = encodePNG(image, maxBytes: min(maxOutputBytes, 12 * 1024 * 1024)) {
+                return (png, .png)
+            }
+            guard let jpeg = encodeJPEG(image, maxBytes: min(maxOutputBytes, 8 * 1024 * 1024)) else { return nil }
+            return (jpeg, .jpeg)
+        }
+    }
+
+    static func encodePNG(_ image: CGImage, maxBytes: Int = maxBytes) -> Data? {
+        let result = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(result as CFMutableData, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination), result.length > 0, result.length <= maxBytes else { return nil }
+        return result as Data
+    }
+
+    static func encodeJPEG(_ image: CGImage, maxBytes: Int = 8 * 1024 * 1024) -> Data? {
+        for quality in [0.94, 0.85, 0.70] {
+            let result = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(result as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+            CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+            if CGImageDestinationFinalize(destination), result.length > 0, result.length <= maxBytes {
+                return result as Data
+            }
+        }
+        return nil
+    }
+
+    struct SharedFilePayload {
+        let name: String
+        let mime: String
+        let base64: String
+    }
+
+    static func stageSharedFiles(_ items: [SharedFilePayload]) -> (urls: [URL], folder: URL)? {
+        guard !items.isEmpty, items.count <= 4 else { return nil }
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent("ChatGPTShare-" + UUID().uuidString, isDirectory: true)
+        do {
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            var urls: [URL] = []
+            var totalBytes = 0
+            for (index, item) in items.enumerated() {
+                guard item.base64.utf8.count <= 22_369_624,
+                      let data = Data(base64Encoded: item.base64),
+                      !data.isEmpty,
+                      data.count <= maxBytes - totalBytes else {
+                    try? manager.removeItem(at: folder)
+                    return nil
+                }
+                totalBytes += data.count
+                var safeName = (item.name as NSString).lastPathComponent
+                if safeName.isEmpty || safeName == "." || safeName == ".." || safeName == "/" {
+                    safeName = "Shared-\(index + 1)"
+                }
+                if (safeName as NSString).pathExtension.isEmpty,
+                   let type = UTType(mimeType: item.mime),
+                   let ext = type.preferredFilenameExtension {
+                    safeName += "." + ext
+                }
+                var destination = folder.appendingPathComponent(safeName)
+                if manager.fileExists(atPath: destination.path) {
+                    let stem = destination.deletingPathExtension().lastPathComponent
+                    let ext = destination.pathExtension
+                    destination = folder.appendingPathComponent("\(stem)-\(index + 1)" + (ext.isEmpty ? "" : ".\(ext)"))
+                }
+                #if os(iOS)
+                try data.write(to: destination, options: [.atomic, .completeFileProtection])
+                #else
+                try data.write(to: destination, options: .atomic)
+                #endif
+                urls.append(destination)
+            }
+            return (urls, folder)
+        } catch {
+            try? manager.removeItem(at: folder)
+            return nil
+        }
+    }
+
+    /// Reclaim orphaned staging folders left behind if the process was terminated mid-preview/download.
+    static func sweepStaleTemporaryItems(olderThan age: TimeInterval = 3600) {
+        let manager = FileManager.default
+        let cutoff = Date().addingTimeInterval(-max(60, age))
+        let prefixes = ["ChatGPTPreview-", "ChatGPTDownload-", "ChatGPTShare-"]
+        guard let entries = try? manager.contentsOfDirectory(
+            at: manager.temporaryDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey, .creationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard prefixes.contains(where: { name.hasPrefix($0) }),
+                  let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .creationDateKey]),
+                  values.isDirectory == true else { continue }
+            let timestamp = values.contentModificationDate ?? values.creationDate ?? .distantPast
+            if timestamp < cutoff {
+                try? manager.removeItem(at: entry)
+            }
         }
     }
 }

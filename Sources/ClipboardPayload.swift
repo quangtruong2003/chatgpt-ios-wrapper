@@ -95,6 +95,12 @@ enum ClipboardPayload {
     // image bytes or UIImage alongside a URL or text alternative.
     static func providersForPasteboard(_ board: UIPasteboard) -> [NSItemProvider] {
         let providers = board.itemProviders
+        // Skip synchronous XPC dictionary materialization when every item is already a file URL.
+        if !providers.isEmpty, providers.allSatisfy({ provider in
+            provider.registeredTypeIdentifiers.contains { UTType($0)?.conforms(to: .fileURL) == true }
+        }) {
+            return providers
+        }
         let items = board.items
         if items.count == 1, let image = concreteImageProvider(items[0], name: providers.first?.suggestedName) {
             return [image]
@@ -200,25 +206,40 @@ enum ClipboardPayload {
                 ?? (hasName ? types.first(where: { $0.conforms(to: .data) && !$0.conforms(to: .url) }) : nil)
             if let type = binary {
                 do {
-                    let loaded = try await loadFile(provider, type: type)
+                    let sourceLimit = type.conforms(to: .image) ? ImagePreviewFile.maxSourceBytes : maxBytes
+                    let loaded = try await loadFile(provider, type: type, limit: sourceLimit)
                     if type.conforms(to: .image) {
-                        guard let source = CGImageSourceCreateWithData(loaded.0 as CFData, nil),
-                              let identifier = CGImageSourceGetType(source),
-                              let actual = UTType(identifier as String), actual.conforms(to: .image) else { throw Failure.unsupported }
-                        try await append(loaded.0, name: hasName ? name : loaded.1, type: actual, total: &total, payload: &payload)
+                        let budget = maxBytes - total
+                        guard budget > 0 else { throw Failure.tooLarge }
+                        let rawBytes = loaded.0
+                        guard let normalized = await Task.detached(priority: .userInitiated, operation: {
+                            ImagePreviewFile.normalizeForWebAttachment(rawBytes, maxOutputBytes: budget)
+                        }).value else {
+                            if rawBytes.count > budget { throw Failure.tooLarge }
+                            throw Failure.unsupported
+                        }
+                        let rawFilename = hasName ? name : loaded.1
+                        let resolvedName = Self.matchingExtensionFilename(rawFilename, normalizedType: normalized.type, originalData: rawBytes)
+                        try await append(normalized.data, name: resolvedName, type: normalized.type, total: &total, payload: &payload)
                     } else {
                         try await append(loaded.0, name: hasName ? name : loaded.1, type: type, total: &total, payload: &payload)
                     }
                 } catch Failure.tooLarge { throw Failure.tooLarge }
                 catch {
                     try Task.checkCancellation()
-                    guard type.conforms(to: .image), let png = await loadImage(provider) else { throw error }
+                    let budget = maxBytes - total
+                    guard type.conforms(to: .image), budget > 0,
+                          let fallback = await loadImage(provider, maxOutputBytes: budget) else { throw error }
                     try Task.checkCancellation()
-                    try await append(png, name: "Clipboard.png", type: .png, total: &total, payload: &payload)
+                    let ext = fallback.type.preferredFilenameExtension ?? "png"
+                    try await append(fallback.data, name: "Clipboard.\(ext)", type: fallback.type, total: &total, payload: &payload)
                 }
             } else if provider.canLoadObject(ofClass: UIImage.self) {
-                guard let png = await loadImage(provider) else { throw Failure.unsupported }
-                try await append(png, name: "Clipboard.png", type: .png, total: &total, payload: &payload)
+                let budget = maxBytes - total
+                guard budget > 0 else { throw Failure.tooLarge }
+                guard let loaded = await loadImage(provider, maxOutputBytes: budget) else { throw Failure.unsupported }
+                let ext = loaded.type.preferredFilenameExtension ?? "png"
+                try await append(loaded.data, name: "Clipboard.\(ext)", type: loaded.type, total: &total, payload: &payload)
             } else if declaresFileURL || fileURLFailure != nil {
                 // Never turn an unreadable file into the text of its local path.
                 throw fileURLFailure ?? Failure.unsupported
@@ -242,7 +263,27 @@ enum ClipboardPayload {
         return payload
     }
 
-    private static func loadImage(_ provider: NSItemProvider) async -> Data? {
+    private static func matchingExtensionFilename(_ rawName: String, normalizedType: UTType, originalData: Data) -> String {
+        guard !rawName.isEmpty else { return "" }
+        let fileURL = URL(fileURLWithPath: rawName)
+        let ext = fileURL.pathExtension
+        guard !ext.isEmpty else { return rawName }
+        if let existingType = UTType(filenameExtension: ext), existingType == normalizedType {
+            return rawName
+        }
+        // Only rewrite the extension when normalization transcodes the image format (e.g. HEIC -> JPEG).
+        if normalizedType.preferredFilenameExtension != nil,
+           let source = CGImageSourceCreateWithData(originalData as CFData, nil),
+           let identifier = CGImageSourceGetType(source),
+           let sourceType = UTType(identifier as String),
+           sourceType != normalizedType,
+           let preferred = normalizedType.preferredFilenameExtension {
+            return fileURL.deletingPathExtension().lastPathComponent + "." + preferred
+        }
+        return rawName
+    }
+
+    private static func loadImage(_ provider: NSItemProvider, maxOutputBytes: Int) async -> (data: Data, type: UTType)? {
         guard provider.canLoadObject(ofClass: UIImage.self) else { return nil }
         let image: UIImage? = await withCheckedContinuation { continuation in
             _ = provider.loadObject(ofClass: UIImage.self) { object, _ in
@@ -251,7 +292,11 @@ enum ClipboardPayload {
         }
         guard let image else { return nil }
         return await Task.detached(priority: .userInitiated) {
-            autoreleasepool { image.pngData() }
+            autoreleasepool {
+                guard let png = image.pngData() else { return nil }
+                if png.count <= maxOutputBytes { return (png, .png) }
+                return ImagePreviewFile.normalizeForWebAttachment(png, maxOutputBytes: maxOutputBytes)
+            }
         }.value
     }
 
@@ -281,38 +326,38 @@ enum ClipboardPayload {
         }
     }
 
-    private nonisolated static func readCoordinatedFile(_ url: URL) throws -> Data {
+    private nonisolated static func readCoordinatedFile(_ url: URL, limit: Int = maxBytes) throws -> Data {
         let granted = url.startAccessingSecurityScopedResource()
         defer { if granted { url.stopAccessingSecurityScopedResource() } }
         var coordinationError: NSError?
         var result: Result<Data, Error>?
         NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [],
                                                           error: &coordinationError) { readable in
-            result = Result { try readFile(readable) }
+            result = Result { try readFile(readable, limit: limit) }
         }
         if let coordinationError { throw coordinationError }
         guard let result else { throw Failure.unsupported }
         return try result.get()
     }
 
-    private nonisolated static func readFile(_ url: URL) throws -> Data {
+    private nonisolated static func readFile(_ url: URL, limit: Int = maxBytes) throws -> Data {
         let granted = url.startAccessingSecurityScopedResource()
         defer { if granted { url.stopAccessingSecurityScopedResource() } }
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard values.isRegularFile == true, let size = values.fileSize else { throw Failure.unsupported }
-        guard size <= 16 * 1024 * 1024 else { throw Failure.tooLarge }
+        guard size <= limit else { throw Failure.tooLarge }
         let data = try Data(contentsOf: url)
-        guard data.count <= 16 * 1024 * 1024 else { throw Failure.tooLarge }
+        guard data.count <= limit else { throw Failure.tooLarge }
         return data
     }
 
-    private static func loadFile(_ provider: NSItemProvider, type: UTType) async throws -> (Data, String) {
+    private static func loadFile(_ provider: NSItemProvider, type: UTType, limit: Int = maxBytes) async throws -> (Data, String) {
         // The provider owns the temporary URL; copy bytes inside its completion.
         do {
             return try await withCheckedThrowingContinuation { continuation in
                 _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
                     guard let url else { continuation.resume(throwing: error ?? Failure.unsupported); return }
-                    do { continuation.resume(returning: (try readFile(url), url.lastPathComponent)) }
+                    do { continuation.resume(returning: (try readFile(url, limit: limit), url.lastPathComponent)) }
                     catch { continuation.resume(throwing: error) }
                 }
             }
@@ -324,7 +369,7 @@ enum ClipboardPayload {
                 return try await withCheckedThrowingContinuation { continuation in
                     _ = provider.loadInPlaceFileRepresentation(forTypeIdentifier: type.identifier) { url, _, error in
                         guard let url else { continuation.resume(throwing: error ?? Failure.unsupported); return }
-                        do { continuation.resume(returning: (try readCoordinatedFile(url), url.lastPathComponent)) }
+                        do { continuation.resume(returning: (try readCoordinatedFile(url, limit: limit), url.lastPathComponent)) }
                         catch { continuation.resume(throwing: error) }
                     }
                 }
@@ -336,7 +381,7 @@ enum ClipboardPayload {
                     else { continuation.resume(throwing: error ?? Failure.unsupported) }
                 }
             }
-            guard data.count <= maxBytes else { throw Failure.tooLarge }
+            guard data.count <= limit else { throw Failure.tooLarge }
             return (data, "")
         }
     }

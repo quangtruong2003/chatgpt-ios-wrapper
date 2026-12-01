@@ -1,7 +1,5 @@
 import Foundation
 
-import Foundation
-
 @main
 struct ToolbarInteractionStateTest {
     static func main() {
@@ -16,11 +14,16 @@ struct ToolbarInteractionStateTest {
         precondition(!state.markCameraReady(token: UUID()))
         precondition(state.markCameraReady(token: camera))
         precondition(state.current == .cameraPreview(camera))
+        precondition(!state.transitionCameraCaptureToPaste(cameraToken: camera, pasteToken: UUID()))
         precondition(state.beginCameraCapture(token: camera))
         precondition(state.current == .cameraCapturing(camera))
-        state.finish(token: UUID())
-        precondition(!state.isIdle)
+        let handedOffPaste = UUID()
+        precondition(!state.transitionCameraCaptureToPaste(cameraToken: UUID(), pasteToken: handedOffPaste))
+        precondition(state.transitionCameraCaptureToPaste(cameraToken: camera, pasteToken: handedOffPaste))
+        precondition(state.current == .pasting(handedOffPaste))
         state.finish(token: camera)
+        precondition(!state.isIdle)
+        state.finish(token: handedOffPaste)
         precondition(state.isIdle)
 
         let clipboard = UUID()

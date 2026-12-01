@@ -1,0 +1,3 @@
+"NSMicrophoneUsageDescription" = "Allow voice conversations when using the microphone.";
+"NSCameraUsageDescription" = "Allow taking photos to attach to a chat.";
+"NSPhotoLibraryAddUsageDescription" = "Allow saving screenshots and shared images to Photos when you choose Save Image.";
