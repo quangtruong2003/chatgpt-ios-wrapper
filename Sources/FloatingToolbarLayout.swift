@@ -111,6 +111,40 @@ struct DockedToolbarLayout {
     }
 }
 
+struct DockedComposerSpacing {
+    private struct Sample {
+        let viewport: CGRect
+        let space: Double
+    }
+
+    private(set) var trailingSpace = 0.0
+    private var viewport: CGRect?
+    private var samples: [Sample] = []
+    private var measuredViewport = false
+
+    mutating func updateViewport(_ viewport: CGRect) {
+        guard viewport != self.viewport else { return }
+        self.viewport = viewport
+        // Keyboard dismissal can return to a measured viewport while the composer is hidden.
+        if let sample = samples.last(where: { $0.viewport == viewport }) {
+            trailingSpace = sample.space
+        }
+        measuredViewport = false
+    }
+
+    mutating func record(_ measuredSpace: Double) -> Bool {
+        guard let viewport, !measuredViewport,
+              (0...DockedToolbarLayout.maxTrailingSpace).contains(measuredSpace) else { return false }
+        measuredViewport = true
+        let changed = abs(trailingSpace - measuredSpace) >= 0.75
+        if changed { trailingSpace = measuredSpace }
+        samples.removeAll { $0.viewport == viewport }
+        samples.append(Sample(viewport: viewport, space: trailingSpace))
+        if samples.count > 4 { samples.removeFirst() }
+        return changed
+    }
+}
+
 /// Direction is fixed for the entire hold, so crossing the midpoint cannot
 /// invert the zoom gesture. Near the midpoint, the first intentional movement
 /// chooses which direction means zoom-in. Use the capsule's center.

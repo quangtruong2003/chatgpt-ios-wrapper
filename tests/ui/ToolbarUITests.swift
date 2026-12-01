@@ -65,9 +65,15 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertEqual(toggle.label, "Show composer")
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: composer)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
+        let retainedViewport = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            abs(app.webViews.firstMatch.frame.maxY - dockedWebBottom) <= 3
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [retainedViewport], timeout: 5), .completed,
+                       "Keep the measured reserve while the composer is hidden and the keyboard is dismissed")
         toggle.tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         XCTAssertEqual(toggle.label, "Hide composer")
+        XCTAssertEqual(toggle.frame.minY - composer.frame.maxY, 5, accuracy: 3)
         app.terminate()
         app.launch()
         requireFixture("Waiting for text", in: app)

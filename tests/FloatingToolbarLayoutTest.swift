@@ -36,6 +36,19 @@ struct FloatingToolbarLayoutTest {
         let constrainedDock = DockedToolbarLayout(width: 300, height: 450, safeTop: 0, safeBottom: 0,
                                                   safeLeft: 10, safeRight: 20, composerX: 42, composerWidth: 220)
         precondition(constrainedDock.panelX == 10 && constrainedDock.panelWidth == 270)
+        var spacing = DockedComposerSpacing()
+        let fullViewport = CGRect(x: 0, y: 59, width: 390, height: 751)
+        let keyboardViewport = CGRect(x: 0, y: 59, width: 390, height: 401)
+        spacing.updateViewport(fullViewport)
+        precondition(spacing.record(20))
+        precondition(!spacing.record(28) && spacing.trailingSpace == 20)
+        spacing.updateViewport(keyboardViewport)
+        precondition(spacing.trailingSpace == 20)
+        precondition(spacing.record(12) && spacing.trailingSpace == 12)
+        // Hiding the editor can dismiss the keyboard before WebKit can report geometry.
+        spacing.updateViewport(fullViewport)
+        precondition(spacing.trailingSpace == 20)
+        precondition(!spacing.record(20) && spacing.trailingSpace == 20)
         let full = FloatingToolbarLayout(width:390,height:750,panelWidth:44,panelHeight:248,margin:6)
         let compact = FloatingToolbarLayout(width:390,height:750,panelWidth:44,panelHeight:44,margin:6)
         func near(_ a: Double,_ b: Double) { precondition(abs(a-b)<0.00001) }

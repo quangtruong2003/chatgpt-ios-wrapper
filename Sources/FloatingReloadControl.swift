@@ -38,7 +38,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     private var composerWidth: Double?
     // Reclaim trailing space at most once for a given native viewport.
     // A resize caused by our own correction cannot feed back into the reserve.
-    private var measuredTrailingSpace: Double?
+    private var composerSpacing = DockedComposerSpacing()
     private var stylePicker: UIVisualEffectView?
     private var styleScroll: UIScrollView?
     private var styleRows: [UIButton] = []
@@ -869,13 +869,13 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
                             safeTop: Double(safeAreaInsets.top), safeBottom: Double(safeAreaInsets.bottom),
                             safeLeft: Double(safeAreaInsets.left), safeRight: Double(safeAreaInsets.right),
                             composerX: composerX, composerWidth: composerWidth,
-                            trailingSpace: measuredTrailingSpace ?? 0, controlCount: actionButtons.count + 1)
+                            trailingSpace: composerSpacing.trailingSpace, controlCount: actionButtons.count + 1)
     }
 
     func resetComposerGeometry() {
         composerX = nil
         composerWidth = nil
-        measuredTrailingSpace = nil
+        composerSpacing = DockedComposerSpacing()
         if docked { setNeedsLayout() }
     }
 
@@ -900,12 +900,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             composerX = newX
             composerWidth = newWidth
         }
-        var reserveChanged = false
-        if measuredTrailingSpace == nil, trailingSpace >= 0,
-           trailingSpace <= DockedToolbarLayout.maxTrailingSpace {
-            measuredTrailingSpace = trailingSpace * scale
-            reserveChanged = (measuredTrailingSpace ?? 0) >= 0.75
-        }
+        let reserveChanged = (0...DockedToolbarLayout.maxTrailingSpace).contains(trailingSpace) &&
+            composerSpacing.record(min(DockedToolbarLayout.maxTrailingSpace, trailingSpace * scale))
         if horizontalChanged || reserveChanged { setNeedsLayout() }
     }
 
@@ -937,10 +933,10 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
                 composerX = nil
                 composerWidth = nil
             }
-            measuredTrailingSpace = nil
         }
         lastViewportSize = bounds.size
         lastSafeAreaInsets = safeAreaInsets
+        if docked { composerSpacing.updateViewport(bounds.inset(by: safeAreaInsets)) }
         if viewportChanged, dragOrigin != nil {
             dragOrigin = nil
             dragTranslation = .zero
@@ -1110,7 +1106,6 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     private func setComposerHidden(_ hidden: Bool) {
         composerHidden = hidden
-        measuredTrailingSpace = nil
         composerVisibilityChanged(hidden)
         refreshExpandedState()
     }

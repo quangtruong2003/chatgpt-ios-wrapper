@@ -23,8 +23,9 @@ struct DownloadLibraryTest {
         let files = try DownloadLibrary.entries(in: folder)
         precondition(files.map(\.name) == ["Báo cáo.txt", "Archive.ipa"])
         precondition(files.map(\.size) == [2, 1])
-        precondition(DownloadLibrary.matching("  BAO CAO ", in: files).map(\.url) == [report])
-        precondition(DownloadLibrary.matching("ipa", in: files).map(\.url) == [archive])
+        precondition(DownloadLibrary.matching("  BAO CAO ", in: files).map(\.name) == ["Báo cáo.txt"],
+                     "Search matches the accented filename regardless of its on-disk Unicode representation")
+        precondition(DownloadLibrary.matching("ipa", in: files).map(\.name) == ["Archive.ipa"])
         precondition(DownloadLibrary.matching("   ", in: files).count == 2)
         precondition(DownloadLibrary.matching("missing", in: files).isEmpty)
         print("Download listing, metadata, safe file filtering and filename search: PASS")

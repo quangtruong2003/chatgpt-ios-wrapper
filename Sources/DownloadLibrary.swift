@@ -34,6 +34,8 @@ enum DownloadLibrary {
 
     static func matching(_ query: String, in entries: [Entry]) -> [Entry] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return term.isEmpty ? entries : entries.filter { $0.name.localizedStandardContains(term) }
+        return term.isEmpty ? entries : entries.filter {
+            $0.name.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
     }
 }
