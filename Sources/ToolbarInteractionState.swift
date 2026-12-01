@@ -11,6 +11,7 @@ struct ToolbarInteractionState {
         case cameraCapturing(UUID)
         case clipboardPreparing(UUID)
         case clipboardPicking(UUID)
+        case photoPicking(UUID)
         case pasting(UUID)
         case screenshotCapturing(UUID)
     }
@@ -23,8 +24,8 @@ struct ToolbarInteractionState {
         switch current {
         case .cameraPreparing(let active), .cameraPreview(let active),
              .cameraCapturing(let active), .clipboardPreparing(let active),
-             .clipboardPicking(let active), .pasting(let active),
-             .screenshotCapturing(let active):
+             .clipboardPicking(let active), .photoPicking(let active),
+             .pasting(let active), .screenshotCapturing(let active):
             return active == token
         case .idle:
             return false
@@ -64,6 +65,18 @@ struct ToolbarInteractionState {
     mutating func markClipboardPickerReady(token: UUID) -> Bool {
         guard current == .clipboardPreparing(token) else { return false }
         current = .clipboardPicking(token)
+        return true
+    }
+
+    mutating func beginPhotoPicker(token: UUID) -> Bool {
+        guard isIdle else { return false }
+        current = .photoPicking(token)
+        return true
+    }
+
+    mutating func transitionPhotoPickerToPaste(pickerToken: UUID, pasteToken: UUID) -> Bool {
+        guard current == .photoPicking(pickerToken) else { return false }
+        current = .pasting(pasteToken)
         return true
     }
 

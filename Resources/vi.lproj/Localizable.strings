@@ -92,3 +92,57 @@
 "Navigates to the next page" = "Đi tới trang tiếp theo";
 "Tap to paste all; hold and slide to select; use actions to choose one item" = "Chạm để dán tất cả; giữ và rê để chọn; dùng menu thao tác để chọn một mục";
 "Hold to preview; release to attach photo; use actions for camera controls" = "Giữ để xem trước, thả để đính kèm ảnh; dùng menu thao tác để điều khiển camera";
+
+"Choose photos" = "Chọn ảnh";
+"Temporary chat" = "Đoạn chat tạm thời";
+"Scroll to bottom" = "Cuộn xuống cuối";
+"Scroll to top" = "Cuộn lên đầu";
+"Toggle composer" = "Ẩn/hiện ô nhập";
+"Copy chat link" = "Sao chép liên kết";
+"Toolbar settings" = "Cài đặt thanh công cụ";
+"Tap to paste all or hold to pick one item" = "Chạm để dán tất cả hoặc nhấn giữ để chọn một mục";
+"Pick photos from your library and attach to chat" = "Chọn ảnh từ thư viện và tự động đẩy vào ô nhập";
+"Hold to preview and release to attach a photo" = "Nhấn giữ để xem trước và thả để đính kèm ảnh";
+"Starts a fresh conversation" = "Bắt đầu cuộc trò chuyện mới";
+"Opens a temporary chat session" = "Mở phiên trò chuyện tạm thời";
+"Jumps to the latest message" = "Cuộn nhanh xuống tin nhắn mới nhất";
+"Jumps to the start of the conversation" = "Cuộn nhanh lên đầu cuộc trò chuyện";
+"Searches text inside the current page" = "Tìm kiếm văn bản trên trang hiện tại";
+"Views and shares downloaded files" = "Xem và chia sẻ các tệp đã tải xuống";
+"Shows or hides the message input box" = "Ẩn hoặc hiện khung nhập tin nhắn";
+"Copies the current conversation URL" = "Sao chép đường dẫn cuộc trò chuyện hiện tại";
+"Customizes toolbar buttons and layout" = "Tùy chỉnh chức năng, vị trí và bố cục thanh công cụ";
+
+"Preview" = "Xem trước";
+"Layout & appearance" = "Bố cục & hiển thị";
+"Input spacing" = "Khoảng cách với ô nhập";
+"Distance between the message input and the horizontal docked toolbar." = "Khoảng cách giữa khung nhập tin nhắn và thanh công cụ ngang.";
+"Toolbar opacity" = "Độ đậm thanh công cụ";
+"Active buttons" = "Chức năng đang hiện";
+"Reorder" = "Sắp xếp";
+"Remove action" = "Xóa chức năng";
+"Add, remove, or drag buttons to reorder. The mode/expand control stays at the end." = "Thêm, xóa hoặc kéo để đổi vị trí các nút. Nút mở rộng/chế độ luôn nằm ở cuối.";
+"Add buttons" = "Thêm chức năng";
+"Experience" = "Trải nghiệm";
+"Fast camera startup (1080p)" = "Mở camera siêu nhanh (1080p)";
+"Haptic feedback" = "Phản hồi rung";
+"1080p starts Quick Camera fastest. Turn off to capture up to 4K when battery and thermals allow." = "Chế độ 1080p mở Camera nhanh nhất. Tắt để chụp tối đa 4K khi pin và nhiệt độ cho phép.";
+"About & updates" = "Thông tin & cập nhật";
+"Check for updates" = "Kiểm tra cập nhật";
+"Reset toolbar to defaults" = "Khôi phục mặc định";
+
+"Unable to copy chat link." = "Không thể sao chép liên kết cuộc trò chuyện.";
+"Chat link copied." = "Đã sao chép liên kết cuộc trò chuyện.";
+"Unable to attach photos right now." = "Không thể đính kèm ảnh vào lúc này.";
+"Unable to open Photos. Please try again." = "Không thể mở thư viện ảnh. Vui lòng thử lại.";
+"Selected photos exceed the attachment limit (16 MB)." = "Ảnh đã chọn vượt giới hạn đính kèm (16 MB).";
+"Could not attach the selected photos." = "Không thể đính kèm các ảnh đã chọn.";
+
+"Update Available" = "Có bản cập nhật mới";
+"Version %@ is available (you have %@)." = "Đã có phiên bản %@ (bạn đang dùng %@).";
+"Later" = "Để sau";
+"Download" = "Tải về";
+"You're Up to Date" = "Bạn đang dùng phiên bản mới nhất";
+"ChatGPT Web %@ is the latest version." = "ChatGPT Web %@ là phiên bản mới nhất.";
+"Update Check Failed" = "Không thể kiểm tra cập nhật";
+"Could not check for updates. Check your connection and try again." = "Không thể kiểm tra cập nhật. Hãy kiểm tra kết nối mạng rồi thử lại.";

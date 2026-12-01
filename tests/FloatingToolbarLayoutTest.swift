@@ -22,6 +22,13 @@ struct FloatingToolbarLayoutTest {
                                           safeLeft: 0, safeRight: 0, composerX: 16, composerWidth: 358, trailingSpace: 12)
         precondition(keyboard.panelTop == 408 && keyboard.webHeight == 415)
         precondition(keyboard.panelTop - (keyboard.webHeight - 12) == 5)
+        let customGap = DockedToolbarLayout(width: 390, height: 844, safeTop: 59, safeBottom: 34,
+                                            safeLeft: 0, safeRight: 0, composerX: 16, composerWidth: 358,
+                                            trailingSpace: 20, controlCount: 8, composerGap: 16)
+        precondition(customGap.panelTop - (customGap.webHeight - 20) == 16)
+        let clampedGap = DockedToolbarLayout(width: 390, height: 844, safeTop: 59, safeBottom: 34,
+                                             safeLeft: 0, safeRight: 0, composerGap: 100)
+        precondition(clampedGap.panelTop - clampedGap.webHeight == DockedToolbarLayout.maxGap)
         let tablet = DockedToolbarLayout(width: 1194, height: 820, safeTop: 24, safeBottom: 20,
                                         safeLeft: 0, safeRight: 0, composerX: 213, composerWidth: 768)
         precondition(tablet.panelX == 213 && tablet.panelWidth == 768)

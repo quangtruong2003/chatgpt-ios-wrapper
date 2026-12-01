@@ -8,19 +8,21 @@ import CoreVideo
 import CoreMedia
 
 /// Reuse a configured, stopped session between deliberate holds. All capture/session operations
-/// run on a serial queue; callbacks arrive on main. No audio input or recording.
+/// run on a high-priority serial queue; callbacks arrive on main. No audio input or recording.
 final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let session = AVCaptureSession()
     private let output = AVCaptureVideoDataOutput()
-    private let frames = DispatchQueue(label: "com.quangtruong.chatgptweb.camera-frames", qos: .userInitiated)
+    private let frames = DispatchQueue(label: "com.quangtruong.chatgptweb.camera-frames", qos: .userInteractive)
     private let encoding = DispatchQueue(label: "com.quangtruong.chatgptweb.camera-encode", qos: .userInitiated)
     private let frameLock = NSLock()
+    private var activeToken: UUID?
     private var acceptingFrames = false
     private var latestFrame: (buffer: CVPixelBuffer, time: TimeInterval)?
+    private var onFirstFrame: (() -> Void)?
     // CIContext initialization may allocate GPU resources. Create it on the
     // encoding queue, not on the main thread at the start of a hold.
     private static let maximumFrameAge: TimeInterval = 0.25
-    private let queue = DispatchQueue(label: "com.quangtruong.chatgptweb.quick-camera", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.quangtruong.chatgptweb.quick-camera", qos: .userInteractive)
     private var generation: UUID?
     private var configured = false
     private var cameraDevice: AVCaptureDevice?
@@ -43,91 +45,139 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private var observers: [NSObjectProtocol] = []
     private var lensObservation: NSKeyValueObservation?
 
-    func start(orientation: AVCaptureVideoOrientation, preparePreview: @escaping () -> Bool,
-               interrupted: @escaping () -> Void, ready: @escaping (Bool, ClosedRange<CGFloat>) -> Void) {
+    private func isTokenActive(_ token: UUID) -> Bool {
+        frameLock.lock()
+        let active = activeToken == token
+        frameLock.unlock()
+        return active
+    }
+
+    /// Pre-build the stopped capture graph off the main thread once camera access
+    /// is already authorized. Never starts the sensor or triggers privacy indicators.
+    func prewarm(preferFastStartup: Bool) {
         queue.async {
-            guard self.generation == nil else {
+            guard self.generation == nil, !self.session.isRunning else { return }
+            let wantEconomical = preferFastStartup || Self.conserveEnergy
+            if !self.configured {
+                let begin = ProcessInfo.processInfo.systemUptime
+                self.configured = self.configure(economical: wantEconomical)
+                let elapsed = Int((ProcessInfo.processInfo.systemUptime - begin) * 1000)
+                self.logger.info("Camera graph prewarmed=\(self.configured, privacy: .public) setup=\(elapsed, privacy: .public) ms")
+            } else if self.economicalCapture != wantEconomical {
+                self.session.beginConfiguration()
+                self.configurePreset(economical: wantEconomical)
+                self.session.commitConfiguration()
+            }
+        }
+    }
+
+    /// Preview layer must already be attached to `session` on the caller thread before
+    /// invoking `start`, eliminating any queue -> main -> queue round-trip during startup.
+    func start(token: UUID, orientation: AVCaptureVideoOrientation, preferFastStartup: Bool,
+               interrupted: @escaping () -> Void, firstFrame: @escaping () -> Void,
+               ready: @escaping (Bool, ClosedRange<CGFloat>) -> Void) {
+        frameLock.lock()
+        activeToken = token
+        acceptingFrames = false
+        latestFrame = nil
+        onFirstFrame = nil
+        frameLock.unlock()
+
+        queue.async {
+            guard self.isTokenActive(token) else {
                 DispatchQueue.main.async { ready(false, 1...1) }
                 return
             }
-            let generation = UUID()
-            self.generation = generation
+            if self.generation != nil || self.session.isRunning {
+                self.cleanup()
+            }
+            guard self.isTokenActive(token) else {
+                DispatchQueue.main.async { ready(false, 1...1) }
+                return
+            }
+            self.generation = token
             let begin = ProcessInfo.processInfo.systemUptime
             let reused = self.configured
-            if !self.configured { self.configured = self.configure() }
-            guard self.configured else {
-                self.generation = nil
+            let wantEconomical = preferFastStartup || Self.conserveEnergy
+            if !self.configured { self.configured = self.configure(economical: wantEconomical) }
+            guard self.configured, self.isTokenActive(token) else {
+                self.cleanup()
                 DispatchQueue.main.async { ready(false, 1...1) }
                 return
             }
             // Apply resolution changes only while stopped; never rebuild the
             // capture graph as a finger crosses an optical focal length.
-            if self.economicalCapture != Self.conserveEnergy {
+            if self.economicalCapture != wantEconomical {
                 self.session.beginConfiguration()
-                self.configurePreset()
+                self.configurePreset(economical: wantEconomical)
                 self.session.commitConfiguration()
             }
-            if let connection = self.output.connection(with: .video), connection.isVideoOrientationSupported {
+            if let connection = self.output.connection(with: .video), connection.isVideoOrientationSupported,
+               connection.videoOrientation != orientation {
                 connection.videoOrientation = orientation
             }
             let configuredMS = Int((ProcessInfo.processInfo.systemUptime - begin) * 1000)
             self.logger.info("Camera graph reused=\(reused, privacy: .public) setup=\(configuredMS, privacy: .public) ms")
-            // Connect the preview BEFORE starting the camera pipeline. Do not
-            // make the main thread attach a layer while startRunning is blocking.
-            DispatchQueue.main.async {
-                let wantsPreview = preparePreview()
-                self.queue.async {
-                    guard self.generation == generation else { return }
-                    guard wantsPreview else { self.cleanup(); return }
-                    for name in [AVCaptureSession.wasInterruptedNotification, AVCaptureSession.runtimeErrorNotification] {
-                        let observer = NotificationCenter.default.addObserver(forName: name, object: self.session, queue: .main) { _ in interrupted() }
-                        self.observers.append(observer)
+
+            for name in [AVCaptureSession.wasInterruptedNotification, AVCaptureSession.runtimeErrorNotification] {
+                let observer = NotificationCenter.default.addObserver(forName: name, object: self.session, queue: .main) { _ in interrupted() }
+                self.observers.append(observer)
+            }
+            self.frameLock.lock()
+            let stillActive = self.activeToken == token
+            if stillActive {
+                self.latestFrame = nil
+                self.acceptingFrames = true
+                self.onFirstFrame = firstFrame
+            }
+            self.frameLock.unlock()
+            guard stillActive else {
+                self.cleanup()
+                return
+            }
+            self.output.setSampleBufferDelegate(self, queue: self.frames)
+            let start = ProcessInfo.processInfo.systemUptime
+            guard self.resetZoomIfNeeded(), self.isTokenActive(token) else {
+                self.cleanup()
+                DispatchQueue.main.async { ready(false, 1...1) }
+                return
+            }
+            self.session.startRunning()
+            guard self.isTokenActive(token) else {
+                self.cleanup()
+                return
+            }
+            let running = self.session.isRunning && !self.session.isInterrupted
+            if running {
+                self.updateZoomRange()
+                self.applyFrameRate()
+                if let device = self.cameraDevice, device.isVirtualDevice {
+                    // Log only real constituent transitions for physical-device
+                    // diagnostics; never poll the lens or update UI per frame.
+                    self.lensObservation = device.observe(\.activePrimaryConstituent, options: [.initial, .new]) { [weak self] device, _ in
+                        guard let self, let lens = device.activePrimaryConstituent else { return }
+                        self.logger.info("Active optical constituent: \(lens.deviceType.rawValue, privacy: .public)")
                     }
-                    self.frameLock.lock()
-                    self.latestFrame = nil
-                    self.acceptingFrames = true
-                    self.frameLock.unlock()
-                    self.output.setSampleBufferDelegate(self, queue: self.frames)
-                    let start = ProcessInfo.processInfo.systemUptime
-                    guard self.resetZoom() else {
-                        self.cleanup()
-                        DispatchQueue.main.async { ready(false, 1...1) }
-                        return
-                    }
-                    self.session.startRunning()
-                    let running = self.session.isRunning && !self.session.isInterrupted
-                    if running {
-                        self.updateZoomRange()
-                        self.applyFrameRate()
-                        if let device = self.cameraDevice, device.isVirtualDevice {
-                            // Log only real constituent transitions for physical-device
-                            // diagnostics; never poll the lens or update UI per frame.
-                            self.lensObservation = device.observe(\.activePrimaryConstituent, options: [.initial, .new]) { [weak self] device, _ in
-                                guard let self, let lens = device.activePrimaryConstituent else { return }
-                                self.logger.info("Active optical constituent: \(lens.deviceType.rawValue, privacy: .public)")
-                            }
+                }
+                for name in [ProcessInfo.thermalStateDidChangeNotification, .NSProcessInfoPowerStateDidChange] {
+                    self.observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                        guard let self else { return }
+                        self.queue.async {
+                            guard self.generation == token, self.session.isRunning else { return }
+                            self.applyFrameRate()
                         }
-                        for name in [ProcessInfo.thermalStateDidChangeNotification, .NSProcessInfoPowerStateDidChange] {
-                            self.observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
-                                guard let self else { return }
-                                self.queue.async {
-                                    guard self.generation == generation, self.session.isRunning else { return }
-                                    self.applyFrameRate()
-                                }
-                            })
-                        }
-                    }
-                    let maximumZoom = self.availableZoom
-                    let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
-                    self.logger.info("Camera startRunning=\(elapsed, privacy: .public) ms")
-                    if !running { self.cleanup() }
-                    DispatchQueue.main.async { ready(running, maximumZoom) }
+                    })
                 }
             }
+            let maximumZoom = self.availableZoom
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+            self.logger.info("Camera startRunning=\(elapsed, privacy: .public) ms")
+            if !running { self.cleanup() }
+            DispatchQueue.main.async { ready(running, maximumZoom) }
         }
     }
 
-    private func configure() -> Bool {
+    private func configure(economical: Bool) -> Bool {
         session.beginConfiguration()
         var success = false
         defer {
@@ -146,7 +196,7 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
             .first(where: { session.canAddInput($0) }) else { return false }
         session.addInput(input)
         cameraDevice = input.device
-        configurePreset()
+        configurePreset(economical: economical)
         guard session.canAddOutput(output) else { return false }
         session.addOutput(output)
         output.alwaysDiscardsLateVideoFrames = true
@@ -159,12 +209,39 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
                          kCVPixelFormatType_32BGRA].first(where: { formats.contains($0) }) {
             output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: format]
         }
+        updateZoomRange()
+        configureDeviceDefaults()
         success = true
         return true
     }
 
-    private func configurePreset() {
-        economicalCapture = Self.conserveEnergy
+    private func configureDeviceDefaults() {
+        guard let device = cameraDevice else { return }
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            if device.primaryConstituentDeviceSwitchingBehavior != .unsupported {
+                device.setPrimaryConstituentDeviceSwitchingBehavior(.restricted, restrictedSwitchingBehaviorConditions: [])
+                // Empty is a valid subset of supported fallbacks. Retain the
+                // optical lens selected by zoom instead of silently cropping wide.
+                if !device.fallbackPrimaryConstituentDevices.isEmpty {
+                    device.fallbackPrimaryConstituentDevices = []
+                }
+            }
+            if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+            if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
+            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { device.whiteBalanceMode = .continuousAutoWhiteBalance }
+            let wideTarget = min(device.maxAvailableVideoZoomFactor, max(device.minAvailableVideoZoomFactor, 1 / zoomScale))
+            if abs(device.videoZoomFactor - wideTarget) >= 0.001 {
+                device.videoZoomFactor = wideTarget
+            }
+        } catch {
+            return
+        }
+    }
+
+    private func configurePreset(economical: Bool) {
+        economicalCapture = economical
         if !economicalCapture, session.canSetSessionPreset(.hd4K3840x2160) {
             session.sessionPreset = .hd4K3840x2160
         } else if session.canSetSessionPreset(.hd1920x1080) {
@@ -185,29 +262,35 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         availableZoom = minimum...max(minimum, min(maximum, max(12, CGFloat(nativeBases.last ?? 1))))
     }
 
-    private func resetZoom() -> Bool {
+    private func resetZoomIfNeeded() -> Bool {
         guard let device = cameraDevice else { availableZoom = 1...1; return false }
         updateZoomRange()
+        let wideTarget = min(device.maxAvailableVideoZoomFactor, max(device.minAvailableVideoZoomFactor, 1 / zoomScale))
+        currentOpticalIndex = nativeBases.firstIndex(where: { abs($0 - 1.0) < 0.05 }) ?? 0
+        lastZoomAppliedAt = 0
+        // Skip hardware lock when already parked cleanly at 1x wide from prewarm or previous stop.
+        if !device.isRampingVideoZoom, abs(device.videoZoomFactor - wideTarget) < 0.001 {
+            return true
+        }
         do {
             try device.lockForConfiguration()
             defer { device.unlockForConfiguration() }
             device.cancelVideoZoomRamp()
-            if device.primaryConstituentDeviceSwitchingBehavior != .unsupported {
-                device.setPrimaryConstituentDeviceSwitchingBehavior(.restricted, restrictedSwitchingBehaviorConditions: [])
-                // Empty is a valid subset of supported fallbacks. Retain the
-                // optical lens selected by zoom instead of silently cropping wide.
-                if !device.fallbackPrimaryConstituentDevices.isEmpty {
-                    device.fallbackPrimaryConstituentDevices = []
-                }
-            }
-            if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
-            if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
-            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { device.whiteBalanceMode = .continuousAutoWhiteBalance }
-            device.videoZoomFactor = min(device.maxAvailableVideoZoomFactor, max(device.minAvailableVideoZoomFactor, 1 / zoomScale))
-            currentOpticalIndex = nativeBases.firstIndex(where: { abs($0 - 1.0) < 0.05 }) ?? 0
-            lastZoomAppliedAt = 0
+            device.videoZoomFactor = wideTarget
             return true
         } catch { return false }
+    }
+
+    private func parkZoomAtWide() {
+        guard let device = cameraDevice else { return }
+        let wideTarget = min(device.maxAvailableVideoZoomFactor, max(device.minAvailableVideoZoomFactor, 1 / zoomScale))
+        guard device.isRampingVideoZoom || abs(device.videoZoomFactor - wideTarget) >= 0.001 else { return }
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            device.cancelVideoZoomRamp()
+            device.videoZoomFactor = wideTarget
+        } catch { return }
     }
 
     private func applyFrameRate() {
@@ -219,13 +302,16 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         guard let rate = [desired, 20, 24, 30].filter({ $0 >= desired }).first(where: { candidate in
             ranges.contains { $0.minFrameRate <= Double(candidate) && Double(candidate) <= $0.maxFrameRate }
         }) else { return }
+        let duration = CMTime(value: 1, timescale: rate)
+        if device.activeVideoMinFrameDuration == duration && device.activeVideoMaxFrameDuration == duration {
+            return
+        }
         do {
             try device.lockForConfiguration()
             defer { device.unlockForConfiguration() }
             if #available(iOS 18.0, *), device.isAutoVideoFrameRateEnabled {
                 device.isAutoVideoFrameRateEnabled = false
             }
-            let duration = CMTime(value: 1, timescale: rate)
             // Keep activeVideoMinFrameDuration <= activeVideoMaxFrameDuration at
             // every step when stepping either down or back up across thermal/power states.
             if CMTimeCompare(duration, device.activeVideoMaxFrameDuration) > 0 {
@@ -325,9 +411,19 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         if hostAge.isFinite, hostAge >= Self.maximumFrameAge, hostAge < 5 { return }
         let now = ProcessInfo.processInfo.systemUptime
         let exposureTime = (hostAge.isFinite && hostAge >= 0 && hostAge < 5) ? now - hostAge : now
+        var notifyFirstFrame: (() -> Void)?
         frameLock.lock()
-        if acceptingFrames { latestFrame = (buffer, exposureTime) }
+        if acceptingFrames {
+            latestFrame = (buffer, exposureTime)
+            if let handler = onFirstFrame {
+                notifyFirstFrame = handler
+                onFirstFrame = nil
+            }
+        }
         frameLock.unlock()
+        if let notifyFirstFrame {
+            DispatchQueue.main.async(execute: notifyFirstFrame)
+        }
     }
 
     var hasFreshFrame: Bool {
@@ -340,14 +436,16 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     /// Synchronously freeze the newest frame already delivered at finger-up.
     /// The expensive conversion and session stop happen off the main thread.
     /// Never request a second exposure after the user has moved the phone.
-    func capture(_ completion: @escaping (Data?) -> Void) {
+    func capture(token: UUID, _ completion: @escaping (Data?) -> Void) {
         frameLock.lock()
-        let frame = acceptingFrames ? latestFrame : nil
+        let frame = (activeToken == token && acceptingFrames) ? latestFrame : nil
+        if activeToken == token { activeToken = nil }
         acceptingFrames = false
         latestFrame = nil
+        onFirstFrame = nil
         let age = frame.map { ProcessInfo.processInfo.systemUptime - $0.time }
         frameLock.unlock()
-        queue.async { self.cleanup() }
+        queue.async { self.cleanup(matching: token) }
         guard let frame, let age, age <= Self.maximumFrameAge else {
             DispatchQueue.main.async { completion(nil) }
             return
@@ -362,24 +460,36 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         }
     }
 
-    func stop() {
+    func stop(token: UUID? = nil) {
         frameLock.lock()
-        acceptingFrames = false
-        latestFrame = nil
+        if token == nil || activeToken == token {
+            activeToken = nil
+            acceptingFrames = false
+            latestFrame = nil
+            onFirstFrame = nil
+        }
         frameLock.unlock()
-        queue.async { self.cleanup() }
+        queue.async { self.cleanup(matching: token) }
     }
 
-    private func cleanup() {
-        guard generation != nil || session.isRunning else { return }
+    private func cleanup(matching token: UUID? = nil) {
+        let currentGeneration = generation
+        if let token, let active = currentGeneration, active != token { return }
+        guard currentGeneration != nil || session.isRunning else { return }
         generation = nil
         zoomLock.lock()
         pendingZoom = nil
         zoomScheduled = false
         zoomLock.unlock()
         frameLock.lock()
+        if let token {
+            if activeToken == token { activeToken = nil }
+        } else if let currentGeneration, activeToken == currentGeneration {
+            activeToken = nil
+        }
         acceptingFrames = false
         latestFrame = nil
+        onFirstFrame = nil
         frameLock.unlock()
         lensObservation?.invalidate()
         lensObservation = nil
@@ -387,6 +497,8 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
         output.setSampleBufferDelegate(nil, queue: nil)
+        // Park the lens back at 1x wide while winding down so the next hold skips lens switching.
+        parkZoomAtWide()
         if session.isRunning { session.stopRunning() }
         // Drain queued callbacks before a subsequent hold can enable frames.
         frames.sync {}

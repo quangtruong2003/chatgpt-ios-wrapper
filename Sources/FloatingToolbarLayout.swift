@@ -75,9 +75,15 @@ struct DockedToolbarLayout {
     var composerWidth: Double? = nil
     var trailingSpace: Double = 0
     var controlCount = 7
+    var composerGap: Double = DockedToolbarLayout.gap
 
     static let gap = 5.0
+    static let minGap = 0.0
+    static let maxGap = 28.0
     static let maxTrailingSpace = 32.0
+    private var resolvedGap: Double {
+        composerGap.isFinite ? min(Self.maxGap, max(Self.minGap, composerGap)) : Self.gap
+    }
     var panelHeight: Double { min(48, max(0, height - safeTop - safeBottom)) }
     var panelTop: Double { max(safeTop, height - safeBottom - panelHeight - 4) }
     var panelWidth: Double {
@@ -103,7 +109,7 @@ struct DockedToolbarLayout {
         // The web composer already owns its bottom spacing. Reclaim only
         // measured trailing space, bounded to less than the toolbar height.
         let reclaimed = trailingSpace.isFinite ? min(Self.maxTrailingSpace, max(0, trailingSpace)) : 0
-        return min(height, max(0, panelTop - Self.gap + reclaimed))
+        return min(height, max(0, panelTop - resolvedGap + reclaimed))
     }
 
     static func webHeight(docked: Bool, viewportHeight: Double, dock: DockedToolbarLayout) -> Double {

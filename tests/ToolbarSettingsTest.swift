@@ -1,0 +1,120 @@
+import Foundation
+
+@main
+struct ToolbarSettingsTest {
+    static func main() {
+        var config = ToolbarConfiguration()
+        precondition(config.actions == ToolbarAction.defaultActions)
+        precondition(config.actions.contains(.photoPicker))
+        precondition(config.dockedComposerGap == 5.0)
+        precondition(config.fastCameraCapture == true)
+        precondition(config.hapticsEnabled == true)
+
+        // Add, deduplicate, reorder, and prevent removing the last remaining button.
+        config.add(.scrollBottom)
+        precondition(config.actions.last == .scrollBottom)
+        let countAfterAdd = config.actions.count
+        config.add(.scrollBottom)
+        precondition(config.actions.count == countAfterAdd)
+
+        config.move(fromOffsets: IndexSet(integer: config.actions.count - 1), toOffset: 0)
+        precondition(config.actions.first == .scrollBottom)
+
+        precondition(config.remove(.scrollBottom))
+        precondition(!config.actions.contains(.scrollBottom))
+        precondition(config.availableToAdd.contains(.scrollBottom))
+
+        var single = ToolbarConfiguration(actions: [.reload])
+        precondition(!single.remove(.reload))
+        precondition(single.actions == [.reload])
+
+        // Clamping bounds for gap and opacity.
+        let clamped = ToolbarConfiguration(actions: [.reload, .reload], docked: true,
+                                           dockedComposerGap: 99, panelOpacity: 0.1)
+        precondition(clamped.actions == [.reload])
+        precondition(clamped.dockedComposerGap == ToolbarConfiguration.maxDockedGap)
+        precondition(clamped.panelOpacity == ToolbarConfiguration.minOpacity)
+
+        let negativeClamped = ToolbarConfiguration(dockedComposerGap: -10, panelOpacity: .nan)
+        precondition(negativeClamped.dockedComposerGap == 0)
+        precondition(negativeClamped.panelOpacity == ToolbarConfiguration.defaultOpacity)
+
+        // Persistence round-trip on an isolated UserDefaults suite.
+        let suiteName = "ToolbarSettingsTest.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = ToolbarSettingsPersistence(defaults: defaults)
+        var custom = ToolbarConfiguration(
+            actions: [.photoPicker, .camera, .scrollBottom, .settings],
+            docked: true,
+            dockedComposerGap: 14,
+            panelOpacity: 0.84,
+            hapticsEnabled: false,
+            fastCameraCapture: false
+        )
+        store.save(custom)
+        precondition(store.load() == custom)
+        precondition(defaults.bool(forKey: ToolbarSettingsPersistence.dockedKey) == true)
+
+        custom.resetToDefaults(preservingDocked: false)
+        precondition(custom == ToolbarConfiguration())
+
+        // Semantic version comparison for in-app update checking.
+        precondition(AppUpdateChecker.isVersion("v1.10.0", newerThan: "1.9.1"))
+        precondition(AppUpdateChecker.isVersion("2.0.0", newerThan: "1.99.99"))
+        precondition(AppUpdateChecker.isVersion("1.10.1", newerThan: "1.10.0"))
+        precondition(AppUpdateChecker.isVersion("1.10.0", newerThan: "1.10.0-beta.1"))
+        precondition(!AppUpdateChecker.isVersion("1.10.0", newerThan: "1.10.0"))
+        precondition(!AppUpdateChecker.isVersion("1.9.1", newerThan: "1.10.0"))
+        precondition(!AppUpdateChecker.isVersion("invalid", newerThan: "1.10.0"))
+
+        // GitHub Releases JSON parsing & HTTPS host validation.
+        let releaseJSON = """
+        {
+          "tag_name": "v2.0.0",
+          "html_url": "https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases/tag/v2.0.0",
+          "body": "Line 1\\nLine 2",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "ChatGPTWeb-unsigned.ipa",
+              "browser_download_url": "https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases/download/v2.0.0/ChatGPTWeb-unsigned.ipa"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let updateOutcome = try! AppUpdateChecker.parseLatestRelease(data: releaseJSON, currentVersion: "1.10.0")
+        guard case .updateAvailable(let update) = updateOutcome else {
+            preconditionFailure("Expected updateAvailable")
+        }
+        precondition(update.version == "2.0.0")
+        precondition(update.ipaDownloadURL?.lastPathComponent == "ChatGPTWeb-unsigned.ipa")
+
+        let upToDateOutcome = try! AppUpdateChecker.parseLatestRelease(data: releaseJSON, currentVersion: "2.0.0")
+        guard case .upToDate(let current, let latest) = upToDateOutcome else {
+            preconditionFailure("Expected upToDate")
+        }
+        precondition(current == "2.0.0" && latest == "2.0.0")
+
+        // Untrusted release URL must be rejected.
+        let badURLJSON = """
+        {
+          "tag_name": "v2.0.0",
+          "html_url": "https://evil.example/release",
+          "draft": false,
+          "assets": []
+        }
+        """.data(using: .utf8)!
+        do {
+            _ = try AppUpdateChecker.parseLatestRelease(data: badURLJSON, currentVersion: "1.0.0")
+            preconditionFailure("Untrusted URL must throw")
+        } catch let error as AppUpdateChecker.ParseError {
+            precondition(error == .untrustedURL)
+        } catch {
+            preconditionFailure("Unexpected error: \(error)")
+        }
+
+        print("Toolbar settings customization, persistence, and update checker: PASS")
+    }
+}

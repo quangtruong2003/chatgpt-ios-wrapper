@@ -92,3 +92,57 @@
 "Navigates to the next page" = "Navigates to the next page";
 "Tap to paste all; hold and slide to select; use actions to choose one item" = "Tap to paste all; hold and slide to select; use actions to choose one item";
 "Hold to preview; release to attach photo; use actions for camera controls" = "Hold to preview; release to attach photo; use actions for camera controls";
+
+"Choose photos" = "Choose photos";
+"Temporary chat" = "Temporary chat";
+"Scroll to bottom" = "Scroll to bottom";
+"Scroll to top" = "Scroll to top";
+"Toggle composer" = "Toggle composer";
+"Copy chat link" = "Copy chat link";
+"Toolbar settings" = "Toolbar settings";
+"Tap to paste all or hold to pick one item" = "Tap to paste all or hold to pick one item";
+"Pick photos from your library and attach to chat" = "Pick photos from your library and attach to chat";
+"Hold to preview and release to attach a photo" = "Hold to preview and release to attach a photo";
+"Starts a fresh conversation" = "Starts a fresh conversation";
+"Opens a temporary chat session" = "Opens a temporary chat session";
+"Jumps to the latest message" = "Jumps to the latest message";
+"Jumps to the start of the conversation" = "Jumps to the start of the conversation";
+"Searches text inside the current page" = "Searches text inside the current page";
+"Views and shares downloaded files" = "Views and shares downloaded files";
+"Shows or hides the message input box" = "Shows or hides the message input box";
+"Copies the current conversation URL" = "Copies the current conversation URL";
+"Customizes toolbar buttons and layout" = "Customizes toolbar buttons and layout";
+
+"Preview" = "Preview";
+"Layout & appearance" = "Layout & appearance";
+"Input spacing" = "Input spacing";
+"Distance between the message input and the horizontal docked toolbar." = "Distance between the message input and the horizontal docked toolbar.";
+"Toolbar opacity" = "Toolbar opacity";
+"Active buttons" = "Active buttons";
+"Reorder" = "Reorder";
+"Remove action" = "Remove action";
+"Add, remove, or drag buttons to reorder. The mode/expand control stays at the end." = "Add, remove, or drag buttons to reorder. The mode/expand control stays at the end.";
+"Add buttons" = "Add buttons";
+"Experience" = "Experience";
+"Fast camera startup (1080p)" = "Fast camera startup (1080p)";
+"Haptic feedback" = "Haptic feedback";
+"1080p starts Quick Camera fastest. Turn off to capture up to 4K when battery and thermals allow." = "1080p starts Quick Camera fastest. Turn off to capture up to 4K when battery and thermals allow.";
+"About & updates" = "About & updates";
+"Check for updates" = "Check for updates";
+"Reset toolbar to defaults" = "Reset toolbar to defaults";
+
+"Unable to copy chat link." = "Unable to copy chat link.";
+"Chat link copied." = "Chat link copied.";
+"Unable to attach photos right now." = "Unable to attach photos right now.";
+"Unable to open Photos. Please try again." = "Unable to open Photos. Please try again.";
+"Selected photos exceed the attachment limit (16 MB)." = "Selected photos exceed the attachment limit (16 MB).";
+"Could not attach the selected photos." = "Could not attach the selected photos.";
+
+"Update Available" = "Update Available";
+"Version %@ is available (you have %@)." = "Version %@ is available (you have %@).";
+"Later" = "Later";
+"Download" = "Download";
+"You're Up to Date" = "You're Up to Date";
+"ChatGPT Web %@ is the latest version." = "ChatGPT Web %@ is the latest version.";
+"Update Check Failed" = "Update Check Failed";
+"Could not check for updates. Check your connection and try again." = "Could not check for updates. Check your connection and try again.";

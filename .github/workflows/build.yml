@@ -77,6 +77,11 @@ jobs:
           set -euo pipefail
           swiftc Sources/ToolbarInteractionState.swift tests/ToolbarInteractionStateTest.swift -o "$RUNNER_TEMP/toolbar-interaction-test"
           "$RUNNER_TEMP/toolbar-interaction-test"
+      - name: Test toolbar settings and update checker
+        run: |
+          set -euo pipefail
+          swiftc Sources/ToolbarSettings.swift tests/ToolbarSettingsTest.swift -o "$RUNNER_TEMP/toolbar-settings-test"
+          "$RUNNER_TEMP/toolbar-settings-test"
       - name: Test toolbar with real WebKit
         run: |
           set -euo pipefail

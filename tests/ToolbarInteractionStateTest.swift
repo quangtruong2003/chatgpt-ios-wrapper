@@ -57,6 +57,17 @@ struct ToolbarInteractionStateTest {
         state.finish(token: screenshot)
         precondition(state.isIdle)
 
+        let photos = UUID()
+        let photoPaste = UUID()
+        precondition(state.beginPhotoPicker(token: photos))
+        precondition(state.current == .photoPicking(photos))
+        precondition(!state.beginCamera(token: UUID()))
+        precondition(!state.transitionPhotoPickerToPaste(pickerToken: UUID(), pasteToken: photoPaste))
+        precondition(state.transitionPhotoPickerToPaste(pickerToken: photos, pasteToken: photoPaste))
+        precondition(state.current == .pasting(photoPaste))
+        state.finish(token: photoPaste)
+        precondition(state.isIdle)
+
         print("Native toolbar interaction lifecycle: PASS")
     }
 }

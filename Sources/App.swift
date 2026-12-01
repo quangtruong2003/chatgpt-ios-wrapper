@@ -11,6 +11,7 @@ import ImageIO
 import OSLog
 import CoreImage
 import CoreVideo
+import PhotosUI
 
 @main
 struct ChatGPTWrapperApp: App {
@@ -66,6 +67,9 @@ final class BrowserStatus: ObservableObject {
     @Published var failure: String?
     @Published var download: DownloadedFile?
     @Published var showDownloads = false
+    @Published var showSettings = false
+    @Published var toolbarSettings = ToolbarConfiguration()
+    @Published var checkingForUpdates = false
     @Published var downloadCount = 0
     @Published var downloadProgress: Double?
     @Published var imageLoading = false
@@ -107,7 +111,7 @@ struct BrowserScreen: View {
     var body: some View {
         ZStack {
             Color(white: 0.06).ignoresSafeArea()
-            WebContainer(browser: browser, canBack: status.canGoBack, canForward: status.canGoForward, capturing: status.capturingScreenshot, pasting: status.pasting)
+            WebContainer(browser: browser, canBack: status.canGoBack, canForward: status.canGoForward, capturing: status.capturingScreenshot, pasting: status.pasting, toolbarSettings: status.toolbarSettings)
                 // Keep the top safe area for the status bar, but let ChatGPT
                 // use the bottom Home Indicator inset instead of wasting it as a blank gap.
                 // The container-only region keeps keyboard avoidance intact.
@@ -282,6 +286,9 @@ struct BrowserScreen: View {
         .sheet(isPresented: $status.showDownloads) {
             DownloadsScreen(browser: browser, latestDownload: status.download?.id)
         }
+        .sheet(isPresented: $status.showSettings) {
+            ToolbarSettingsScreen(browser: browser, status: status)
+        }
     }
 }
 
@@ -328,18 +335,27 @@ struct WebContainer: UIViewRepresentable {
     let canForward: Bool
     let capturing: Bool
     let pasting: Bool
+    let toolbarSettings: ToolbarConfiguration
 
     func makeUIView(context: Context) -> BrowserSurfaceView {
-        let surface = BrowserSurfaceView(webView: browser.webView)
+        let surface = BrowserSurfaceView(webView: browser.webView, configuration: toolbarSettings)
         surface.reload = { [weak browser] in browser?.reloadFromControl() }
         surface.back = { [weak browser] in browser?.goBackFromControl() }
         surface.forward = { [weak browser] in browser?.goForwardFromControl() }
         surface.screenshot = { [weak browser, weak surface] in
             browser?.captureFromControl(sourceRect: surface?.screenshotAnchorRect)
         }
+        surface.pickPhotos = { [weak browser, weak surface] in
+            browser?.openPhotoPickerFromControl(on: surface)
+        }
         surface.findOnPage = { [weak browser] in browser?.findOnPageFromControl() }
         surface.openDownloads = { [weak browser] in browser?.openDownloadsHub() }
         surface.openHome = { [weak browser] in browser?.openHome() }
+        surface.openTemporaryChat = { [weak browser] in browser?.openTemporaryChat() }
+        surface.scrollToEdge = { [weak browser] edge in browser?.scrollConversation(to: edge) }
+        surface.copyChatLink = { [weak browser] in browser?.copyCurrentChatLink() }
+        surface.openSettings = { [weak browser] in browser?.openSettings() }
+        surface.dockedModeChanged = { [weak browser] docked in browser?.syncDockedModeFromControl(docked) }
         surface.paste = { [weak browser, weak surface] in
             surface?.revealComposerForAttachment()
             browser?.pasteFromControl()
@@ -353,27 +369,32 @@ struct WebContainer: UIViewRepresentable {
             if index != nil { surface?.revealComposerForAttachment() }
             browser?.finishClipboardPicker(index: index)
         }
+        surface.cameraPrewarm = { [weak browser] in browser?.prewarmQuickCameraIfAuthorized() }
         surface.cameraZoom = { [weak browser] factor in browser?.zoomQuickCamera(factor) }
         surface.cameraBegin = { [weak browser, weak surface] in
             guard let surface else { return false }
             return browser?.beginQuickCamera(on: surface) ?? false
         }
         surface.cameraEnd = { [weak browser] capture in browser?.finishQuickCamera(capture: capture) }
+        surface.cameraPreviewLiveChanged = { [weak browser] live in browser?.handleCameraPreviewLiveChanged(live) }
         browser.toolbarSurface = surface
         surface.syncDockGeometry()
         return surface
     }
 
     func updateUIView(_ surface: BrowserSurfaceView, context: Context) {
+        surface.applyConfiguration(toolbarSettings)
         surface.updateAvailability(canBack: canBack, canForward: canForward, capturing: capturing, pasting: pasting)
     }
 }
 
 @MainActor
-final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
+final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
     let webView: WKWebView
     let status = BrowserStatus()
+    private let toolbarSettingsStore = ToolbarSettingsPersistence()
     private let home = URL(string: "https://chatgpt.com/")!
+    private let temporaryChatHome = URL(string: "https://chatgpt.com/?temporary-chat=true")!
     private let session = ConversationSession(defaults: .standard)
     private let scriptBridge = WeakScriptMessageHandler()
     private var composerHidden = false
@@ -483,6 +504,15 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             source: Self.dockGeometryScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
+        var initialSettings = toolbarSettingsStore.load()
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--toolbar-ui-test") &&
+           !ProcessInfo.processInfo.arguments.contains("--toolbar-layout-ui-test") &&
+           !ProcessInfo.processInfo.arguments.contains("--toolbar-settings-ui-test") {
+            initialSettings.docked = false
+        }
+        #endif
+        status.toolbarSettings = initialSettings
         scriptBridge.target = self
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -776,11 +806,161 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     private func playTapFeedback() {
+        guard status.toolbarSettings.hapticsEnabled else { return }
         let now = Date()
         guard now.timeIntervalSince(lastHapticAt) >= 0.08 else { return }
         lastHapticAt = now
         tapFeedback.impactOccurred()
         tapFeedback.prepare()
+    }
+
+    var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+    }
+
+    func openSettings() {
+        guard !status.pasting, !status.capturingScreenshot,
+              cameraToken == nil, clipboardToken == nil, photoPickerToken == nil else { return }
+        status.showSettings = true
+    }
+
+    func updateToolbarSettings(_ mutate: (inout ToolbarConfiguration) -> Void) {
+        var next = status.toolbarSettings
+        let previousFastCamera = next.fastCameraCapture
+        mutate(&next)
+        next = ToolbarConfiguration(
+            actions: next.actions,
+            docked: next.docked,
+            dockedComposerGap: next.dockedComposerGap,
+            panelOpacity: next.panelOpacity,
+            hapticsEnabled: next.hapticsEnabled,
+            fastCameraCapture: next.fastCameraCapture
+        )
+        guard next != status.toolbarSettings else { return }
+        status.toolbarSettings = next
+        toolbarSettingsStore.save(next)
+        if previousFastCamera != next.fastCameraCapture, interaction.isIdle, cameraToken == nil {
+            quickCamera?.prewarm(preferFastStartup: next.fastCameraCapture)
+        }
+    }
+
+    func syncDockedModeFromControl(_ docked: Bool) {
+        guard status.toolbarSettings.docked != docked else { return }
+        var next = status.toolbarSettings
+        next.docked = docked
+        status.toolbarSettings = next
+        toolbarSettingsStore.save(next)
+    }
+
+    func openTemporaryChat() {
+        recentTerminations.removeAll()
+        terminated = false
+        restoring = nil
+        webView.endEditing(true)
+        load(temporaryChatHome)
+    }
+
+    func scrollConversation(to edge: String) {
+        guard status.failure == nil, !terminated, edge == "top" || edge == "bottom" else { return }
+        webView.evaluateJavaScript("window.__chatWrapper?.scrollToEdge?.('\(edge)')", completionHandler: nil)
+    }
+
+    func copyCurrentChatLink() {
+        guard let url = webView.url, ["https", "http"].contains(url.scheme?.lowercased() ?? "") else {
+            showNotice("Unable to copy chat link.", kind: .warning)
+            return
+        }
+        UIPasteboard.general.string = url.absoluteString
+        if status.toolbarSettings.hapticsEnabled {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
+        showNotice("Chat link copied.", kind: .info)
+    }
+
+    func checkForUpdates() async {
+        guard !status.checkingForUpdates else { return }
+        status.checkingForUpdates = true
+        defer { status.checkingForUpdates = false }
+        let currentVersion = appVersion
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--update-available-ui-test") {
+            let demoUpdate = AppReleaseUpdate(
+                version: "9.9.9",
+                tagName: "v9.9.9",
+                releaseNotes: "Performance and toolbar improvements.",
+                releasePageURL: URL(string: "https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases/tag/v9.9.9")!,
+                ipaDownloadURL: URL(string: "https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases/download/v9.9.9/ChatGPTWeb-unsigned.ipa")!
+            )
+            presentNativeUpdateAlert(outcome: .updateAvailable(demoUpdate))
+            return
+        }
+        #endif
+        var request = URLRequest(url: AppUpdateChecker.latestReleaseAPIURL,
+                                 cachePolicy: .reloadIgnoringLocalCacheData,
+                                 timeoutInterval: 12)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("ChatGPTWeb/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                presentUpdateCheckErrorAlert()
+                return
+            }
+            let outcome = try AppUpdateChecker.parseLatestRelease(data: data, currentVersion: currentVersion)
+            presentNativeUpdateAlert(outcome: outcome)
+        } catch {
+            presentUpdateCheckErrorAlert()
+        }
+    }
+
+    private func presentNativeUpdateAlert(outcome: UpdateCheckOutcome) {
+        guard let root = presenter(), root.viewIfLoaded?.window != nil, !root.isBeingDismissed else { return }
+        switch outcome {
+        case .updateAvailable(let update):
+            let header = String(format: NSLocalizedString("Version %@ is available (you have %@).", comment: ""),
+                                update.version, appVersion)
+            let message = update.releaseNotes.isEmpty ? header : "\(header)\n\n\(update.releaseNotes)"
+            let alert = UIAlertController(
+                title: NSLocalizedString("Update Available", comment: ""),
+                message: message,
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: NSLocalizedString("Later", comment: ""), style: .cancel))
+            let downloadAction = UIAlertAction(title: NSLocalizedString("Download", comment: ""), style: .default) { [weak self] _ in
+                guard let self else { return }
+                self.status.showSettings = false
+                if let ipaURL = update.ipaDownloadURL {
+                    self.startFileDownload(URLRequest(url: ipaURL))
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                        self?.openExternal(update.releasePageURL)
+                    }
+                }
+            }
+            alert.addAction(downloadAction)
+            alert.preferredAction = downloadAction
+            root.present(alert, animated: true)
+
+        case .upToDate(let current, _):
+            let alert = UIAlertController(
+                title: NSLocalizedString("You're Up to Date", comment: ""),
+                message: String(format: NSLocalizedString("ChatGPT Web %@ is the latest version.", comment: ""), current),
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: ""), style: .default))
+            root.present(alert, animated: true)
+        }
+    }
+
+    private func presentUpdateCheckErrorAlert() {
+        guard let root = presenter(), root.viewIfLoaded?.window != nil, !root.isBeingDismissed else { return }
+        let alert = UIAlertController(
+            title: NSLocalizedString("Update Check Failed", comment: ""),
+            message: NSLocalizedString("Could not check for updates. Check your connection and try again.", comment: ""),
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: ""), style: .default))
+        root.present(alert, animated: true)
     }
 
     private func refreshHistoryAvailability() {
@@ -830,6 +1010,80 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var clipboardPreviewTask: Task<Void, Never>?
     private var pasteTask: Task<Void, Never>?
     private var pasteToken: UUID?
+    private var photoPickerToken: UUID?
+    private var photoPickerRoute: URL?
+    private weak var photoPickerSurface: BrowserSurfaceView?
+
+    private enum AttachmentSource { case clipboard, photos }
+
+    func openPhotoPickerFromControl(on surface: BrowserSurfaceView?) {
+        guard interaction.isIdle, !status.pasting, cameraToken == nil, clipboardToken == nil,
+              photoPickerToken == nil else { return }
+        guard let route = Self.attachmentRoute(webView.url), status.failure == nil, !terminated else {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            showNotice("Unable to attach photos right now.")
+            return
+        }
+        guard let root = presenter(), root.viewIfLoaded?.window != nil, !root.isBeingDismissed else {
+            showNotice("Unable to open Photos. Please try again.")
+            return
+        }
+        let token = UUID()
+        guard interaction.beginPhotoPicker(token: token) else { return }
+        photoPickerToken = token
+        photoPickerRoute = route
+        photoPickerSurface = surface
+        var configuration = PHPickerConfiguration()
+        configuration.filter = .images
+        configuration.selectionLimit = 12
+        configuration.preferredAssetRepresentationMode = .compatible
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = self
+        picker.modalPresentationStyle = .pageSheet
+        picker.presentationController?.delegate = self
+        root.present(picker, animated: true)
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        guard let token = photoPickerToken, let route = photoPickerRoute else { return }
+        let surface = photoPickerSurface
+        photoPickerToken = nil
+        photoPickerRoute = nil
+        photoPickerSurface = nil
+        guard !results.isEmpty else {
+            interaction.finish(token: token)
+            return
+        }
+        guard Self.attachmentRoute(webView.url) == route, !terminated, status.failure == nil else {
+            interaction.finish(token: token)
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            showNotice("Page changed. Paste again in the intended chat.", kind: .warning)
+            return
+        }
+        let pasteToken = UUID()
+        guard interaction.transitionPhotoPickerToPaste(pickerToken: token, pasteToken: pasteToken) else {
+            interaction.finish(token: token)
+            return
+        }
+        surface?.revealComposerForAttachment()
+        let providers = results.map(\.itemProvider)
+        runAttachmentDelivery(providers: providers, route: route, pasteToken: pasteToken, source: .photos)
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        if presentationController.presentedViewController is PHPickerViewController {
+            cancelPhotoPicker()
+        }
+    }
+
+    func cancelPhotoPicker() {
+        guard let token = photoPickerToken else { return }
+        photoPickerToken = nil
+        photoPickerRoute = nil
+        photoPickerSurface = nil
+        interaction.finish(token: token)
+    }
 
     func beginClipboardPicker(on surface: BrowserSurfaceView) -> Bool {
         guard !status.pasting, cameraToken == nil, clipboardToken == nil,
@@ -923,11 +1177,15 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         pasteProviders(ClipboardPayload.providersForPasteboard(UIPasteboard.general), route: route)
     }
 
-    private func pasteProviders(_ providers: [NSItemProvider], route: URL) {
+    private func pasteProviders(_ providers: [NSItemProvider], route: URL, source: AttachmentSource = .clipboard) {
         guard interaction.isIdle, !status.pasting,
               Self.attachmentRoute(webView.url) == route, !terminated, status.failure == nil else { return }
         let token = UUID()
         guard interaction.beginPaste(token: token) else { return }
+        runAttachmentDelivery(providers: providers, route: route, pasteToken: token, source: source)
+    }
+
+    private func runAttachmentDelivery(providers: [NSItemProvider], route: URL, pasteToken token: UUID, source: AttachmentSource) {
         pasteToken = token
         status.pasting = true
         pasteTask = Task { @MainActor [weak self] in
@@ -949,18 +1207,26 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             } catch let failure as ClipboardPayload.Failure {
                 guard self.pasteToken == token, !Task.isCancelled else { return }
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
-                switch failure {
-                case .unavailable:
+                switch (source, failure) {
+                case (.clipboard, .unavailable):
                     self.showNotice("Clipboard is empty or paste access was denied.", kind: .warning)
-                case .tooLarge:
+                case (.clipboard, .tooLarge):
                     self.showNotice("Clipboard exceeds the paste limit (16 MB of files or 1 MB of text). Use the attachment menu for larger files.", kind: .warning)
-                case .unsupported:
+                case (.clipboard, .unsupported):
                     self.showNotice("Clipboard content could not be read or pasted.", kind: .error)
+                case (.photos, .tooLarge):
+                    self.showNotice("Selected photos exceed the attachment limit (16 MB).", kind: .warning)
+                case (.photos, .unavailable), (.photos, .unsupported):
+                    self.showNotice("Could not attach the selected photos.", kind: .error)
                 }
             } catch {
                 guard self.pasteToken == token, !Task.isCancelled else { return }
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
-                self.showNotice("Clipboard content could not be read or pasted.", kind: .error)
+                if source == .photos {
+                    self.showNotice("Could not attach the selected photos.", kind: .error)
+                } else {
+                    self.showNotice("Clipboard content could not be read or pasted.", kind: .error)
+                }
             }
         }
     }
@@ -1035,14 +1301,31 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var cameraStartedAt: TimeInterval = 0
     private let cameraLogger = Logger(subsystem: "com.quangtruong.chatgptweb", category: "QuickCamera")
     private var cameraReady = false
+    private var cameraRunning = false
     private var cameraCapturing = false
     private var cameraOrientation: AVCaptureVideoOrientation = .portrait
+    private var cameraReadyTimeoutTask: Task<Void, Never>?
     #if DEBUG
     private var cameraTestZoom: CGFloat = 1
     #endif
 
+    /// Warm the stopped AVCaptureSession graph once camera access is already granted.
+    /// Does not activate the sensor or show a privacy indicator.
+    func prewarmQuickCameraIfAuthorized() {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--toolbar-ui-test") || args.contains("--quick-camera-ui-test") || args.contains("--quick-camera-denied-ui-test") {
+            return
+        }
+        #endif
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
+        let camera = quickCamera ?? QuickCameraCapture()
+        quickCamera = camera
+        camera.prewarm(preferFastStartup: status.toolbarSettings.fastCameraCapture)
+    }
+
     func beginQuickCamera(on surface: BrowserSurfaceView) -> Bool {
-        guard interaction.isIdle, cameraToken == nil, clipboardToken == nil,
+        guard interaction.isIdle, cameraToken == nil, clipboardToken == nil, photoPickerToken == nil,
               !status.pasting, status.failure == nil, !terminated,
               let route = Self.attachmentRoute(webView.url) else { return false }
         let token = UUID()
@@ -1052,6 +1335,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         cameraRoute = route
         cameraSurface = surface
         cameraReady = false
+        cameraRunning = false
         cameraCapturing = false
         switch webView.window?.windowScene?.interfaceOrientation {
         case .landscapeLeft: cameraOrientation = .landscapeLeft
@@ -1059,9 +1343,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         case .portraitUpsideDown: cameraOrientation = .portraitUpsideDown
         default: cameraOrientation = .portrait
         }
-        surface.showCameraPreview(session: nil, orientation: cameraOrientation, ready: false)
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") {
+            surface.showCameraPreview(session: nil, orientation: cameraOrientation, ready: false)
             cameraTestZoom = 1
             // Deterministic simulator fixture; model a cold-start delay.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self, weak surface] in
@@ -1073,85 +1357,134 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             }
             return true
         }
-        #endif
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let granted = await self.permission(for: .video)
-            guard self.cameraToken == token else { return }
-            guard granted else {
+        if ProcessInfo.processInfo.arguments.contains("--quick-camera-denied-ui-test") {
+            surface.showCameraPreview(session: nil, orientation: cameraOrientation, ready: false)
+            Task { @MainActor [weak self] in
+                guard let self, self.cameraToken == token else { return }
                 self.cancelQuickCamera()
                 self.showNotice("Camera access is unavailable. Check Settings to use Quick Camera.", kind: .warning)
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
-                return
             }
+            return true
+        }
+        #endif
+        // Fast synchronous path when camera permission is already authorized:
+        // attach the reused preview layer immediately and start the session on the
+        // exact same runloop turn with zero Task suspension or thread ping-pong.
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
             guard UIApplication.shared.applicationState == .active else {
-                self.cancelQuickCamera()
-                return
+                cancelQuickCamera()
+                return false
             }
-            let camera = self.quickCamera ?? QuickCameraCapture()
-            self.quickCamera = camera
-            // Don't let a hung camera service leave the preview blocking the chat.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-                guard let self, self.cameraToken == token, !self.cameraReady,
-                      !self.cameraCapturing else { return }
-                self.cancelQuickCamera()
-                self.showNotice("Could not start the camera. Try again.")
-            }
-            camera.start(orientation: self.cameraOrientation, preparePreview: { [weak self, weak camera] in
-                guard let self, let camera, self.cameraToken == token,
-                      Self.attachmentRoute(self.webView.url) == route,
-                      UIApplication.shared.applicationState == .active,
-                      let surface = self.cameraSurface else { return false }
+            let camera = quickCamera ?? QuickCameraCapture()
+            quickCamera = camera
+            surface.showCameraPreview(session: camera.session, orientation: cameraOrientation, ready: false)
+            startQuickCameraHardware(camera: camera, token: token, route: route)
+            return true
+        case .denied, .restricted:
+            cancelQuickCamera()
+            showNotice("Camera access is unavailable. Check Settings to use Quick Camera.", kind: .warning)
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return false
+        case .notDetermined:
+            surface.showCameraPreview(session: nil, orientation: cameraOrientation, ready: false)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let granted = await self.permission(for: .video)
+                guard self.cameraToken == token else { return }
+                guard granted else {
+                    self.cancelQuickCamera()
+                    self.showNotice("Camera access is unavailable. Check Settings to use Quick Camera.", kind: .warning)
+                    UINotificationFeedbackGenerator().notificationOccurred(.error)
+                    return
+                }
+                guard UIApplication.shared.applicationState == .active,
+                      let surface = self.cameraSurface else {
+                    self.cancelQuickCamera()
+                    return
+                }
+                let camera = self.quickCamera ?? QuickCameraCapture()
+                self.quickCamera = camera
                 surface.showCameraPreview(session: camera.session, orientation: self.cameraOrientation, ready: false)
-                return true
-            }, interrupted: { [weak self] in
+                self.startQuickCameraHardware(camera: camera, token: token, route: route)
+            }
+            return true
+        @unknown default:
+            cancelQuickCamera()
+            return false
+        }
+    }
+
+    private func startQuickCameraHardware(camera: QuickCameraCapture, token: UUID, route: URL) {
+        cameraReadyTimeoutTask?.cancel()
+        cameraReadyTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled, let self, self.cameraToken == token,
+                  !self.cameraReady, !self.cameraCapturing else { return }
+            self.cancelQuickCamera()
+            self.showNotice("Could not start the camera. Try again.")
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+        }
+        camera.start(
+            token: token,
+            orientation: cameraOrientation,
+            preferFastStartup: status.toolbarSettings.fastCameraCapture,
+            interrupted: { [weak self] in
                 guard let self, self.cameraToken == token else { return }
                 self.cancelQuickCamera()
+                self.toolbarSurface?.releaseCameraPreviewCache()
                 self.quickCamera = nil
-            }) { [weak self] running, maximumZoom in
+            },
+            firstFrame: { [weak self] in
+                guard let self, self.cameraToken == token else { return }
+                self.checkCameraPreviewReady(token: token, route: route)
+            },
+            ready: { [weak self] running, maximumZoom in
                 // A stale callback must not stop the reused session of a new hold.
                 guard let self, self.cameraToken == token else { return }
                 guard running else {
                     self.cancelQuickCamera()
+                    self.toolbarSurface?.releaseCameraPreviewCache()
                     self.quickCamera = nil
                     if UIApplication.shared.applicationState == .active {
                         self.showNotice("Could not start the camera. Try again.")
                     }
                     return
                 }
+                self.cameraRunning = true
                 self.cameraSurface?.setCameraZoomRange(maximumZoom)
-                self.waitForCameraPreview(token: token, route: route)
+                self.checkCameraPreviewReady(token: token, route: route)
             }
-        }
-        return true
+        )
     }
 
-    private func waitForCameraPreview(token: UUID, route: URL) {
-        Task { @MainActor [weak self] in
-            for _ in 0..<120 {
-                guard let self, self.cameraToken == token else { return }
-                guard Self.attachmentRoute(self.webView.url) == route, UIApplication.shared.applicationState == .active else {
-                    self.cancelQuickCamera()
-                    return
-                }
-                if self.cameraSurface?.cameraPreviewIsLive == true, self.quickCamera?.hasFreshFrame == true {
-                    guard self.interaction.markCameraReady(token: token) else {
-                        self.cancelQuickCamera()
-                        return
-                    }
-                    self.cameraReady = true
-                    let elapsed = Int((ProcessInfo.processInfo.systemUptime - self.cameraStartedAt) * 1000)
-                    self.cameraLogger.info("Camera hold-to-preview=\(elapsed, privacy: .public) ms")
-                    self.cameraSurface?.showCameraPreview(session: nil, orientation: self.cameraOrientation, ready: true)
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    return
-                }
-                try? await Task.sleep(nanoseconds: 16_666_667)
-            }
-            guard let self, self.cameraToken == token else { return }
-            self.cancelQuickCamera()
-            self.showNotice("Could not start the camera. Try again.")
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
+    func handleCameraPreviewLiveChanged(_ live: Bool) {
+        guard live, let token = cameraToken, let route = cameraRoute else { return }
+        checkCameraPreviewReady(token: token, route: route)
+    }
+
+    private func checkCameraPreviewReady(token: UUID, route: URL) {
+        guard cameraToken == token, !cameraReady, !cameraCapturing else { return }
+        guard Self.attachmentRoute(webView.url) == route, UIApplication.shared.applicationState == .active else {
+            cancelQuickCamera()
+            return
+        }
+        guard cameraRunning,
+              cameraSurface?.cameraPreviewIsLive == true,
+              quickCamera?.hasFreshFrame == true else { return }
+        guard interaction.markCameraReady(token: token) else {
+            cancelQuickCamera()
+            return
+        }
+        cameraReadyTimeoutTask?.cancel()
+        cameraReadyTimeoutTask = nil
+        cameraReady = true
+        let elapsed = Int((ProcessInfo.processInfo.systemUptime - cameraStartedAt) * 1000)
+        cameraLogger.info("Camera hold-to-preview=\(elapsed, privacy: .public) ms")
+        cameraSurface?.showCameraPreview(session: nil, orientation: cameraOrientation, ready: true)
+        if status.toolbarSettings.hapticsEnabled {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
     }
 
@@ -1206,7 +1539,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         #endif
         guard let camera = quickCamera else { cancelQuickCamera(); return }
         // Freeze the frame before removing the preview or changing the UI.
-        camera.capture { [weak self] data in
+        camera.capture(token: token) { [weak self] data in
             self?.completeQuickCamera(data, token: token, route: route)
         }
         cameraSurface?.hideCameraPreview()
@@ -1230,13 +1563,16 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return
         }
         cameraSurface?.revealComposerForAttachment()
+        cameraReadyTimeoutTask?.cancel()
+        cameraReadyTimeoutTask = nil
         cameraToken = nil
         cameraRoute = nil
         cameraReady = false
+        cameraRunning = false
         cameraCapturing = false
         cameraSurface?.hideCameraPreview()
         cameraSurface = nil
-        quickCamera?.stop()
+        quickCamera?.stop(token: token)
         self.pasteToken = pasteToken
         status.pasting = true
         let name = "Photo-\(UUID().uuidString.prefix(8)).jpg"
@@ -1269,15 +1605,18 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func cancelQuickCamera() {
         guard cameraToken != nil || cameraSurface != nil else { return }
         let token = cameraToken
+        cameraReadyTimeoutTask?.cancel()
+        cameraReadyTimeoutTask = nil
         cameraToken = nil
         if let token { interaction.finish(token: token) }
         cameraRoute = nil
         cameraReady = false
+        cameraRunning = false
         cameraCapturing = false
         cameraSurface?.hideCameraPreview()
         cameraSurface = nil
         // Release hardware immediately; retain only the configured graph.
-        quickCamera?.stop()
+        quickCamera?.stop(token: token)
     }
 
     func captureFromControl(sourceRect: CGRect? = nil) {
@@ -1364,7 +1703,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     // The WebKit media delegate asks for microphone access on first actual
     // use. No permission prompt or audio setup on the normal launch path.
     func releaseIdleResources() {
-        guard interaction.isIdle, cameraToken == nil, clipboardToken == nil, !status.pasting else { return }
+        guard interaction.isIdle, cameraToken == nil, clipboardToken == nil, photoPickerToken == nil, !status.pasting else { return }
+        toolbarSurface?.releaseCameraPreviewCache()
         quickCamera = nil
     }
 
@@ -1608,6 +1948,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         restoring = session.lastRoute
         load(restoring ?? home)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            self?.prewarmQuickCameraIfAuthorized()
+        }
     }
 
     private func load(_ url: URL) {
@@ -1707,6 +2050,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         cancelClipboardPicker()
+        cancelPhotoPicker()
         cancelQuickCamera()
         cancelScreenshot()
         cancelPaste()
@@ -1721,6 +2065,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         pendingHomeRequest = nil
         toolbarSurface?.resetComposerGeometry()
         cancelClipboardPicker()
+        cancelPhotoPicker()
         cancelQuickCamera()
         cancelScreenshot()
         cancelPaste()
@@ -3173,6 +3518,16 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         pasteClipboard,
         position: scrollPosition,
         scrollSnapshot,
+        scrollToEdge: edge => {
+          const el = find();
+          if (!el) return false;
+          const top = edge === 'top' ? 0 : Math.max(0, el.scrollHeight - el.clientHeight);
+          if (typeof el.scrollTo === 'function') {
+            try { el.scrollTo({top, behavior: 'smooth'}); return true; } catch (_) {}
+          }
+          el.scrollTop = top;
+          return true;
+        },
         restore: (path, y) => {
           if (path !== location.pathname || path === touchedPath || !Number.isFinite(y) || y <= 0) return;
           const restore = {path};

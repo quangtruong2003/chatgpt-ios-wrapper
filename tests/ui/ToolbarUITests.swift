@@ -104,6 +104,7 @@ final class ToolbarUITests: XCTestCase {
         toggle.tap()
         let reload = app.buttons["toolbar.reload"]
         let paste = app.buttons["toolbar.paste"]
+        let photos = app.buttons["toolbar.photos"]
         let screenshot = app.buttons["toolbar.screenshot"]
         let back = app.buttons["toolbar.back"]
         let forward = app.buttons["toolbar.forward"]
@@ -114,12 +115,14 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "Expanded")
         XCTAssertEqual(reload.label, "Reload page")
         XCTAssertEqual(paste.label, "Paste")
+        XCTAssertEqual(photos.label, "Choose photos")
         XCTAssertEqual(screenshot.label, "Capture screenshot")
         XCTAssertEqual(back.label, "Go back")
         XCTAssertEqual(forward.label, "Go forward")
         XCTAssertEqual(camera.label, "Quick camera")
         XCTAssertGreaterThanOrEqual(reload.frame.width, 44)
         XCTAssertGreaterThanOrEqual(reload.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(photos.frame.height, 44)
         XCTAssertGreaterThanOrEqual(toggle.frame.width, 44)
         XCTAssertGreaterThanOrEqual(toggle.frame.height, 44)
         XCTAssertGreaterThanOrEqual(camera.frame.height, 44)
@@ -162,6 +165,61 @@ final class ToolbarUITests: XCTestCase {
         searchScreenshot.name = "Downloads search"
         searchScreenshot.lifetime = .keepAlways
         add(searchScreenshot)
+    }
+
+    func testToolbarSettingsCustomizationAndNativeUpdateAlert() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--toolbar-ui-test", "--toolbar-settings-ui-test", "--update-available-ui-test", "-AppleLanguages", "(en)"]
+        app.launch()
+        requireFixture("Waiting for web tap", in: app)
+
+        let toggle = app.buttons["toolbar.toggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        toggle.press(forDuration: 0.6)
+        let settingsRow = app.buttons["toolbar.action.settings"]
+        XCTAssertTrue(settingsRow.waitForExistence(timeout: 5))
+        settingsRow.tap()
+
+        XCTAssertTrue(app.navigationBars["Toolbar settings"].waitForExistence(timeout: 5))
+        let removeScreenshot = app.buttons["settings.remove.screenshot"]
+        for _ in 0..<8 where !(removeScreenshot.exists && removeScreenshot.isHittable) { app.swipeUp() }
+        XCTAssertTrue(removeScreenshot.waitForExistence(timeout: 5))
+        removeScreenshot.tap()
+
+        let addScrollBottom = app.buttons["settings.add.scrollBottom"]
+        for _ in 0..<10 where !(addScrollBottom.exists && addScrollBottom.isHittable) { app.swipeUp() }
+        XCTAssertTrue(addScrollBottom.waitForExistence(timeout: 5))
+        addScrollBottom.tap()
+
+        let checkUpdates = app.buttons["settings.checkUpdates"]
+        for _ in 0..<10 where !(checkUpdates.exists && checkUpdates.isHittable) { app.swipeUp() }
+        XCTAssertTrue(checkUpdates.waitForExistence(timeout: 5))
+        checkUpdates.tap()
+
+        let updateAlert = app.alerts["Update Available"]
+        XCTAssertTrue(updateAlert.waitForExistence(timeout: 5))
+        XCTAssertTrue(updateAlert.buttons["Download"].exists)
+        XCTAssertTrue(updateAlert.buttons["Later"].exists)
+        updateAlert.buttons["Later"].tap()
+
+        app.buttons["settings.done"].tap()
+        if toggle.value as? String == "Collapsed" { toggle.tap() }
+        XCTAssertTrue(app.buttons["toolbar.scrollBottom"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["toolbar.screenshot"].exists)
+
+        // Restore defaults through Settings so subsequent tests see clean defaults.
+        toggle.press(forDuration: 0.6)
+        XCTAssertTrue(settingsRow.waitForExistence(timeout: 5))
+        settingsRow.tap()
+        let reset = app.buttons["settings.reset"]
+        for _ in 0..<12 where !(reset.exists && reset.isHittable) { app.swipeUp() }
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        reset.tap()
+        app.buttons["settings.done"].tap()
+        if toggle.value as? String == "Collapsed" { toggle.tap() }
+        XCTAssertTrue(app.buttons["toolbar.screenshot"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["toolbar.scrollBottom"].exists)
     }
 
     func testClipboardTextImageAndFileThroughRealToolbar() throws {

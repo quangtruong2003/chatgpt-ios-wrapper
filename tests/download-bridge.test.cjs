@@ -268,6 +268,10 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   assert.equal(bridge.position(),620,'restore waits for enough chat content to render');
   clock+=500;
   while(scrollTimers.length) scrollTimers.shift().fn();
+  assert.equal(bridge.scrollToEdge('bottom'), true);
+  assert.equal(main.scrollTop, 800, 'scrollToEdge bottom reaches scrollHeight - clientHeight');
+  assert.equal(bridge.scrollToEdge('top'), true);
+  assert.equal(main.scrollTop, 0, 'scrollToEdge top reaches zero');
 
   // OAuth / SSO authorize endpoints must stay inside WKWebView, while non-auth pages on the same domains open externally.
   tap();
