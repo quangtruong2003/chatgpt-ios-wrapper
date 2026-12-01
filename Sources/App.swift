@@ -1297,7 +1297,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           <button id="web-touch-test" onclick="document.getElementById('web-input-test').blur();document.getElementById('web-result').textContent='Web tap received '+(++window.tapCount)">Tap web page</button>
           <p id="web-result">Waiting for web tap</p>
           <script>window.tapCount=0;</script>
-          <input id="web-input-test" aria-label="Web input test" placeholder="Type here">
+          <input id="web-input-test" aria-label="Web input test" placeholder="Type here" onfocus="document.getElementById('focus-state').textContent='Web input focused'" onblur="document.getElementById('focus-state').textContent='Web input blurred'">
+          <p id="focus-state">Web input blurred</p>
           <button id="popup-test" onclick="window.open('about:blank','_blank');this.textContent='Popup requested'">Request blank popup</button>
           <p id="scroll-marker">Scroll target</p>
           <script>

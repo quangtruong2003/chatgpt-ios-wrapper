@@ -19,7 +19,7 @@ permissions:
 jobs:
   build:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 65
     outputs:
       version: ${{ steps.package.outputs.version }}
       digest: ${{ steps.package.outputs.digest }}

@@ -66,6 +66,9 @@ final class ToolbarUITests: XCTestCase {
 
         let toggle = app.buttons["toolbar.toggle"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 12))
+        // Other tests intentionally persist the toolbar's state across launches.
+        // Normalize via the real control rather than relying on test order.
+        if toggle.value as? String == "Expanded" { toggle.tap() }
         XCTAssertEqual(toggle.label, "Expand toolbar")
         XCTAssertEqual(toggle.value as? String, "Collapsed")
 
@@ -321,8 +324,9 @@ final class ToolbarUITests: XCTestCase {
         let webInput = app.webViews.textFields["Web input test"]
         XCTAssertTrue(webInput.isHittable)
         physicalTap(webInput)
+        XCTAssertTrue(app.webViews.staticTexts["Web input focused"].waitForExistence(timeout: 10))
         webInput.typeText("touch passthrough")
-        XCTAssertEqual(webInput.value as? String, "touch passthrough")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "touch passthrough"), object: webInput)], timeout: 10), .completed)
         if reload.exists && reload.isHittable { toggle.tap() }
         XCTAssertFalse(reload.isHittable)
 
@@ -341,10 +345,21 @@ final class ToolbarUITests: XCTestCase {
             // Expanded toolbar must remain non-modal: the web page still receives taps.
             physicalTap(webButton)
             XCTAssertTrue(app.webViews.staticTexts["Web tap received \(index + 2)"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.webViews.staticTexts["Web input blurred"].waitForExistence(timeout: 10))
+            // Wait for actual keyboard dismissal before computing the next
+            // physical tap coordinate; Intel runners can lag during relayout.
+            let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
+            XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 15), .completed)
+            XCTAssertTrue(webInput.isHittable)
             physicalTap(webInput)
+            XCTAssertTrue(app.webViews.staticTexts["Web input focused"].waitForExistence(timeout: 10))
             webInput.typeText("x")
-            XCTAssertTrue((webInput.value as? String ?? "").contains("touch passthrough"))
-            XCTAssertEqual((webInput.value as? String ?? "").count, "touch passthrough".count + index + 1)
+            let expectedLength = "touch passthrough".count + index + 1
+            let typed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let value = webInput.value as? String ?? ""
+                return value.contains("touch passthrough") && value.count == expectedLength
+            }, object: webInput)
+            XCTAssertEqual(XCTWaiter.wait(for: [typed], timeout: 10), .completed)
             XCTAssertLessThan(reload.frame.minY, paste.frame.minY)
             XCTAssertLessThan(paste.frame.minY, screenshot.frame.minY)
             XCTAssertLessThan(screenshot.frame.minY, back.frame.minY)
