@@ -1,0 +1,35 @@
+name: iOS runner fallback
+on:
+  workflow_run:
+    workflows: ["Build iOS IPA"]
+    types: [requested]
+permissions: {}
+jobs:
+  fallback:
+    # Only opt-in auto runs from this repository, never arbitrary workflow titles.
+    if: >-
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.display_title == 'Build iOS IPA | auto | publish=true' ||
+       github.event.workflow_run.display_title == 'Build iOS IPA | auto | publish=false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      actions: write
+      contents: read
+    concurrency:
+      group: ios-runner-fallback-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+      cancel-in-progress: false
+    steps:
+      # workflow_run runs on the default branch. Do not checkout the triggering ref.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test runner switch policy
+        run: python3 -m unittest discover -s tests -p test_runner_fallback.py
+      - name: Switch only an unassigned ARM64 build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 .github/scripts/runner_fallback.py
