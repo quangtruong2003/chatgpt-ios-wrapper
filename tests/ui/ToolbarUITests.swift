@@ -36,12 +36,31 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertTrue(app.buttons["toolbar.action.find"].exists)
         XCTAssertTrue(app.buttons["toolbar.action.downloads"].exists)
         XCTAssertTrue(app.buttons["toolbar.action.home"].exists)
+        XCTAssertEqual(app.buttons["toolbar.action.home"].label, "New chat")
         dock.tap()
         XCTAssertEqual(toggle.label, "Hide composer")
         let reload = app.buttons["toolbar.reload"]
         XCTAssertTrue(reload.isHittable)
         XCTAssertEqual(reload.frame.midY, toggle.frame.midY, accuracy: 2)
-        XCTAssertLessThan(app.webViews.firstMatch.frame.maxY, toggle.frame.minY + 2)
+        // The fixed-bottom fixture already supplies 20pt of web spacing.
+        // After the bridge settles the actual composer, not the web frame,
+        // must be aligned with the seven equal-width toolbar buttons.
+        let aligned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            abs(toggle.frame.minY - composer.frame.maxY - 5) <= 3 &&
+            abs(reload.frame.minX - composer.frame.minX) <= 3 &&
+            abs(toggle.frame.maxX - composer.frame.maxX) <= 3
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [aligned], timeout: 12), .completed)
+        XCTAssertGreaterThanOrEqual(reload.frame.width, 44)
+        let dockedWebBottom = app.webViews.firstMatch.frame.maxY
+        composer.tap()
+        if app.keyboards.firstMatch.waitForExistence(timeout: 5) {
+            let keyboard = app.keyboards.firstMatch
+            let clearKeyboard = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                toggle.frame.maxY <= keyboard.frame.minY + 3 && toggle.isHittable
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [clearKeyboard], timeout: 10), .completed)
+        }
         toggle.tap()
         XCTAssertEqual(toggle.label, "Show composer")
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: composer)
@@ -60,6 +79,7 @@ final class ToolbarUITests: XCTestCase {
         floating.tap()
         XCTAssertTrue(["Expand toolbar", "Collapse toolbar"].contains(toggle.label))
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(app.webViews.firstMatch.frame.maxY, dockedWebBottom + 20)
     }
 
     func testToolbarControlsExposeStableAccessibilityLabelsAndState() throws {

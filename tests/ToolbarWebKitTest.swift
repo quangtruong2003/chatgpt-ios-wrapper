@@ -47,8 +47,17 @@ struct ToolbarWebKitTest {
         }
         let visibilityScript = String(swift[visibilityStart.upperBound..<visibilityEnd.lowerBound])
             .replacingOccurrences(of: "if (location.hostname !== 'chatgpt.com') return;", with: "")
+        guard let geometryStart = swift.range(of: "private static let dockGeometryScript = \"\"\"\n"),
+              let geometryEnd = swift.range(of: "\n    \"\"\"", range: geometryStart.upperBound..<swift.endIndex) else {
+            throw Failure.assertion("Cannot locate production dock geometry script")
+        }
+        let geometryScript = String(swift[geometryStart.upperBound..<geometryEnd.lowerBound])
+            .replacingOccurrences(of: "if (location.hostname !== 'chatgpt.com') return;", with: "")
+            .replacingOccurrences(of: "const handler = window.webkit?.messageHandlers?.chatWrapper;",
+                                  with: "const handler = window.geometrySink;")
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        config.userContentController.addUserScript(WKUserScript(source: geometryScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         config.userContentController.addUserScript(WKUserScript(source: visibilityScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         config.userContentController.addUserScript(WKUserScript(source:script,injectionTime:.atDocumentEnd,forMainFrameOnly:true))
         let web = WKWebView(frame:NSRect(x:0,y:0,width:390,height:680),configuration:config)
@@ -91,6 +100,41 @@ struct ToolbarWebKitTest {
             """) as? Bool) == true,"Streaming transcript mutations do not rescan hidden composer")
         try require((try js(web,"const e=document.querySelector('#prompt-textarea'); const replacement=e.cloneNode(true); replacement.removeAttribute('data-native-composer-hidden'); e.replaceWith(replacement); await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))); return document.querySelector('#prompt-textarea').getClientRects().length===0;") as? Bool) == true,"Hidden composer remains hidden after remount")
         try require((try js(web,"window.__nativeComposerVisibility(false); const e=document.querySelector('#prompt-textarea'); return e.getClientRects().length>0 && e.textContent==='Hello world';") as? Bool) == true,"Showing composer preserves draft")
+        try require((try js(web,"""
+            const e = document.querySelector('#prompt-textarea');
+            e.style.cssText='position:fixed;left:20px;right:20px;bottom:20px;height:60px';
+            // Capture the real production bridge payload without a native receiver.
+            window.geometryEvents = [];
+            window.geometrySink = {postMessage: payload => window.geometryEvents.push(payload)};
+            window.__nativeDockGeometry(true);
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+            const g=window.geometryEvents.at(-1);
+            return !!g && g.x===20 && g.trailingSpace===20 && g.width===g.viewportWidth-40;
+            """) as? Bool) == true,"Dock bridge measures composer edges and trailing space")
+        try require((try js(web,"""
+            const count=window.geometryEvents.length;
+            const e=document.querySelector('#prompt-textarea');
+            e.style.height='90px';
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+            return window.geometryEvents.length===count;
+            """) as? Bool) == true,"Composer height changes with identical bottom geometry do not resend")
+        try require((try js(web,"""
+            const e=document.querySelector('#prompt-textarea');
+            const replacement=e.cloneNode(true);
+            replacement.style.left='30px';
+            e.replaceWith(replacement);
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+            const g=window.geometryEvents.at(-1);
+            return g.x===30 && g.width===g.viewportWidth-50;
+            """) as? Bool) == true,"Composer remount updates measured width")
+        try require((try js(web,"""
+            const count=window.geometryEvents.length;
+            window.__nativeDockGeometry(false);
+            document.querySelector('#prompt-textarea').style.cssText='font:24px sans-serif';
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            delete window.geometrySink;
+            return window.geometryEvents.length===count;
+            """) as? Bool) == true,"Floating disables geometry reporting")
         _ = try js(web,"const e=document.querySelector('#prompt-textarea'); e.focus(); const r=document.createRange(); r.setStart(e.firstChild,6); r.setEnd(e.firstChild,11); const s=getSelection(); s.removeAllRanges(); s.addRange(r); return true;")
         let inserted = try js(web,"return window.__chatWrapper.pasteText(text);",arguments:["text":"Việt Nam <b>"])
         try require((inserted as? Bool) == true,"WebKit insertText")

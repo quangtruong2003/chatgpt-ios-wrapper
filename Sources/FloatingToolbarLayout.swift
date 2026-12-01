@@ -63,6 +63,46 @@ struct FloatingToolbarLayout {
     }
 }
 
+/// A single native coordinate space for both the dock and the WebView.
+struct DockedToolbarLayout {
+    let width: Double
+    let height: Double
+    let safeTop: Double
+    let safeBottom: Double
+    let safeLeft: Double
+    let safeRight: Double
+    var composerX: Double? = nil
+    var composerWidth: Double? = nil
+    var trailingSpace: Double = 0
+
+    static let gap = 5.0
+    static let maxTrailingSpace = 32.0
+    var panelHeight: Double { min(48, max(0, height - safeTop - safeBottom)) }
+    var panelTop: Double { max(safeTop, height - safeBottom - panelHeight - 4) }
+    var panelWidth: Double {
+        let available = max(0, width - safeLeft - safeRight)
+        if let composerWidth, composerWidth.isFinite, composerWidth > 0 {
+            return min(available, composerWidth)
+        }
+        return min(720, max(0, available - 32))
+    }
+    var panelX: Double {
+        let proposed = composerX.flatMap { $0.isFinite ? $0 : nil } ??
+            (width + safeLeft - safeRight - panelWidth) / 2
+        return max(safeLeft, min(width - safeRight - panelWidth, proposed))
+    }
+    var webHeight: Double {
+        // The web composer already owns its bottom spacing. Reclaim only
+        // measured trailing space, bounded to less than the toolbar height.
+        let reclaimed = trailingSpace.isFinite ? min(Self.maxTrailingSpace, max(0, trailingSpace)) : 0
+        return min(height, max(0, panelTop - Self.gap + reclaimed))
+    }
+
+    static func webHeight(docked: Bool, viewportHeight: Double, dock: DockedToolbarLayout) -> Double {
+        docked ? dock.webHeight : max(0, viewportHeight)
+    }
+}
+
 /// Direction is fixed for the entire hold, so crossing the midpoint cannot
 /// invert the zoom gesture. Near the midpoint, the first intentional movement
 /// chooses which direction means zoom-in. Use the capsule's center.

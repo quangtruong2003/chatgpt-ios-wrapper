@@ -34,6 +34,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     }
     private var docked = UserDefaults.standard.bool(forKey: "toolbarDocked")
     private var composerHidden = false
+    private var composerX: Double?
+    private var composerWidth: Double?
+    // Reclaim trailing space at most once for a given native viewport.
+    // A resize caused by our own correction cannot feed back into the reserve.
+    private var measuredTrailingSpace: Double?
     private var stylePicker: UIVisualEffectView?
     private var styleScroll: UIScrollView?
     private var styleRows: [UIButton] = []
@@ -182,7 +187,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             UIAccessibilityCustomAction(name: NSLocalizedString("Toolbar layout", comment: ""), target: self, selector: #selector(openToolbarStyle(_:))),
             UIAccessibilityCustomAction(name: NSLocalizedString("Find on page", comment: ""), target: self, selector: #selector(accessibilityFindOnPage(_:))),
             UIAccessibilityCustomAction(name: NSLocalizedString("Downloads", comment: ""), target: self, selector: #selector(accessibilityOpenDownloads(_:))),
-            UIAccessibilityCustomAction(name: NSLocalizedString("Open ChatGPT home", comment: ""), target: self, selector: #selector(accessibilityOpenHome(_:)))
+            UIAccessibilityCustomAction(name: NSLocalizedString("New chat", comment: ""), target: self, selector: #selector(accessibilityOpenHome(_:)))
         ]
         divider = UIView()
         divider.backgroundColor = UIColor.white.withAlphaComponent(0.18)
@@ -239,7 +244,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             command("f", titleKey: "Find on page", selector: #selector(handleFindKeyCommand)),
             command("s", modifiers: [.command, .shift], titleKey: "Capture screenshot", selector: #selector(handleScreenshotKeyCommand)),
             command("d", modifiers: [.command, .shift], titleKey: "Downloads", selector: #selector(handleDownloadsKeyCommand)),
-            command("h", modifiers: [.command, .shift], titleKey: "Open ChatGPT home", selector: #selector(handleHomeKeyCommand))
+            command("h", modifiers: [.command, .shift], titleKey: "New chat", selector: #selector(handleHomeKeyCommand))
         ]
         if availability?.back == true {
             commands.append(command("[", titleKey: "Go back", selector: #selector(handleBackKeyCommand)))
@@ -859,8 +864,53 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    private var dockLayout: DockedToolbarLayout {
+        DockedToolbarLayout(width: Double(bounds.width), height: Double(bounds.height),
+                            safeTop: Double(safeAreaInsets.top), safeBottom: Double(safeAreaInsets.bottom),
+                            safeLeft: Double(safeAreaInsets.left), safeRight: Double(safeAreaInsets.right),
+                            composerX: composerX, composerWidth: composerWidth,
+                            trailingSpace: measuredTrailingSpace ?? 0)
+    }
+
+    func resetComposerGeometry() {
+        composerX = nil
+        composerWidth = nil
+        measuredTrailingSpace = nil
+        if docked { setNeedsLayout() }
+    }
+
+    func syncDockGeometry() {
+        webView.evaluateJavaScript("window.__nativeDockGeometry?.(\(docked ? "true" : "false"))", completionHandler: nil)
+    }
+
+    func receiveComposerGeometry(x: Double, width: Double, viewportWidth: Double,
+                                 viewportHeight: Double, trailingSpace: Double) {
+        guard docked, !composerHidden, lastViewportSize == bounds.size,
+              viewportWidth > 0, viewportHeight > 0, width > 0, x >= -1,
+              x + width <= viewportWidth + 1,
+              [x, width, viewportWidth, viewportHeight, trailingSpace].allSatisfy({ $0.isFinite }) else { return }
+        let scale = Double(webView.bounds.width) / viewportWidth
+        // Reject stale samples from rotation, keyboard transitions or pinch zoom.
+        guard abs(scale - 1) < 0.03,
+              abs(viewportHeight * scale - Double(webView.bounds.height)) < 4 else { return }
+        let newX = x * scale, newWidth = width * scale
+        let horizontalChanged = abs((composerX ?? -100) - newX) >= 0.75 ||
+            abs((composerWidth ?? -100) - newWidth) >= 0.75
+        if horizontalChanged {
+            composerX = newX
+            composerWidth = newWidth
+        }
+        var reserveChanged = false
+        if measuredTrailingSpace == nil, trailingSpace >= 0,
+           trailingSpace <= DockedToolbarLayout.maxTrailingSpace {
+            measuredTrailingSpace = trailingSpace * scale
+            reserveChanged = (measuredTrailingSpace ?? 0) >= 0.75
+        }
+        if horizontalChanged || reserveChanged { setNeedsLayout() }
+    }
+
     private var panelHeight: CGFloat {
-        if docked { return min(50, bounds.height) }
+        if docked { return CGFloat(dockLayout.panelHeight) }
         guard expanded else { return min(44, bounds.height) }
         // Six actions plus the toggle need seven 44 pt rows where the safe viewport permits.
         let usableHeight = bounds.height - safeAreaInsets.top - safeAreaInsets.bottom - margin * 2
@@ -880,6 +930,15 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         guard bounds.width > 0, bounds.height > 0 else { return }
         let viewportChanged = (lastViewportSize != nil && lastViewportSize != bounds.size) ||
             (lastSafeAreaInsets != nil && lastSafeAreaInsets != safeAreaInsets)
+        if viewportChanged {
+            if lastViewportSize?.width != bounds.width ||
+                lastSafeAreaInsets?.left != safeAreaInsets.left ||
+                lastSafeAreaInsets?.right != safeAreaInsets.right {
+                composerX = nil
+                composerWidth = nil
+            }
+            measuredTrailingSpace = nil
+        }
         lastViewportSize = bounds.size
         lastSafeAreaInsets = safeAreaInsets
         if viewportChanged, dragOrigin != nil {
@@ -890,8 +949,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             panGesture?.isEnabled = !docked
         }
         if viewportChanged { hideStylePicker() }
-        let dockReserve = docked ? panelHeight + max(0, safeAreaInsets.bottom) + margin * 2 : 0
-        let webFrame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - dockReserve))
+        let webHeight = DockedToolbarLayout.webHeight(docked: docked, viewportHeight: Double(bounds.height), dock: dockLayout)
+        let webFrame = CGRect(x: 0, y: 0, width: bounds.width, height: CGFloat(webHeight))
         if webView.frame != webFrame { webView.frame = webFrame }
         if let viewport = cameraViewport,
            viewport != bounds.size ||
@@ -917,12 +976,13 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             let y = min(bounds.height - safeAreaInsets.bottom - 48, max(safeAreaInsets.top + 8, desiredY))
             cameraCancelButton?.frame = CGRect(x: x, y: y, width: cancelWidth, height: 44)
         }
-        let size = CGSize(width: docked ? min(560, max(0, bounds.width - safeAreaInsets.left - safeAreaInsets.right - margin * 2)) : panelWidth, height: panelHeight)
+        let size = CGSize(width: docked ? CGFloat(dockLayout.panelWidth) : panelWidth, height: panelHeight)
         if laidOutPanelSize != size || laidOutExpanded != expanded || laidOutDocked != docked {
             panel.bounds = CGRect(origin: .zero, size: size)
-            panel.layer.cornerRadius = docked ? 20 : panelWidth / 2
+            panel.layer.cornerRadius = docked ? min(24, panelHeight / 2) : panelWidth / 2
+            panel.backgroundColor = docked ? UIColor(white: 0.17, alpha: 1) : UIColor(white: 0.13, alpha: 0.94)
             panel.layoutIfNeeded()
-            stack.frame = panel.contentView.bounds.insetBy(dx: docked ? 2 : 0, dy: docked ? 0 : (expanded ? 4 : 0))
+            stack.frame = panel.contentView.bounds.insetBy(dx: 0, dy: docked ? 0 : (expanded ? 4 : 0))
             stack.layoutIfNeeded()
             divider.frame = docked ?
                 CGRect(x: stack.frame.minX + stack.bounds.width * 6 / 7, y: 10, width: hairline, height: max(0, panelHeight - 20)) :
@@ -936,8 +996,10 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     private func updatePanelPosition() {
         if docked {
-            panel.center = CGPoint(x: (bounds.width + safeAreaInsets.left - safeAreaInsets.right) / 2,
-                                   y: bounds.height - safeAreaInsets.bottom - margin - panelHeight / 2)
+            let layout = dockLayout
+            let center = CGPoint(x: CGFloat(layout.panelX + layout.panelWidth / 2),
+                                 y: CGFloat(layout.panelTop + layout.panelHeight / 2))
+            if panel.center != center { panel.center = center }
             return
         }
         let layout = geometry
@@ -1048,6 +1110,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     private func setComposerHidden(_ hidden: Bool) {
         composerHidden = hidden
+        measuredTrailingSpace = nil
         composerVisibilityChanged(hidden)
         refreshExpandedState()
     }
@@ -1122,7 +1185,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             (.docked, "Docked toolbar", "rectangle.bottomthird.inset.filled", "toolbar.layout.1", docked),
             (.findOnPage, "Find on page", "magnifyingglass", "toolbar.action.find", false),
             (.downloads, "Downloads", "arrow.down.circle", "toolbar.action.downloads", false),
-            (.home, "Open ChatGPT home", "house", "toolbar.action.home", false)
+            (.home, "New chat", "square.and.pencil", "toolbar.action.home", false)
         ]
         let contentHeight = CGFloat(actions.count) * rowHeight + separatorBlockHeight + 8
         let popup = ToolbarPopupLayout(
@@ -1248,11 +1311,13 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         divider.alpha = 1
         if !newValue { setComposerHidden(false) }
         docked = newValue
+        resetComposerGeometry()
         defaults.set(docked, forKey: "toolbarDocked")
         panGesture?.isEnabled = !docked
         laidOutPanelSize = nil
         refreshExpandedState()
         layoutIfNeeded()
+        syncDockGeometry()
         feedback.impactOccurred()
         if UIAccessibility.isVoiceOverRunning { UIAccessibility.post(notification: .layoutChanged, argument: toggleButton) }
     }

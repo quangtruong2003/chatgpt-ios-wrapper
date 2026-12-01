@@ -3,6 +3,31 @@ import Foundation
 @main
 struct FloatingToolbarLayoutTest {
     static func main() {
+        // Floating must never reserve any WebView space, even with safe areas.
+        var dock = DockedToolbarLayout(width: 390, height: 844, safeTop: 59, safeBottom: 34,
+                                      safeLeft: 0, safeRight: 0, composerX: 16, composerWidth: 358)
+        precondition(DockedToolbarLayout.webHeight(docked: false, viewportHeight: 844, dock: dock) == 844)
+        precondition(dock.panelHeight == 48 && dock.panelTop == 758)
+        precondition(dock.panelX == 16 && dock.panelWidth == 358)
+        precondition(dock.webHeight == 753)
+        dock.trailingSpace = 20
+        precondition(dock.panelTop - (dock.webHeight - 20) == 5)
+        precondition(DockedToolbarLayout.webHeight(docked: false, viewportHeight: 844, dock: dock) == 844)
+        dock.trailingSpace = 200
+        precondition(dock.webHeight == 785)
+        let keyboard = DockedToolbarLayout(width: 390, height: 460, safeTop: 59, safeBottom: 0,
+                                          safeLeft: 0, safeRight: 0, composerX: 16, composerWidth: 358, trailingSpace: 12)
+        precondition(keyboard.panelTop == 408 && keyboard.webHeight == 415)
+        precondition(keyboard.panelTop - (keyboard.webHeight - 12) == 5)
+        let tablet = DockedToolbarLayout(width: 1194, height: 820, safeTop: 24, safeBottom: 20,
+                                        safeLeft: 0, safeRight: 0, composerX: 213, composerWidth: 768)
+        precondition(tablet.panelX == 213 && tablet.panelWidth == 768)
+        let landscape = DockedToolbarLayout(width: 844, height: 390, safeTop: 0, safeBottom: 21,
+                                           safeLeft: 47, safeRight: 47, composerX: 0, composerWidth: 844)
+        precondition(landscape.panelX == 47 && landscape.panelWidth == 750)
+        let small = DockedToolbarLayout(width: 320, height: 80, safeTop: 20, safeBottom: 34,
+                                       safeLeft: 0, safeRight: 0)
+        precondition(small.panelHeight == 26 && small.webHeight >= 0)
         let full = FloatingToolbarLayout(width:390,height:750,panelWidth:44,panelHeight:248,margin:6)
         let compact = FloatingToolbarLayout(width:390,height:750,panelWidth:44,panelHeight:44,margin:6)
         func near(_ a: Double,_ b: Double) { precondition(abs(a-b)<0.00001) }

@@ -127,7 +127,7 @@ struct BrowserScreen: View {
                         .buttonStyle(.borderedProminent)
                         .tint(.white)
                         .foregroundStyle(.black)
-                    Button(NSLocalizedString("Open ChatGPT home", comment: "")) { browser.openHome() }
+                    Button(NSLocalizedString("New chat", comment: "")) { browser.openHome() }
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -355,6 +355,8 @@ struct WebContainer: UIViewRepresentable {
             return browser?.beginQuickCamera(on: surface) ?? false
         }
         surface.cameraEnd = { [weak browser] capture in browser?.finishQuickCamera(capture: capture) }
+        browser.toolbarSurface = surface
+        surface.syncDockGeometry()
         return surface
     }
 
@@ -371,6 +373,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private let defaults = UserDefaults.standard
     private let scriptBridge = WeakScriptMessageHandler()
     private var composerHidden = false
+    weak var toolbarSurface: BrowserSurfaceView?
 
     func setComposerHidden(_ hidden: Bool) {
         composerHidden = hidden
@@ -471,6 +474,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             source: Self.pageScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.addUserScript(WKUserScript(
             source: Self.composerVisibilityScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        config.userContentController.addUserScript(WKUserScript(
+            source: Self.dockGeometryScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         scriptBridge.target = self
@@ -596,6 +601,15 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
               let type = body["type"] as? String else { return }
 
         switch type {
+        case "composerGeometry":
+            guard let x = body["x"] as? NSNumber, let width = body["width"] as? NSNumber,
+                  let viewportWidth = body["viewportWidth"] as? NSNumber,
+                  let viewportHeight = body["viewportHeight"] as? NSNumber,
+                  let trailingSpace = body["trailingSpace"] as? NSNumber else { return }
+            toolbarSurface?.receiveComposerGeometry(x: x.doubleValue, width: width.doubleValue,
+                viewportWidth: viewportWidth.doubleValue, viewportHeight: viewportHeight.doubleValue,
+                trailingSpace: trailingSpace.doubleValue)
+
         case "scroll":
             guard let path = body["path"] as? String,
                   let y = body["y"] as? NSNumber,
@@ -1513,7 +1527,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             let fixture = """
             <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
             <body style="font:20px -apple-system;padding:16px">
-            <div id="prompt-textarea" contenteditable="true" role="textbox" aria-label="Composer" style="border:1px solid #999;min-height:80px">Draft: </div>
+            <div id="prompt-textarea" contenteditable="true" role="textbox" aria-label="Composer" style="border:1px solid #999;min-height:80px;\(ProcessInfo.processInfo.arguments.contains("--toolbar-layout-ui-test") ? "position:fixed;left:20px;right:20px;bottom:20px" : "")">Draft: </div>
             <p id="text-result">Waiting for text</p><p id="file-result">Waiting for files</p>
             <input id="upload-files" type="file" multiple hidden>
             <input id="upload-photos" type="file" accept="image/*" multiple hidden>
@@ -1676,6 +1690,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        toolbarSurface?.resetComposerGeometry()
         cancelClipboardPicker()
         cancelQuickCamera()
         cancelScreenshot()
@@ -1701,6 +1716,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         refreshHistoryAvailability()
         if composerHidden { setComposerHidden(true) }
+        toolbarSurface?.syncDockGeometry()
         guard activeNavigation === navigation else { return }
         stopProgress()
         webView.scrollView.refreshControl?.endRefreshing()
@@ -2317,6 +2333,107 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if (hidden) {
           observer = new MutationObserver(schedule);
           observer.observe(document, {childList:true,subtree:true,attributes:true,attributeFilter:['id','hidden','aria-hidden','inert','data-testid']});
+        }
+      };
+    })();
+    """
+
+    // Geometry is opt-in only while the toolbar is docked. The observer follows
+    // the actual composer across SPA remounts, without observing its transcript.
+    // No DOM styles, keyboard focus or editor state are changed here.
+    private static let dockGeometryScript = """
+    (() => {
+      if (location.hostname !== 'chatgpt.com') return;
+      const selector = '#prompt-textarea,textarea[name="prompt"],[data-testid="composer"] [contenteditable="true"],[data-testid="composer"] textarea';
+      const fallback = 'form .ProseMirror[contenteditable="true"],form [contenteditable="true"][role="textbox"]';
+      const query = selector + ',' + fallback;
+      let active = false, frame = 0, last = '', owner = null, mutations = null, sizes = null;
+      const findOwner = editor => {
+        const form = editor.closest('form,[data-testid="composer"]');
+        for (let node = editor.parentElement; node; node = node.parentElement) {
+          if (node.classList.contains('group/composer') || node.dataset?.testid === 'composer') return node;
+          // Some web variants put the visible rounded composer inside a wider form.
+          if (form && form.contains(node) && node.querySelector('button') &&
+              parseFloat(getComputedStyle(node).borderTopLeftRadius) >= 16) return node;
+          if (node === form || node === document.body) break;
+        }
+        return form || editor;
+      };
+      const emit = () => {
+        frame = 0;
+        if (!active) return;
+        const viewport = window.visualViewport;
+        if (viewport && (Math.abs(viewport.scale - 1) > 0.02 ||
+            Math.abs(viewport.offsetTop) > 1 || Math.abs(viewport.offsetLeft) > 1)) return;
+        const vw = viewport?.width || innerWidth, vh = viewport?.height || innerHeight;
+        const candidates = q => Array.from(document.querySelectorAll(q)).filter(editor =>
+          !editor.closest('[hidden],[inert],[aria-hidden="true"],[data-native-composer-hidden],[data-message-author-role],[data-testid^="conversation-turn-"]') &&
+          editor.getClientRects().length > 0);
+        const primary = candidates(selector);
+        const editors = primary.length ? primary : candidates(fallback);
+        let next = null, rect = null;
+        for (const editor of editors) {
+          const candidate = findOwner(editor), r = candidate.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0 || r.bottom > vh + 1 ||
+              r.left < -1 || r.right > vw + 1 || vh - r.bottom > 96) continue;
+          if (!rect || r.bottom > rect.bottom) { next = candidate; rect = r; }
+        }
+        if (owner !== next) {
+          if (owner) sizes?.unobserve(owner);
+          owner = next;
+          if (owner) sizes?.observe(owner);
+        }
+        if (!rect) { last = ''; return; }
+        const round = n => Math.round(n * 2) / 2;
+        const payload = {type:'composerGeometry',x:round(rect.left),width:round(rect.width),
+          viewportWidth:round(vw),viewportHeight:round(vh),trailingSpace:round(Math.max(0,vh-rect.bottom))};
+        const key = JSON.stringify(payload);
+        if (key === last) return;
+        try {
+          const handler = window.webkit?.messageHandlers?.chatWrapper;
+          if (!handler) return;
+          handler.postMessage(payload);
+          last = key;
+        } catch (_) {}
+      };
+      const schedule = () => { if (active && !frame) frame = requestAnimationFrame(emit); };
+      const matches = n => n?.nodeType === 1 && (n.matches(query) || !!n.querySelector(query));
+      const relevant = records => {
+        if (owner && !owner.isConnected) return true;
+        for (const r of records) {
+          const t = r.target;
+          if (owner && (owner.contains(t) || t.contains(owner) && r.type === 'attributes')) return true;
+          if (t.closest?.('[data-message-author-role],[data-testid^="conversation-turn-"]')) continue;
+          if (r.type === 'attributes') {
+            if (matches(t)) return true;
+          } else {
+            for (const n of r.addedNodes) if (matches(n)) return true;
+            for (const n of r.removedNodes) if (matches(n)) return true;
+          }
+        }
+        return false;
+      };
+      window.__nativeDockGeometry = enabled => {
+        enabled = !!enabled;
+        if (enabled === active) { if (enabled) schedule(); return; }
+        active = enabled;
+        if (enabled) {
+          sizes = new ResizeObserver(schedule);
+          mutations = new MutationObserver(records => { if (relevant(records)) schedule(); });
+          mutations.observe(document, {childList:true,subtree:true,attributes:true,
+            attributeFilter:['id','hidden','inert','aria-hidden','data-testid','data-native-composer-hidden']});
+          addEventListener('resize', schedule, {passive:true});
+          window.visualViewport?.addEventListener('resize', schedule, {passive:true});
+          window.visualViewport?.addEventListener('scroll', schedule, {passive:true});
+          schedule();
+        } else {
+          if (frame) cancelAnimationFrame(frame);
+          frame = 0; last = ''; owner = null;
+          sizes?.disconnect(); sizes = null;
+          mutations?.disconnect(); mutations = null;
+          removeEventListener('resize', schedule);
+          window.visualViewport?.removeEventListener('resize', schedule);
+          window.visualViewport?.removeEventListener('scroll', schedule);
         }
       };
     })();
