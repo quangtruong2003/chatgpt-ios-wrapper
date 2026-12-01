@@ -76,6 +76,19 @@ struct ToolbarWebKitTest {
         try wait("first page") { delegate.finished }
         try require((try js(web,"return typeof window.__chatWrapper?.pasteText === 'function'") as? Bool) == true,"Production paste helper is present")
         try require((try js(web,"window.__nativeComposerVisibility(true); return document.querySelector('#prompt-textarea').getClientRects().length===0;") as? Bool) == true,"Docked toolbar hides composer")
+        try require((try js(web,"""
+            const original = document.querySelectorAll;
+            let scans = 0;
+            document.querySelectorAll = function(...args) { scans++; return original.apply(this,args); };
+            const turn = document.createElement('div');
+            turn.dataset.messageAuthorRole = 'assistant';
+            document.querySelector('main').append(turn);
+            for (let i=0;i<100;i++) turn.append(document.createTextNode('token '));
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            document.querySelectorAll = original;
+            turn.remove();
+            return scans === 0;
+            """) as? Bool) == true,"Streaming transcript mutations do not rescan hidden composer")
         try require((try js(web,"const e=document.querySelector('#prompt-textarea'); const replacement=e.cloneNode(true); replacement.removeAttribute('data-native-composer-hidden'); e.replaceWith(replacement); await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))); return document.querySelector('#prompt-textarea').getClientRects().length===0;") as? Bool) == true,"Hidden composer remains hidden after remount")
         try require((try js(web,"window.__nativeComposerVisibility(false); const e=document.querySelector('#prompt-textarea'); return e.getClientRects().length>0 && e.textContent==='Hello world';") as? Bool) == true,"Showing composer preserves draft")
         _ = try js(web,"const e=document.querySelector('#prompt-textarea'); e.focus(); const r=document.createRange(); r.setStart(e.firstChild,6); r.setEnd(e.firstChild,11); const s=getSelection(); s.removeAllRanges(); s.addRange(r); return true;")

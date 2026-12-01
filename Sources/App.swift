@@ -45,6 +45,7 @@ struct ChatGPTWrapperApp: App {
                         browser.cancelScreenshot()
                         browser.cancelPaste()
                         browser.save()
+                        if value == .background { browser.releaseIdleResources() }
                     }
                 }
         }
@@ -340,7 +341,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         scriptBridge.target = self
         webView.navigationDelegate = self
         webView.uiDelegate = self
-        webView.isOpaque = false
+        // The wrapper has an opaque dark backing. Avoid alpha-compositing an
+        // otherwise full-screen WebKit surface over the SwiftUI background.
+        webView.isOpaque = true
         webView.backgroundColor = UIColor(white: 0.06, alpha: 1)
         webView.underPageBackgroundColor = webView.backgroundColor
         webView.scrollView.backgroundColor = webView.backgroundColor
@@ -920,9 +923,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return
         }
         #endif
-        quickCamera?.setZoom(factor) { [weak self] actual, lens in
-            guard let self, self.cameraToken == token, self.cameraReady else { return }
-            self.cameraSurface?.showAppliedZoom(actual, lens: lens, orientation: self.cameraOrientation)
+        if UIAccessibility.isVoiceOverRunning {
+            quickCamera?.setZoom(factor) { [weak self] actual, lens in
+                guard let self, self.cameraToken == token, self.cameraReady else { return }
+                self.cameraSurface?.showAppliedZoom(actual, lens: lens)
+            }
+        } else {
+            quickCamera?.setZoom(factor)
         }
     }
 
@@ -968,7 +975,6 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
               !status.pasting else { cancelQuickCamera(); return }
         guard let data, !data.isEmpty, data.count <= ClipboardPayload.maxBytes else {
             cancelQuickCamera()
-            status.notice = NSLocalizedString("Camera is still switching or no frame is available. Hold briefly and try again.", comment: "")
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return
         }
@@ -1365,7 +1371,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         webView.evaluateJavaScript("window.__chatWrapper?.position() ?? window.scrollY") { [weak self] value, _ in
             guard let self, Self.route(self.webView.url) == url, let n = value as? NSNumber,
                   n.doubleValue.isFinite else { return }
-            self.defaults.set(n.doubleValue, forKey: self.scrollKey)
+            if self.defaults.double(forKey: self.scrollKey) != n.doubleValue {
+                self.defaults.set(n.doubleValue, forKey: self.scrollKey)
+            }
         }
     }
 
@@ -1891,10 +1899,29 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           composer.setAttribute(marker, 'true');
         });
       };
-      const schedule = () => {
-        if (scheduled) return;
+      // Streaming assistant text can mutate the transcript many times per
+      // second. Only composer-related changes can require a rescan.
+      const relevant = records => {
+        const query = selector + ',' + fallback + ',[' + marker + ']';
+        const matches = n => n?.nodeType === 1 &&
+          (n.matches(query) || !!n.querySelector(query));
+        for (const r of records) {
+          const target = r.target;
+          if (r.type === 'attributes') {
+            if (target?.matches?.(query) || target?.closest?.('form,[data-testid="composer"]') || matches(target)) return true;
+            continue;
+          }
+          if (target?.closest?.('form,[data-testid="composer"],['+marker+']')) return true;
+          if (target?.closest?.('[data-message-author-role],[data-testid^="conversation-turn-"]')) continue;
+          for (const n of r.addedNodes) if (matches(n)) return true;
+          for (const n of r.removedNodes) if (matches(n)) return true;
+        }
+        return false;
+      };
+      const schedule = records => {
+        if (!hidden || scheduled || !relevant(records)) return;
         scheduled = true;
-        requestAnimationFrame(sync);
+        requestAnimationFrame(() => { if (hidden) sync(); else scheduled = false; });
       };
       window.__nativeComposerVisibility = value => {
         hidden = !!value;
@@ -1963,7 +1990,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
       };
       addEventListener('pointerdown', focusGesture, {capture:true, passive:true});
-      addEventListener('touchstart', focusGesture, {capture:true, passive:true});
+      // Modern iOS delivers pointer events for touch too. Avoid running the
+      // same ancestor queries twice; retain touch fallback for older engines.
+      if (!('PointerEvent' in window)) addEventListener('touchstart', focusGesture, {capture:true, passive:true});
       addEventListener('mousedown', focusGesture, {capture:true, passive:false});
       try {
         const nativeFocus = HTMLElement.prototype.focus;
@@ -2221,7 +2250,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       let scroller = null, touched = false, scrollPath = location.pathname;
       const touch = () => { touched = true; };
       addEventListener('pointerdown', touch, {passive:true, capture:true});
-      addEventListener('touchstart', touch, {passive:true, capture:true});
+      if (!('PointerEvent' in window)) addEventListener('touchstart', touch, {passive:true, capture:true});
       addEventListener('wheel', touch, {passive:true, capture:true});
 
       // One passive listener, one pending timer. Avoid cancel/recreate and
@@ -2572,29 +2601,35 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           }
         }
       };
-      const inspect = node => {
-        if (!(node instanceof Element)) return;
-        if (node.matches(selector)) hide(node);
-        else if (node.childElementCount) node.querySelectorAll(selector).forEach(hide);
-      };
       const boot = () => {
         if (!document.body) return;
         document.body.querySelectorAll(selector).forEach(hide);
         const pending = new Set();
         let scheduled = false;
         new MutationObserver(records => {
+          // Streaming message text does not need App Store banner detection.
+          // Filter by actual candidate anchors before queuing any layout work.
           for (const r of records) {
             for (const n of r.addedNodes) {
-              if (n instanceof Element && pending.size < 64) pending.add(n);
+              if (!(n instanceof Element)) continue;
+              if (n.matches(selector)) pending.add(n);
+              else if (n.childElementCount && !n.closest('[data-message-author-role],[data-testid^="conversation-turn-"]')) {
+                for (const a of n.querySelectorAll(selector)) {
+                  pending.add(a);
+                  if (pending.size >= 32) break;
+                }
+              }
+              if (pending.size >= 32) break;
             }
+            if (pending.size >= 32) break;
           }
           if (!pending.size || scheduled) return;
           scheduled = true;
           setTimeout(() => {
             scheduled = false;
-            for (const n of pending) if (n.isConnected) inspect(n);
+            for (const n of pending) if (n.isConnected) hide(n);
             pending.clear();
-          }, 200);
+          }, 400);
         }).observe(document.body, {childList:true, subtree:true});
       };
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, {once:true});

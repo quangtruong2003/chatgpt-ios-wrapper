@@ -75,6 +75,15 @@ struct FloatingToolbarLayoutTest {
         near(topZoom.update(y: 30, minimum: 0.5, maximum: 12), 1)
         precondition(!HoldZoomGesture.shouldCancel(dx: 20,dy: -300,width:390))
         precondition(HoldZoomGesture.shouldCancel(dx: -180,dy: 10,width:390))
+        // Camera power policy is independent of hardware/SDK and safe to test.
+        let normal = CameraPowerPolicy(lowPower: false, thermalLevel: 0)
+        precondition(!normal.economicalResolution && normal.targetFrameRate == 30)
+        let low = CameraPowerPolicy(lowPower: true, thermalLevel: 0)
+        precondition(low.economicalResolution && low.targetFrameRate == 24)
+        precondition(CameraPowerPolicy(lowPower: false, thermalLevel: 1).targetFrameRate == 24)
+        precondition(CameraPowerPolicy(lowPower: false, thermalLevel: 2).targetFrameRate == 20)
+        precondition(CameraPowerPolicy(lowPower: true, thermalLevel: 3).targetFrameRate == 15)
+        near(low.zoomUpdateInterval, 1.0 / 24)
         // Native focal lengths are mapped relative to the wide camera.
         let dual = OpticalZoomPlan(bases: [1, 2])
         precondition(dual.resolve(1.7)?.index == 0)

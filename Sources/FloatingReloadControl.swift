@@ -39,15 +39,12 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     private var cameraOrigin: CGPoint?
     private var cameraCancelAnchorY: CGFloat?
     private var cameraCancelIntent = CameraCancelIntent()
-    private var activeCameraLens = "Wide"
     private var zoomMaximum: CGFloat = 1
     private var appliedZoom: CGFloat = 1
     private var requestedZoom: CGFloat = 1
-    private var zoomLabel: UILabel?
     private var zoomReady = false
     private var cameraPreview: UIView?
     private var previewLayer: AVCaptureVideoPreviewLayer?
-    private var cameraHint: UILabel?
     private var cameraButton: UIButton!
     private var cameraHolding = false
     private var cameraViewport: CGSize?
@@ -57,7 +54,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     var cameraPreviewIsLive: Bool { previewLayer?.isPreviewing == true }
 
     private let defaults = UserDefaults.standard
-    private let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterialDark))
+    // Persistent capsule must not resample the moving web page on every
+    // compositor frame. A static material keeps contrast without live blur.
+    private let panel = UIVisualEffectView(effect: nil)
     private let stack = UIStackView()
     private let feedback = UIImpactFeedbackGenerator(style: .light)
     private let performanceLogger = Logger(subsystem: "com.quangtruong.chatgptweb", category: "Toolbar")
@@ -103,6 +102,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         backgroundColor = .clear
         isOpaque = false
         panel.clipsToBounds = true
+        panel.backgroundColor = UIColor(white: 0.13, alpha: 0.94)
         panel.layer.cornerCurve = .continuous
         panel.layer.borderWidth = 1 / UIScreen.main.scale
         let borderAlpha: CGFloat = UIAccessibility.isDarkerSystemColorsEnabled ? 0.48 : 0.22
@@ -301,7 +301,6 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             cameraOrigin = recognizer.location(in: self)
             cameraCancelAnchorY = cameraOrigin?.y
             cameraCancelIntent = CameraCancelIntent()
-            activeCameraLens = "Wide"
             cameraGesture = HoldZoomGesture(panelCenterY: Double(panel.center.y), height: Double(bounds.height),
                                             startY: Double(cameraOrigin?.y ?? panel.center.y))
             zoomMinimum = 1
@@ -309,7 +308,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             appliedZoom = 1
             requestedZoom = 1
             zoomReady = false
-            cameraButton.tintColor = .systemYellow
+            cameraButton.tintColor = .white
             guard cameraBegin() else {
                 cameraHolding = false
                 cameraGesture = nil
@@ -327,11 +326,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
                 return
             }
             guard zoomReady, var gesture = cameraGesture else { return }
-            let previous = gesture.factor
             let factor = gesture.update(y: Double(point.y), minimum: Double(zoomMinimum), maximum: Double(zoomMaximum))
             cameraGesture = gesture
-            updateCameraHint()
-            if abs(factor - previous) >= 0.005 {
+            if abs(factor - Double(requestedZoom)) >= 0.005 {
                 requestedZoom = CGFloat(factor)
                 cameraZoom(CGFloat(factor))
             }
@@ -368,7 +365,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             cameraGesture?.rebase(y: Double(point.y))
         }
         feedback.impactOccurred()
-        updateCameraHint()
+        updateCameraControls()
     }
 
     func showCameraPreview(session: AVCaptureSession?, orientation: AVCaptureVideoOrientation, ready: Bool) {
@@ -384,37 +381,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             cameraSafeAreaInsets = safeAreaInsets
             cameraInterfaceOrientation = window?.windowScene?.interfaceOrientation
             preview.accessibilityIdentifier = "camera.preview"
-            let hint = UILabel()
-            hint.textAlignment = .center
-            hint.textColor = .white
-            hint.backgroundColor = UIColor.black.withAlphaComponent(0.65)
-            hint.font = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
-            hint.adjustsFontForContentSizeCategory = true
-            hint.numberOfLines = 3
-            hint.accessibilityLabel = NSLocalizedString("Camera status", comment: "")
-            hint.isAccessibilityElement = true
-            preview.addSubview(hint)
-            let zoom = UILabel()
-            zoom.textAlignment = .center
-            zoom.textColor = .white
-            zoom.font = UIFontMetrics(forTextStyle: .headline).scaledFont(
-                for: .monospacedDigitSystemFont(ofSize: 19, weight: .semibold),
-                compatibleWith: traitCollection
-            )
-            zoom.adjustsFontForContentSizeCategory = true
-            zoom.backgroundColor = UIColor.black.withAlphaComponent(0.72)
-            zoom.layer.cornerRadius = 16
-            zoom.clipsToBounds = true
-            zoom.accessibilityIdentifier = "camera.zoom"
-            zoom.accessibilityLabel = NSLocalizedString("Zoom level", comment: "")
-            zoom.accessibilityValue = "1.0× · " + NSLocalizedString("Wide", comment: "")
-            zoom.isAccessibilityElement = true
-            zoom.text = "1.0× · " + NSLocalizedString("Wide", comment: "")
-            preview.addSubview(zoom)
             var config = UIButton.Configuration.filled()
-            config.title = NSLocalizedString("Cancel", comment: "")
             config.image = UIImage(systemName: "xmark")
-            config.imagePadding = 6
+            config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
             config.baseBackgroundColor = UIColor(white: 0.15, alpha: 0.88)
             config.baseForegroundColor = .white
             config.cornerStyle = .capsule
@@ -424,14 +393,18 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             cancel.addAction(UIAction { [weak self] _ in self?.cancelCameraFromControl() }, for: .touchUpInside)
             preview.addSubview(cancel)
             cameraCancelButton = cancel
-            preview.accessibilityElements = [cancel, hint, zoom]
-            zoomLabel = zoom
+            preview.accessibilityElements = [cancel]
             cameraPreview = preview
-            cameraHint = hint
             insertSubview(preview, belowSubview: panel)
-            animatePresentation(preview, duration: 0.16, initialScale: 1)
+            // Hide only the composited pixels, not the UIKit view itself:
+            // changing view visibility can resign a focused editor or suspend
+            // web media. Keep the live page and its responder state intact.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            webView.layer.opacity = 0
+            CATransaction.commit()
             if UIAccessibility.isVoiceOverRunning {
-                UIAccessibility.post(notification: .screenChanged, argument: hint)
+                UIAccessibility.post(notification: .screenChanged, argument: cancel)
             }
         }
         if let session, previewLayer == nil, let preview = cameraPreview {
@@ -445,11 +418,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         }
         zoomReady = ready
         updateCameraAccessibilityActions(ready: ready)
-        updateCameraHint()
-        cameraButton.tintColor = cameraCancelIntent.armed ? .systemRed : (ready ? .systemGreen : .systemYellow)
-        if ready, UIAccessibility.isVoiceOverRunning {
-            UIAccessibility.post(notification: .announcement, argument: cameraHint?.text)
-        }
+        updateCameraControls()
         setNeedsLayout()
         layoutIfNeeded()
     }
@@ -469,37 +438,20 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
                                                         target: self, selector: #selector(accessibilityZoomOut(_:))))
         }
         preview.accessibilityCustomActions = actions
-        zoomLabel?.accessibilityCustomActions = actions
+        cameraCancelButton?.accessibilityCustomActions = actions
     }
 
-    private func updateCameraHint() {
-        let text: String
-        if cameraCancelIntent.armed {
-            text = "Release to cancel"
-        } else if !zoomReady {
-            text = "Starting camera…"
-        } else if let direction = cameraGesture?.direction {
-            text = direction < 0 ? "Slide up to zoom · Release to capture" : "Slide down to zoom · Release to capture"
-        } else if UIAccessibility.isVoiceOverRunning {
-            text = "Use actions to zoom, capture, or cancel"
-        } else {
-            text = "Slide to zoom · Release to capture"
-        }
-        let instruction = NSLocalizedString(text, comment: "")
+    private func updateCameraControls() {
         let armed = cameraCancelIntent.armed
-        let cancelDirection = (cameraOrigin?.x ?? bounds.midX) >= bounds.midX ? "Slide left to cancel" : "Slide right to cancel"
-        let hint = armed ? instruction + "\n" + NSLocalizedString("Slide back to continue", comment: "") :
-            (cameraHolding ? instruction + "\n" + NSLocalizedString(cancelDirection, comment: "") : instruction)
-        guard cameraHint?.text != hint else { return }
-        cameraHint?.text = hint
-        cameraHint?.accessibilityValue = hint
-        cameraHint?.backgroundColor = armed ? UIColor.systemRed.withAlphaComponent(0.82) : UIColor.black.withAlphaComponent(0.65)
-        cameraButton.tintColor = armed ? .systemRed : (zoomReady ? .systemGreen : .systemYellow)
+        cameraButton.tintColor = armed ? .systemRed : .white
         if var config = cameraCancelButton?.configuration {
-            config.title = NSLocalizedString("Cancel", comment: "")
-            config.baseBackgroundColor = armed ? .systemRed : UIColor(white: 0.15, alpha: 0.88)
-            cameraCancelButton?.configuration = config
+            let color = armed ? UIColor.systemRed : UIColor(white: 0.15, alpha: 0.88)
+            if config.baseBackgroundColor != color {
+                config.baseBackgroundColor = color
+                cameraCancelButton?.configuration = config
+            }
         }
+        cameraCancelButton?.accessibilityValue = armed ? NSLocalizedString("Release to cancel", comment: "") : nil
     }
 
     @objc private func accessibilityOpenCameraPreview(_ action: UIAccessibilityCustomAction) -> Bool {
@@ -553,23 +505,17 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         showAppliedZoom(requestedZoom)
     }
 
-    func showAppliedZoom(_ factor: CGFloat, lens: String? = nil, orientation: AVCaptureVideoOrientation? = nil) {
+    func showAppliedZoom(_ factor: CGFloat, lens: String? = nil) {
         guard cameraPreview != nil, factor.isFinite else { return }
         appliedZoom = max(zoomMinimum, min(zoomMaximum, factor))
-        if let lens, lens != activeCameraLens {
-            activeCameraLens = lens
-            feedback.impactOccurred()
+        // The virtual camera's primary constituent changes asynchronously.
+        // No per-frame label, layout invalidation or haptic on lens changes.
+        if UIAccessibility.isVoiceOverRunning {
+            let value = String(format: "%.1f×", Double(appliedZoom))
+            cameraCancelButton?.accessibilityHint = lens.map { value + " · " + NSLocalizedString($0, comment: "") } ?? value
         }
-        if let orientation, let connection = previewLayer?.connection, connection.isVideoOrientationSupported {
-            connection.videoOrientation = orientation
-        }
-        let text = String(format: "%.1f×", Double(appliedZoom)) + " · " + NSLocalizedString(activeCameraLens, comment: "")
-        if zoomLabel?.text != text {
-            zoomLabel?.text = text
-            setNeedsLayout()
-        }
-        zoomLabel?.accessibilityValue = text
-        if abs(appliedZoom - requestedZoom) < 0.02 { requestedZoom = appliedZoom }
+        // Keep requestedZoom as the gesture's target; a delayed callback
+        // must not overwrite a newer finger position.
     }
 
     func hideCameraPreview() {
@@ -579,26 +525,27 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         cameraOrigin = nil
         cameraCancelAnchorY = nil
         cameraCancelIntent = CameraCancelIntent()
-        activeCameraLens = "Wide"
         zoomReady = false
-        zoomLabel = nil
         cameraCancelButton = nil
         previewLayer?.removeFromSuperlayer()
         previewLayer = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        webView.layer.opacity = 1
+        CATransaction.commit()
         let preview = cameraPreview
         preview?.accessibilityElementsHidden = true
         preview?.accessibilityViewIsModal = false
         cameraPreview = nil
-        cameraHint = nil
         cameraViewport = nil
         cameraSafeAreaInsets = nil
         cameraInterfaceOrientation = nil
         cameraButton.tintColor = .white
         if let preview {
-            animateDismissal(preview, duration: 0.16, finalScale: 0.99) {
-                preview.removeFromSuperview()
-            }
+            preview.isUserInteractionEnabled = false
+            preview.removeFromSuperview()
         }
+        cameraButton.accessibilityValue = nil
         if UIAccessibility.isVoiceOverRunning {
             UIAccessibility.post(notification: .layoutChanged, argument: cameraButton)
         }
@@ -873,19 +820,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         if let preview = cameraPreview {
             preview.frame = bounds
             previewLayer?.frame = preview.bounds
-            let hintHeight = min(max(44, ceil((cameraHint?.font.lineHeight ?? 14) * 3 + 12)),
-                                 max(44, preview.bounds.height - 24))
-            let hintY = panel.center.y > bounds.midY ? max(12, safeAreaInsets.top + 58) : max(12, preview.bounds.height - safeAreaInsets.bottom - hintHeight - 16)
-            cameraHint?.frame = CGRect(x: 12, y: hintY,
-                                      width: max(0, preview.bounds.width - 24), height: hintHeight)
-            let zoomHeight = min(max(36, ceil((zoomLabel?.font.lineHeight ?? 19) + 14)),
-                                 max(36, preview.bounds.height - 24))
-            let zoomWidth = min(max(80, ceil(zoomLabel?.intrinsicContentSize.width ?? 60) + 20),
-                                max(80, preview.bounds.width - 24))
-            zoomLabel?.frame = CGRect(x: (preview.bounds.width-zoomWidth)/2, y: safeAreaInsets.top + 8,
-                                      width: zoomWidth, height: zoomHeight)
             let origin = cameraOrigin ?? cameraButton.convert(CGPoint(x: cameraButton.bounds.midX, y: cameraButton.bounds.midY), to: self)
-            let cancelWidth = min(112, max(64, bounds.width - safeAreaInsets.left - safeAreaInsets.right - 24))
+            let cancelWidth: CGFloat = 44
             let side: CGFloat = origin.x >= bounds.midX ? -1 : 1
             let x = min(bounds.width - safeAreaInsets.right - cancelWidth - 8,
                         max(safeAreaInsets.left + 8, origin.x + side * (cancelWidth / 2 + 56) - cancelWidth / 2))

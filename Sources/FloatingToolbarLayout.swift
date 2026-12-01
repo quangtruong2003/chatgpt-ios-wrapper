@@ -136,6 +136,20 @@ struct HoldZoomGesture {
     }
 }
 
+/// Keep camera power decisions deterministic and independently testable.
+struct CameraPowerPolicy {
+    let lowPower: Bool
+    let thermalLevel: Int // ProcessInfo.ThermalState raw value: nominal...critical
+
+    var economicalResolution: Bool { lowPower || thermalLevel >= 1 }
+    var targetFrameRate: Int32 {
+        if thermalLevel >= 3 { return 15 }
+        if thermalLevel >= 2 { return 20 }
+        return economicalResolution ? 24 : 30
+    }
+    var zoomUpdateInterval: Double { 1 / Double(targetFrameRate) }
+}
+
 /// Resolve zoom against actual optical base factors, not rounded display text.
 /// A narrow detent around each native focal length makes it reachable with a finger.
 struct OpticalZoomPlan {
