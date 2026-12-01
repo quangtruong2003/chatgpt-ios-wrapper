@@ -26,11 +26,22 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private var configured = false
     private var cameraDevice: AVCaptureDevice?
     private let zoomLock = NSLock()
-    private var pendingZoom: (factor: CGFloat, requestedAt: TimeInterval, callback: (CGFloat) -> Void)?
+    private var pendingZoom: (factor: CGFloat, lensIndex: Int, requestedAt: TimeInterval, callback: (CGFloat, String) -> Void)?
     private var zoomScheduled = false
     private var lastZoomMetricAt: TimeInterval = 0
     // These values are read only after the session has reported ready.
-    private var zoomScale: CGFloat = 1
+    private struct Lens {
+        let device: AVCaptureDevice
+        let base: Double
+    }
+    private var lenses: [Lens] = []
+    private var activeLensIndex = 0
+    private var orientation: AVCaptureVideoOrientation = .portrait
+    private var lensTransition = false // protected by frameLock
+    private var minimumFrameTime: TimeInterval = 0 // protected by frameLock
+    private var frameLensIndex = 0 // protected by frameLock
+    private var frameLensBases: [Double] = [] // protected by frameLock
+    private var requestedLensIndex = 0 // protected by frameLock
     private var availableZoom: ClosedRange<CGFloat> = 1...1
     private let logger = Logger(subsystem: "com.quangtruong.chatgptweb", category: "QuickCamera")
     private var observers: [NSObjectProtocol] = []
@@ -52,6 +63,15 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
                 DispatchQueue.main.async { ready(false, 1...1) }
                 return
             }
+            self.orientation = orientation
+            // Every hold starts with the physical main camera, including after
+            // a previous hold ended on telephoto or ultra-wide.
+            if let wide = self.lenses.firstIndex(where: { $0.device.deviceType == .builtInWideAngleCamera }),
+               self.activeLensIndex != wide, !self.selectLens(wide, displayed: 1) {
+                self.cleanup()
+                DispatchQueue.main.async { ready(false, 1...1) }
+                return
+            }
             if let connection = self.output.connection(with: .video), connection.isVideoOrientationSupported {
                 connection.videoOrientation = orientation
             }
@@ -70,17 +90,24 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
                     }
                     self.frameLock.lock()
                     self.latestFrame = nil
+                    self.lensTransition = false
+                    self.minimumFrameTime = 0
+                    self.frameLensIndex = self.activeLensIndex
+                    self.requestedLensIndex = self.activeLensIndex
+                    self.frameLensBases = self.lenses.map { $0.base }
                     self.acceptingFrames = true
                     self.frameLock.unlock()
                     self.output.setSampleBufferDelegate(self, queue: self.frames)
                     self.encoding.async { _ = self.context }
                     let start = ProcessInfo.processInfo.systemUptime
-                    self.resetZoom()
+                    guard self.resetZoom() else {
+                        self.cleanup()
+                        DispatchQueue.main.async { ready(false, 1...1) }
+                        return
+                    }
                     self.session.startRunning()
                     let running = self.session.isRunning && !self.session.isInterrupted
-                    if running, let device = self.cameraDevice {
-                        self.updateZoomRange(device)
-                    }
+                    if running { self.updateZoomRange() }
                     let maximumZoom = self.availableZoom
                     let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
                     self.logger.info("Camera startRunning=\(elapsed, privacy: .public) ms")
@@ -101,34 +128,21 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
             }
             session.commitConfiguration()
         }
-        // Prefer a virtual rear device so AVFoundation can select the appropriate
-        // physical constituent at each focal length without rebuilding the session.
-        let types: [AVCaptureDevice.DeviceType] = [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera]
-        let devices = types.compactMap { AVCaptureDevice.default($0, for: .video, position: .back) }
-        guard let device = devices.first(where: { candidate in
-            guard let input = try? AVCaptureDeviceInput(device: candidate) else { return false }
-            return session.canAddInput(input)
-        }),
-              let input = try? AVCaptureDeviceInput(device: device),
+        // Discover native focal-length thresholds from the virtual camera,
+        // but use physical inputs. A virtual input can silently keep using
+        // the main sensor when focus/exposure makes telephoto a fallback.
+        guard let wide = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else { return false }
+        let types: [AVCaptureDevice.DeviceType] = [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera]
+        let virtual = types.compactMap { AVCaptureDevice.default($0, for: .video, position: .back) }.first
+        lenses = Self.discoverLenses(wide: wide, virtual: virtual)
+        guard let wideIndex = lenses.firstIndex(where: { $0.device.deviceType == .builtInWideAngleCamera }),
+              let input = try? AVCaptureDeviceInput(device: wide),
               session.canAddInput(input) else { return false }
         session.addInput(input)
-        cameraDevice = device
-        // Video frames are already exposed at preview cadence. Prefer 4K
-        // for document detail, falling back to Full HD on older hardware.
-        if session.canSetSessionPreset(.hd4K3840x2160) {
-            session.sessionPreset = .hd4K3840x2160
-        } else if session.canSetSessionPreset(.hd1920x1080) {
-            session.sessionPreset = .hd1920x1080
-        } else if session.canSetSessionPreset(.high) {
-            session.sessionPreset = .high
-        }
-        if (try? device.lockForConfiguration()) != nil {
-            if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
-            if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
-            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { device.whiteBalanceMode = .continuousAutoWhiteBalance }
-            device.unlockForConfiguration()
-        }
-        guard session.canAddOutput(output) else { return false }
+        activeLensIndex = wideIndex
+        cameraDevice = wide
+        configurePreset()
+        guard configureDevice(wide, localZoom: 1), session.canAddOutput(output) else { return false }
         session.addOutput(output)
         output.alwaysDiscardsLateVideoFrames = true
         // Keep sensor/video resolution rather than display-sized output buffers.
@@ -144,37 +158,152 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         return true
     }
 
-    private func updateZoomRange(_ device: AVCaptureDevice) {
-        // On ultra-wide virtual devices the first switch-over is the wide
-        // camera (displayed 1×). The device's native 1.0 is ultra-wide.
-        let hasUltraWide = device.constituentDevices.contains { $0.deviceType == .builtInUltraWideCamera }
-        let wide = hasUltraWide ? CGFloat(device.virtualDeviceSwitchOverVideoZoomFactors.first?.doubleValue ?? 1) : 1
-        zoomScale = 1 / max(1, wide)
-        let minimum = device.minAvailableVideoZoomFactor * zoomScale
-        let maximum = max(minimum, device.maxAvailableVideoZoomFactor * zoomScale)
-        // Keep every native switch-over reachable; avoid extreme digital crop
-        // when the hardware advertises very large zoom limits.
-        let longestLens = CGFloat(device.virtualDeviceSwitchOverVideoZoomFactors.last?.doubleValue ?? 1) * zoomScale
-        availableZoom = minimum...max(minimum, min(maximum, max(12, longestLens)))
+    private static func discoverLenses(wide: AVCaptureDevice, virtual: AVCaptureDevice?) -> [Lens] {
+        if let virtual {
+            // Apple documents switch-over factors in constituentDevices order.
+            // Sorting devices independently could assign the wrong focal length.
+            let devices = virtual.constituentDevices
+            let factors = [1.0] + virtual.virtualDeviceSwitchOverVideoZoomFactors.map { $0.doubleValue }
+            if devices.count == factors.count,
+               let main = devices.firstIndex(where: { $0.deviceType == .builtInWideAngleCamera }),
+               factors.allSatisfy({ $0.isFinite && $0 > 0 }),
+               zip(factors, factors.dropFirst()).allSatisfy({ $0.0 < $0.1 }) {
+                return zip(devices, factors).map { Lens(device: $0.0, base: $0.1 / factors[main]) }
+            }
+        }
+        // Some devices expose physical inputs without a matching virtual graph.
+        // Derive a relative focal-length estimate from horizontal field of view.
+        let wideFOV = Double(wide.activeFormat.videoFieldOfView) * .pi / 180
+        var discovered = [Lens(device: wide, base: 1)]
+        guard wideFOV > 0, wideFOV < .pi else { return discovered }
+        for type in [AVCaptureDevice.DeviceType.builtInUltraWideCamera, .builtInTelephotoCamera] {
+            guard let device = AVCaptureDevice.default(type, for: .video, position: .back) else { continue }
+            let fov = Double(device.activeFormat.videoFieldOfView) * .pi / 180
+            guard fov > 0, fov < .pi else { continue }
+            let base = tan(wideFOV / 2) / tan(fov / 2)
+            guard base.isFinite, (type == .builtInUltraWideCamera ? base < 0.95 : base > 1.05) else { continue }
+            discovered.append(Lens(device: device, base: base))
+        }
+        return discovered.sorted { $0.base < $1.base }
     }
 
-    private func resetZoom() {
-        guard let device = cameraDevice else { availableZoom = 1...1; return }
-        updateZoomRange(device)
+    private func configurePreset() {
+        if session.canSetSessionPreset(.hd4K3840x2160) {
+            session.sessionPreset = .hd4K3840x2160
+        } else if session.canSetSessionPreset(.hd1920x1080) {
+            session.sessionPreset = .hd1920x1080
+        } else if session.canSetSessionPreset(.high) {
+            session.sessionPreset = .high
+        }
+    }
+
+    @discardableResult
+    private func configureDevice(_ device: AVCaptureDevice, localZoom: CGFloat) -> Bool {
         do {
             try device.lockForConfiguration()
             defer { device.unlockForConfiguration() }
             device.cancelVideoZoomRamp()
-            device.videoZoomFactor = min(device.maxAvailableVideoZoomFactor, max(device.minAvailableVideoZoomFactor, 1 / zoomScale))
-        } catch { availableZoom = 1...1 }
+            if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+            if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
+            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { device.whiteBalanceMode = .continuousAutoWhiteBalance }
+            device.videoZoomFactor = min(device.maxAvailableVideoZoomFactor, max(device.minAvailableVideoZoomFactor, localZoom))
+            return true
+        } catch { return false }
+    }
+
+    private func updateZoomRange() {
+        guard let first = lenses.first, let last = lenses.last else { availableZoom = 1...1; return }
+        let maximum = last.base * Double(last.device.activeFormat.videoMaxZoomFactor)
+        availableZoom = CGFloat(first.base)...CGFloat(max(last.base, min(maximum, max(12, last.base))))
+    }
+
+    private func resetZoom() -> Bool {
+        guard let device = cameraDevice else { availableZoom = 1...1; return false }
+        updateZoomRange()
+        return configureDevice(device, localZoom: 1)
+    }
+
+    // Reconfigure the existing session on its serial queue. Never leave a
+    // virtual device free to substitute the wide sensor for telephoto.
+    private func selectLens(_ index: Int, displayed: Double) -> Bool {
+        guard lenses.indices.contains(index), let old = session.inputs.compactMap({ $0 as? AVCaptureDeviceInput }).first,
+              let next = try? AVCaptureDeviceInput(device: lenses[index].device) else { return false }
+        let target = lenses[index]
+        let running = session.isRunning
+        if running {
+            frameLock.lock()
+            lensTransition = true
+            latestFrame = nil
+            frameLock.unlock()
+        }
+        session.beginConfiguration()
+        session.removeInput(old)
+        let added = session.canAddInput(next)
+        if added {
+            session.addInput(next)
+            configurePreset()
+            // Set zoom before commit where possible to minimize a flash at 1× local.
+            configureDevice(target.device, localZoom: CGFloat(displayed / target.base))
+        } else if session.canAddInput(old) {
+            session.addInput(old)
+            configurePreset()
+        }
+        let restored = added || session.inputs.contains { $0 === old }
+        session.commitConfiguration()
+        guard restored else {
+            logger.error("Could not restore camera input")
+            cleanup()
+            session.beginConfiguration()
+            for input in session.inputs { session.removeInput(input) }
+            for output in session.outputs { session.removeOutput(output) }
+            session.commitConfiguration()
+            configured = false
+            return false
+        }
+        if let connection = output.connection(with: .video), connection.isVideoOrientationSupported {
+            connection.videoOrientation = orientation
+        }
+        if added {
+            activeLensIndex = index
+            cameraDevice = target.device
+            configureDevice(target.device, localZoom: CGFloat(displayed / target.base))
+            logger.info("Physical lens changed: \(target.device.deviceType.rawValue, privacy: .public)")
+        }
+        if running {
+            // Drop frames from the old graph, including those queued during
+            // reconfiguration. Never attach an old-lens frame as a new one.
+            frames.sync {}
+            frameLock.lock()
+            minimumFrameTime = ProcessInfo.processInfo.systemUptime
+            frameLensIndex = activeLensIndex
+            lensTransition = false
+            frameLock.unlock()
+        }
+        return added
+    }
+
+    private func lensName(_ device: AVCaptureDevice) -> String {
+        switch device.deviceType {
+        case .builtInUltraWideCamera: return "Ultra Wide"
+        case .builtInTelephotoCamera: return "Telephoto"
+        default: return "Wide"
+        }
     }
 
     /// Latest-wins queue: fast finger movements never enqueue hundreds of
     /// device configuration locks. Zoom changes the actual capture stream.
-    func setZoom(_ factor: CGFloat, applied: @escaping (CGFloat) -> Void) {
+    func setZoom(_ factor: CGFloat, applied: @escaping (CGFloat, String) -> Void) {
         guard factor.isFinite else { return }
+        frameLock.lock()
+        guard acceptingFrames else { frameLock.unlock(); return }
+        guard let plan = OpticalZoomPlan(bases: frameLensBases).resolve(Double(factor), currentIndex: requestedLensIndex) else {
+            frameLock.unlock()
+            return
+        }
+        requestedLensIndex = plan.index
+        frameLock.unlock()
         zoomLock.lock()
-        pendingZoom = (factor, ProcessInfo.processInfo.systemUptime, applied)
+        pendingZoom = (CGFloat(plan.factor), plan.index, ProcessInfo.processInfo.systemUptime, applied)
         let schedule = !zoomScheduled
         zoomScheduled = true
         zoomLock.unlock()
@@ -187,25 +316,40 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         pendingZoom = nil
         zoomScheduled = false
         zoomLock.unlock()
-        guard let request, generation != nil, session.isRunning, let device = cameraDevice else { return }
+        guard let request, generation != nil, session.isRunning else { return }
         frameLock.lock()
         let active = acceptingFrames
         frameLock.unlock()
         guard active else { return }
+        let displayed = min(availableZoom.upperBound, max(availableZoom.lowerBound, request.factor))
+        if request.lensIndex != activeLensIndex {
+            _ = selectLens(request.lensIndex, displayed: Double(displayed))
+        }
+        guard generation != nil, session.isRunning, let device = cameraDevice, lenses.indices.contains(activeLensIndex) else { return }
+        let base = CGFloat(lenses[activeLensIndex].base)
         do {
             try device.lockForConfiguration()
             defer { device.unlockForConfiguration() }
-            let displayed = min(availableZoom.upperBound, max(availableZoom.lowerBound, request.factor))
-            let target = min(device.maxAvailableVideoZoomFactor, max(device.minAvailableVideoZoomFactor, displayed / zoomScale))
-            if abs(device.videoZoomFactor-target) >= 0.005 { device.videoZoomFactor = target }
-            let actual = device.videoZoomFactor * zoomScale
+            var local = displayed / base
+            // A 2× crop on a high-resolution main sensor is not a separate
+            // physical lens. Snap to hardware-advertised native sampling modes
+            // when the active format supports them, avoiding unnecessary upscaling.
+            let nativeFactors = device.activeFormat.secondaryNativeResolutionZoomFactors
+            if let native = nativeFactors.first(where: { abs(local - $0) <= min(0.05, $0 * 0.025) }) {
+                local = native
+            }
+            let target = min(device.maxAvailableVideoZoomFactor, max(device.minAvailableVideoZoomFactor, local))
+            if abs(device.videoZoomFactor-target) >= 0.001 { device.videoZoomFactor = target }
+            let actual = device.videoZoomFactor * base
+            let isNativeCrop = nativeFactors.contains { abs(device.videoZoomFactor - $0) < 0.002 }
+            let lens = isNativeCrop && device.deviceType == .builtInWideAngleCamera ? "Wide (native crop)" : lensName(device)
             let now = ProcessInfo.processInfo.systemUptime
             if now - lastZoomMetricAt >= 0.5 {
                 lastZoomMetricAt = now
                 let elapsed = Int((now - request.requestedAt) * 1000)
                 logger.info("Camera zoom request-to-apply=\(elapsed, privacy: .public) ms")
             }
-            DispatchQueue.main.async { request.callback(actual) }
+            DispatchQueue.main.async { request.callback(actual, lens) }
         } catch { return }
     }
 
@@ -220,14 +364,14 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         let now = ProcessInfo.processInfo.systemUptime
         let exposureTime = (hostAge.isFinite && hostAge >= 0 && hostAge < 5) ? now - hostAge : now
         frameLock.lock()
-        if acceptingFrames { latestFrame = (buffer, exposureTime) }
+        if acceptingFrames, !lensTransition, exposureTime >= minimumFrameTime { latestFrame = (buffer, exposureTime) }
         frameLock.unlock()
     }
 
     var hasFreshFrame: Bool {
         frameLock.lock()
         defer { frameLock.unlock() }
-        guard acceptingFrames, let frame = latestFrame else { return false }
+        guard acceptingFrames, !lensTransition, let frame = latestFrame else { return false }
         return ProcessInfo.processInfo.systemUptime - frame.time <= Self.maximumFrameAge
     }
 
@@ -236,7 +380,7 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     /// Never request a second exposure after the user has moved the phone.
     func capture(_ completion: @escaping (Data?) -> Void) {
         frameLock.lock()
-        let frame = acceptingFrames ? latestFrame : nil
+        let frame = acceptingFrames && !lensTransition && frameLensIndex == requestedLensIndex ? latestFrame : nil
         acceptingFrames = false
         latestFrame = nil
         let age = frame.map { ProcessInfo.processInfo.systemUptime - $0.time }

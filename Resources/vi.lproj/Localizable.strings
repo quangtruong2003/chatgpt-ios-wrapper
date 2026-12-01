@@ -104,3 +104,13 @@
 "Hide composer" = "Ẩn ô nhập";
 "Visible" = "Đang hiện";
 "Hidden" = "Đang ẩn";
+
+"Release to cancel" = "Thả để hủy";
+"Slide back to continue" = "Rê trở lại để tiếp tục";
+"Slide left to cancel" = "Vuốt sang trái để hủy";
+"Slide right to cancel" = "Vuốt sang phải để hủy";
+"Wide" = "Góc rộng";
+"Ultra Wide" = "Siêu rộng";
+"Telephoto" = "Tele";
+"Camera is still switching or no frame is available. Hold briefly and try again." = "Camera đang chuyển ống kính hoặc chưa có khung hình. Hãy giữ thêm một chút rồi thử lại.";
+"Wide (native crop)" = "Góc rộng (crop gốc)";

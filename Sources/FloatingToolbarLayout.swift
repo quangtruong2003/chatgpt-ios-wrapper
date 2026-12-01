@@ -126,10 +126,53 @@ struct HoldZoomGesture {
         return factor
     }
 
+    mutating func rebase(y: Double) {
+        if y.isFinite { lastY = y }
+    }
+
     static func shouldCancel(dx: Double, dy: Double, width: Double) -> Bool {
         guard dx.isFinite, dy.isFinite, width.isFinite else { return false }
         return abs(dx) > max(64, width * 0.23) && abs(dx) > abs(dy) * 1.4
     }
+}
+
+/// Resolve zoom against actual optical base factors, not rounded display text.
+/// A narrow detent around each native focal length makes it reachable with a finger.
+struct OpticalZoomPlan {
+    let bases: [Double]
+
+    func resolve(_ requested: Double, currentIndex: Int? = nil) -> (index: Int, factor: Double, localZoom: Double)? {
+        guard requested.isFinite, requested > 0, !bases.isEmpty,
+              bases.allSatisfy({ $0.isFinite && $0 > 0 }),
+              zip(bases, bases.dropFirst()).allSatisfy({ $0.0 < $0.1 }) else { return nil }
+        let factor = bases.first(where: { abs(requested - $0) <= min(0.05, $0 * 0.025) + 0.000001 }) ?? max(bases[0], requested)
+        var index = bases.lastIndex(where: { $0 <= factor }) ?? 0
+        // Reverse-only hysteresis prevents repeated input switches near the detent.
+        // Never delay entry into a real telephoto lens when zooming in.
+        if let currentIndex, bases.indices.contains(currentIndex), index < currentIndex {
+            let boundary = bases[currentIndex]
+            if requested >= boundary - min(0.10, boundary * 0.04) { index = currentIndex }
+        }
+        let effective = max(bases[index], factor)
+        return (index, effective, effective / bases[index])
+    }
+}
+
+/// Slide cancellation is reversible and commits only on release.
+struct CameraCancelIntent {
+    private(set) var armed = false
+
+    mutating func update(dx: Double, dy: Double, width: Double, overTarget: Bool) {
+        guard dx.isFinite, dy.isFinite, width.isFinite else { return }
+        let threshold = min(112, max(48, width * 0.18))
+        let enter = abs(dx) >= threshold && abs(dx) >= abs(dy) * 1.25
+        // Once armed, vertical jitter cannot silently turn cancel into capture.
+        // Only moving horizontally back toward the starting point disarms it.
+        let stay = abs(dx) >= threshold * 0.70
+        armed = overTarget || (armed ? stay : enter)
+    }
+
+    func shouldCapture(released: Bool) -> Bool { released && !armed }
 }
 
 /// Side menu stays inside the current viewport and does not cover the capsule.

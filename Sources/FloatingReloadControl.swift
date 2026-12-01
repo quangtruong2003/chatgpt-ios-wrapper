@@ -21,6 +21,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     private var stylePicker: UIVisualEffectView?
     private var styleRows: [UIButton] = []
     private var styleFingerSelection: Int?
+    private var styleFingerOrigin: CGPoint?
     private var cameraCancelButton: UIButton?
     private var zoomMinimum: CGFloat = 1
     var clipboardBegin: () -> Bool = { false }
@@ -31,10 +32,14 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     private var clipboardRows: [UIButton] = []
     private var clipboardSelected: Int?
     private var clipboardFinger: CGPoint?
+    private var clipboardFingerOrigin: CGPoint?
     private var clipboardScrollLink: CADisplayLink?
     private var clipboardViewport: CGSize?
     private var cameraGesture: HoldZoomGesture?
     private var cameraOrigin: CGPoint?
+    private var cameraCancelAnchorY: CGFloat?
+    private var cameraCancelIntent = CameraCancelIntent()
+    private var activeCameraLens = "Wide"
     private var zoomMaximum: CGFloat = 1
     private var appliedZoom: CGFloat = 1
     private var requestedZoom: CGFloat = 1
@@ -190,6 +195,13 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    override func accessibilityPerformEscape() -> Bool {
+        if cameraPreview != nil { cancelCameraFromControl(); return true }
+        if clipboardPicker != nil { hideClipboardPicker(); clipboardEnd(nil); return true }
+        if stylePicker != nil { hideStylePicker(); UIAccessibility.post(notification: .layoutChanged, argument: toggleButton); return true }
+        return super.accessibilityPerformEscape()
+    }
+
     override func safeAreaInsetsDidChange() {
         super.safeAreaInsetsDidChange()
         setNeedsLayout()
@@ -230,7 +242,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         button.accessibilityLabel = NSLocalizedString(label, comment: "")
         button.accessibilityIdentifier = identifier
         button.addAction(UIAction { [weak self] _ in
-            guard let self, self.dragOrigin == nil, !self.cameraHolding, self.cameraPreview == nil,
+            guard let self, self.stylePicker == nil, self.dragOrigin == nil, !self.cameraHolding, self.cameraPreview == nil,
                   !self.clipboardHolding, self.clipboardPicker == nil else { return }
             self.feedback.impactOccurred()
             action()
@@ -254,6 +266,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             actionButtons[2].alpha = busy ? 0.35 : 1
             cameraButton.isEnabled = !busy
             cameraButton.alpha = busy ? 0.45 : 1
+            toggleButton.isEnabled = !busy
+            toggleButton.alpha = busy ? 0.45 : 1
+            if busy { hideStylePicker() }
         }
         if availability?.back != canBack || busyChanged {
             let enabled = canBack && !busy
@@ -284,6 +299,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
                   availability?.capturing != true, availability?.pasting != true else { return }
             cameraHolding = true
             cameraOrigin = recognizer.location(in: self)
+            cameraCancelAnchorY = cameraOrigin?.y
+            cameraCancelIntent = CameraCancelIntent()
+            activeCameraLens = "Wide"
             cameraGesture = HoldZoomGesture(panelCenterY: Double(panel.center.y), height: Double(bounds.height),
                                             startY: Double(cameraOrigin?.y ?? panel.center.y))
             zoomMinimum = 1
@@ -300,10 +318,12 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
                 return
             }
         case .changed:
-            guard cameraHolding, let origin = cameraOrigin else { return }
+            guard cameraHolding else { return }
             let point = recognizer.location(in: self)
-            if cameraCancelButton.map({ $0.convert($0.bounds, to: self).insetBy(dx: -6, dy: -6).contains(point) }) == true || HoldZoomGesture.shouldCancel(dx: Double(point.x-origin.x), dy: Double(point.y-origin.y), width: Double(bounds.width)) {
-                cancelCameraFromControl()
+            updateCameraCancelIntent(at: point)
+            if cameraCancelIntent.armed {
+                // Keep the preview live; only finger-up can commit cancellation.
+                cameraGesture?.rebase(y: Double(point.y))
                 return
             }
             guard zoomReady, var gesture = cameraGesture else { return }
@@ -318,9 +338,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         case .ended, .cancelled, .failed:
             guard cameraHolding else { return }
             let point = recognizer.location(in: self)
-            let cancelTarget = cameraCancelButton.map { $0.convert($0.bounds, to: self).insetBy(dx: -6, dy: -6).contains(point) } ?? false
-            let sideways = cameraOrigin.map { HoldZoomGesture.shouldCancel(dx: Double(point.x - $0.x), dy: Double(point.y - $0.y), width: Double(bounds.width)) } ?? false
-            if cancelTarget || sideways || recognizer.state != .ended {
+            if recognizer.state == .ended { updateCameraCancelIntent(at: point) }
+            if !cameraCancelIntent.shouldCapture(released: recognizer.state == .ended) {
                 cancelCameraFromControl()
             } else {
                 cameraHolding = false
@@ -329,6 +348,27 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             }
         default: break
         }
+    }
+
+    private func updateCameraCancelIntent(at point: CGPoint) {
+        guard let origin = cameraOrigin else { return }
+        let wasArmed = cameraCancelIntent.armed
+        // Track vertical zoom travel before a sideways movement so cancellation
+        // remains reachable even after zooming far from the starting position.
+        if !wasArmed, abs(point.x - origin.x) < 24 { cameraCancelAnchorY = point.y }
+        let overTarget = cameraCancelButton.map {
+            $0.convert($0.bounds, to: self).insetBy(dx: -6, dy: -6).contains(point)
+        } ?? false
+        cameraCancelIntent.update(dx: Double(point.x - origin.x),
+                                  dy: Double(point.y - (cameraCancelAnchorY ?? origin.y)),
+                                  width: Double(bounds.width), overTarget: overTarget)
+        guard wasArmed != cameraCancelIntent.armed else { return }
+        if wasArmed {
+            cameraCancelAnchorY = point.y
+            cameraGesture?.rebase(y: Double(point.y))
+        }
+        feedback.impactOccurred()
+        updateCameraHint()
     }
 
     func showCameraPreview(session: AVCaptureSession?, orientation: AVCaptureVideoOrientation, ready: Bool) {
@@ -367,9 +407,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             zoom.clipsToBounds = true
             zoom.accessibilityIdentifier = "camera.zoom"
             zoom.accessibilityLabel = NSLocalizedString("Zoom level", comment: "")
-            zoom.accessibilityValue = "1.0×"
+            zoom.accessibilityValue = "1.0× · " + NSLocalizedString("Wide", comment: "")
             zoom.isAccessibilityElement = true
-            zoom.text = "1.0×"
+            zoom.text = "1.0× · " + NSLocalizedString("Wide", comment: "")
             preview.addSubview(zoom)
             var config = UIButton.Configuration.filled()
             config.title = NSLocalizedString("Cancel", comment: "")
@@ -389,7 +429,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             cameraPreview = preview
             cameraHint = hint
             insertSubview(preview, belowSubview: panel)
-            animatePresentation(preview, duration: 0.20, initialScale: 0.985)
+            animatePresentation(preview, duration: 0.16, initialScale: 1)
             if UIAccessibility.isVoiceOverRunning {
                 UIAccessibility.post(notification: .screenChanged, argument: hint)
             }
@@ -406,7 +446,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         zoomReady = ready
         updateCameraAccessibilityActions(ready: ready)
         updateCameraHint()
-        cameraButton.tintColor = ready ? .systemGreen : .systemYellow
+        cameraButton.tintColor = cameraCancelIntent.armed ? .systemRed : (ready ? .systemGreen : .systemYellow)
         if ready, UIAccessibility.isVoiceOverRunning {
             UIAccessibility.post(notification: .announcement, argument: cameraHint?.text)
         }
@@ -434,7 +474,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     private func updateCameraHint() {
         let text: String
-        if !zoomReady {
+        if cameraCancelIntent.armed {
+            text = "Release to cancel"
+        } else if !zoomReady {
             text = "Starting camera…"
         } else if let direction = cameraGesture?.direction {
             text = direction < 0 ? "Slide up to zoom · Release to capture" : "Slide down to zoom · Release to capture"
@@ -444,8 +486,20 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             text = "Slide to zoom · Release to capture"
         }
         let instruction = NSLocalizedString(text, comment: "")
-        cameraHint?.text = cameraHolding ? instruction + "\n" + NSLocalizedString("Slide sideways to cancel", comment: "") : instruction
-        cameraHint?.accessibilityValue = cameraHint?.text
+        let armed = cameraCancelIntent.armed
+        let cancelDirection = (cameraOrigin?.x ?? bounds.midX) >= bounds.midX ? "Slide left to cancel" : "Slide right to cancel"
+        let hint = armed ? instruction + "\n" + NSLocalizedString("Slide back to continue", comment: "") :
+            (cameraHolding ? instruction + "\n" + NSLocalizedString(cancelDirection, comment: "") : instruction)
+        guard cameraHint?.text != hint else { return }
+        cameraHint?.text = hint
+        cameraHint?.accessibilityValue = hint
+        cameraHint?.backgroundColor = armed ? UIColor.systemRed.withAlphaComponent(0.82) : UIColor.black.withAlphaComponent(0.65)
+        cameraButton.tintColor = armed ? .systemRed : (zoomReady ? .systemGreen : .systemYellow)
+        if var config = cameraCancelButton?.configuration {
+            config.title = NSLocalizedString("Cancel", comment: "")
+            config.baseBackgroundColor = armed ? .systemRed : UIColor(white: 0.15, alpha: 0.88)
+            cameraCancelButton?.configuration = config
+        }
     }
 
     @objc private func accessibilityOpenCameraPreview(_ action: UIAccessibilityCustomAction) -> Bool {
@@ -459,7 +513,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func accessibilityCapturePreview(_ action: UIAccessibilityCustomAction) -> Bool {
-        guard cameraPreview != nil, zoomReady else { return false }
+        guard cameraPreview != nil, zoomReady, !cameraCancelIntent.armed else { return false }
         cameraEnd(true)
         return true
     }
@@ -499,11 +553,21 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         showAppliedZoom(requestedZoom)
     }
 
-    func showAppliedZoom(_ factor: CGFloat) {
+    func showAppliedZoom(_ factor: CGFloat, lens: String? = nil, orientation: AVCaptureVideoOrientation? = nil) {
         guard cameraPreview != nil, factor.isFinite else { return }
         appliedZoom = max(zoomMinimum, min(zoomMaximum, factor))
-        let text = String(format: "%.1f×", Double(appliedZoom))
-        if zoomLabel?.text != text { zoomLabel?.text = text }
+        if let lens, lens != activeCameraLens {
+            activeCameraLens = lens
+            feedback.impactOccurred()
+        }
+        if let orientation, let connection = previewLayer?.connection, connection.isVideoOrientationSupported {
+            connection.videoOrientation = orientation
+        }
+        let text = String(format: "%.1f×", Double(appliedZoom)) + " · " + NSLocalizedString(activeCameraLens, comment: "")
+        if zoomLabel?.text != text {
+            zoomLabel?.text = text
+            setNeedsLayout()
+        }
         zoomLabel?.accessibilityValue = text
         if abs(appliedZoom - requestedZoom) < 0.02 { requestedZoom = appliedZoom }
     }
@@ -513,6 +577,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         cameraHolding = false
         cameraGesture = nil
         cameraOrigin = nil
+        cameraCancelAnchorY = nil
+        cameraCancelIntent = CameraCancelIntent()
+        activeCameraLens = "Wide"
         zoomReady = false
         zoomLabel = nil
         cameraCancelButton = nil
@@ -542,9 +609,10 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     @objc private func clipboardHold(_ recognizer: UILongPressGestureRecognizer) {
         switch recognizer.state {
         case .began:
-            guard !cameraHolding, cameraPreview == nil, !clipboardHolding, availability?.pasting != true else { return }
+            guard stylePicker == nil, !cameraHolding, cameraPreview == nil, !clipboardHolding, availability?.capturing != true, availability?.pasting != true else { return }
             clipboardHolding = true
             clipboardFinger = recognizer.location(in: self)
+            clipboardFingerOrigin = clipboardFinger
             guard clipboardBegin() else { hideClipboardPicker(); return }
         case .changed:
             guard clipboardHolding else { return }
@@ -562,10 +630,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func openClipboardPickerForAccessibility(_ action: UIAccessibilityCustomAction) -> Bool {
-        guard !cameraHolding, cameraPreview == nil, !clipboardHolding,
-              clipboardPicker == nil, availability?.pasting != true else { return false }
+        guard stylePicker == nil, !cameraHolding, cameraPreview == nil, !clipboardHolding,
+              clipboardPicker == nil, availability?.capturing != true, availability?.pasting != true else { return false }
         clipboardHolding = true
         clipboardFinger = nil
+        clipboardFingerOrigin = nil
         guard clipboardBegin() else {
             hideClipboardPicker()
             return false
@@ -695,7 +764,10 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     private func updateClipboardSelection() {
         guard let scroll = clipboardScroll, let finger = clipboardFinger else { return }
         let point = convert(finger, to: scroll)
-        let inside = scroll.bounds.contains(point)
+        // If a constrained popup must overlap the anchor, a stationary
+        // long press must never select an item by accident.
+        let moved = clipboardFingerOrigin.map { hypot(finger.x - $0.x, finger.y - $0.y) >= 12 } ?? true
+        let inside = moved && scroll.bounds.contains(point)
         let index = inside ? Int(floor(point.y / clipboardRowHeight)) : -1
         let selected = clipboardRows.indices.contains(index) ? index : nil
         if clipboardSelected != selected {
@@ -717,7 +789,10 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         let local = convert(finger, to: scroll)
         guard scroll.bounds.contains(local) else { clipboardScrollLink?.isPaused = true; return }
         let edge = local.y-scroll.bounds.minY
-        let delta: CGFloat = edge < 26 ? -4 : (edge > scroll.bounds.height-26 ? 4 : 0)
+        let distance = edge < 26 ? edge - 26 : (edge > scroll.bounds.height - 26 ? edge - (scroll.bounds.height - 26) : 0)
+        // Scale by elapsed frame duration, so 120 Hz does not scroll twice as fast.
+        let dt = CGFloat(clipboardScrollLink?.targetTimestamp ?? 0) - CGFloat(clipboardScrollLink?.timestamp ?? 0)
+        let delta = distance / 26 * 300 * min(1.0 / 30.0, max(1.0 / 120.0, dt))
         let y = max(0, min(scroll.contentSize.height-scroll.bounds.height, scroll.contentOffset.y+delta))
         if y != scroll.contentOffset.y { scroll.contentOffset.y = y; updateClipboardSelection() }
         else { clipboardScrollLink?.isPaused = true }
@@ -736,6 +811,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         clipboardRows.removeAll()
         clipboardSelected = nil
         clipboardFinger = nil
+        clipboardFingerOrigin = nil
         clipboardViewport = nil
         clipboardSafeAreaInsets = nil
         if let picker {
@@ -864,14 +940,10 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             if picker.bounds.contains(local) {
                 return picker.hitTest(local, with: event) ?? picker
             }
-            // Only the picker itself is modal to touch. A fresh touch outside
-            // dismisses it and is still delivered to the toolbar or WebKit.
+            // Dismiss without replaying this touch onto send/navigation.
             hideClipboardPicker()
             clipboardEnd(nil)
-            if !panel.isHidden,
-               UIBezierPath(roundedRect: panel.frame, cornerRadius: panel.layer.cornerRadius).contains(point) {
-                return panel
-            }
+            return self
         }
         if !panel.isHidden, UIBezierPath(roundedRect: panel.frame,
                                         cornerRadius: panel.layer.cornerRadius).contains(point) {
@@ -895,7 +967,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     private func toggle() {
         guard stylePicker == nil, !cameraHolding, cameraPreview == nil, !clipboardHolding, clipboardPicker == nil,
-              dragOrigin == nil else { return }
+              dragOrigin == nil, availability?.capturing != true, availability?.pasting != true else { return }
         if docked {
             setComposerHidden(!composerHidden)
             return
@@ -931,14 +1003,14 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         UIView.animate(withDuration: 0.22, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut],
                        animations: {
-            for button in self.actionButtons { button.alpha = self.expanded ? 1 : 0 }
+            for button in self.actionButtons { button.alpha = self.expanded ? (button.isEnabled ? 1 : 0.35) : 0 }
             self.divider.alpha = self.expanded ? 1 : 0
             self.layoutIfNeeded()
         }, completion: { [weak self] _ in
             guard let self, self.expansionAnimationGeneration == generation else { return }
             for button in self.actionButtons {
                 button.isHidden = !self.expanded
-                button.alpha = 1
+                button.alpha = button.isEnabled ? 1 : 0.35
             }
             self.divider.isHidden = !self.expanded
             self.divider.alpha = 1
@@ -971,9 +1043,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         switch recognizer.state {
         case .began:
             showStylePicker()
+            styleFingerOrigin = recognizer.location(in: self)
         case .changed, .ended:
             let point = recognizer.location(in: self)
-            let selected = styleRows.firstIndex { $0.convert($0.bounds, to: self).contains(point) }
+            let moved = styleFingerOrigin.map { hypot(point.x - $0.x, point.y - $0.y) >= 12 } ?? false
+            let selected = moved ? styleRows.firstIndex { $0.convert($0.bounds, to: self).contains(point) } : nil
             if selected != styleFingerSelection {
                 styleFingerSelection = selected
                 if selected != nil { feedback.impactOccurred() }
@@ -1050,15 +1124,16 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         stylePicker = nil
         styleRows.removeAll()
         styleFingerSelection = nil
+        styleFingerOrigin = nil
     }
 
     private func chooseStyle(docked newValue: Bool) {
         hideStylePicker()
-        guard docked != newValue else { return }
+        guard docked != newValue, availability?.capturing != true, availability?.pasting != true else { return }
         expansionAnimationGeneration &+= 1
         panel.layer.removeAllAnimations()
         stack.layer.removeAllAnimations()
-        for button in actionButtons { button.layer.removeAllAnimations(); button.alpha = 1 }
+        for button in actionButtons { button.layer.removeAllAnimations(); button.alpha = button.isEnabled ? 1 : 0.35 }
         divider.alpha = 1
         if !newValue { setComposerHidden(false) }
         docked = newValue

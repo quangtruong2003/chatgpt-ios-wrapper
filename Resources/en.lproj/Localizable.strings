@@ -104,3 +104,13 @@
 "Hide composer" = "Hide composer";
 "Visible" = "Visible";
 "Hidden" = "Hidden";
+
+"Release to cancel" = "Release to cancel";
+"Slide back to continue" = "Slide back to continue";
+"Slide left to cancel" = "Slide left to cancel";
+"Slide right to cancel" = "Slide right to cancel";
+"Wide" = "Wide";
+"Ultra Wide" = "Ultra Wide";
+"Telephoto" = "Telephoto";
+"Camera is still switching or no frame is available. Hold briefly and try again." = "Camera is still switching or no frame is available. Hold briefly and try again.";
+"Wide (native crop)" = "Wide (native crop)";

@@ -357,8 +357,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             DispatchQueue.main.async {
                 self?.remember()
                 self?.refreshHistoryAvailability()
-                if let self, let route = self.clipboardRoute, Self.attachmentRoute(self.webView.url) != route {
-                    self.cancelClipboardPicker()
+                if let self {
+                    if let route = self.clipboardRoute, Self.attachmentRoute(self.webView.url) != route {
+                        self.cancelClipboardPicker()
+                    }
+                    if let route = self.cameraRoute, Self.attachmentRoute(self.webView.url) != route {
+                        self.cancelQuickCamera()
+                    }
                 }
             }
         }
@@ -908,14 +913,16 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
               interaction.current == .cameraPreview(token) else { return }
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") {
-            cameraTestZoom = factor
-            cameraSurface?.showAppliedZoom(factor)
+            if let plan = OpticalZoomPlan(bases: [0.5, 1, 2]).resolve(Double(factor)) {
+                cameraTestZoom = CGFloat(plan.factor)
+                cameraSurface?.showAppliedZoom(cameraTestZoom, lens: ["Ultra Wide", "Wide", "Telephoto"][plan.index])
+            }
             return
         }
         #endif
-        quickCamera?.setZoom(factor) { [weak self] actual in
+        quickCamera?.setZoom(factor) { [weak self] actual, lens in
             guard let self, self.cameraToken == token, self.cameraReady else { return }
-            self.cameraSurface?.showAppliedZoom(actual)
+            self.cameraSurface?.showAppliedZoom(actual, lens: lens, orientation: self.cameraOrientation)
         }
     }
 
@@ -956,11 +963,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     private func completeQuickCamera(_ data: Data?, token: UUID, route: URL) {
         guard cameraToken == token, interaction.current == .cameraCapturing(token) else { return }
-        guard let data, !data.isEmpty, data.count <= ClipboardPayload.maxBytes,
-              UIApplication.shared.applicationState == .active,
+        guard UIApplication.shared.applicationState == .active,
               Self.attachmentRoute(webView.url) == route, !terminated, status.failure == nil,
-              !status.pasting else {
+              !status.pasting else { cancelQuickCamera(); return }
+        guard let data, !data.isEmpty, data.count <= ClipboardPayload.maxBytes else {
             cancelQuickCamera()
+            status.notice = NSLocalizedString("Camera is still switching or no frame is available. Hold briefly and try again.", comment: "")
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return
         }
@@ -993,7 +1001,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 "name": name, "mime": "image/jpeg", "base64": encoded
             ]])
             do { try await self.deliverClipboardPayload(payload, route: route) }
-            catch { UINotificationFeedbackGenerator().notificationOccurred(.error) }
+            catch {
+                guard self.pasteToken == pasteToken, !Task.isCancelled else { return }
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+            }
         }
     }
 
