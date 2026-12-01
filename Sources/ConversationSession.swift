@@ -2,8 +2,10 @@ import Foundation
 
 final class ConversationSession {
     private struct ScrollRecord: Codable {
+        enum CodingKeys: String, CodingKey { case path, y }
         let path: String
         let y: Double
+        var sampledAt: Double = 0
     }
 
     private static let routeKey = "lastChatGPTRoute"
@@ -38,7 +40,8 @@ final class ConversationSession {
         Self.route(defaults.string(forKey: Self.routeKey).flatMap(URL.init(string:)))
     }
 
-    func remember(_ url: URL) {
+    func remember(_ candidate: URL?) {
+        guard let url = Self.route(candidate) else { return }
         if defaults.string(forKey: Self.routeKey) != url.absoluteString {
             defaults.set(url.absoluteString, forKey: Self.routeKey)
         }
@@ -48,13 +51,18 @@ final class ConversationSession {
         offsets.last(where: { $0.path == path })?.y
     }
 
-    func record(_ y: Double, for path: String) {
-        guard y.isFinite, y >= 0, y <= 10_000_000, !path.isEmpty else { return }
+    func record(_ y: Double, for path: String, sampledAt: Double = 0) {
+        guard y.isFinite, y >= 0, y <= 10_000_000, !path.isEmpty,
+              sampledAt.isFinite, sampledAt >= 0 else { return }
         if let index = offsets.firstIndex(where: { $0.path == path }) {
-            if abs(offsets[index].y - y) < 1 && index == offsets.count - 1 { return }
+            guard sampledAt >= offsets[index].sampledAt else { return }
+            if abs(offsets[index].y - y) < 1 && index == offsets.count - 1 {
+                offsets[index].sampledAt = sampledAt
+                return
+            }
             offsets.remove(at: index)
         }
-        offsets.append(ScrollRecord(path: path, y: y))
+        offsets.append(ScrollRecord(path: path, y: y, sampledAt: sampledAt))
         if offsets.count > 12 {
             offsets.removeFirst(offsets.count - 12)
         }

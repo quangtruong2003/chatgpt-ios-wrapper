@@ -72,6 +72,8 @@
 "Clipboard content could not be read or pasted." = "Clipboard content could not be read or pasted.";
 
 "Quick camera" = "Quick camera";
+"Camera access is unavailable. Check Settings to use Quick Camera." = "Camera access is unavailable. Check Settings to use Quick Camera.";
+"Could not start the camera. Try again." = "Could not start the camera. Try again.";
 "Open camera preview" = "Open camera preview";
 "Capture photo" = "Capture photo";
 "Cancel camera" = "Cancel camera";

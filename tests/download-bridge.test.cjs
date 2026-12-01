@@ -58,7 +58,7 @@ const sandbox = {
   },
   location: {hostname:'chatgpt.com', pathname:'/', href:'https://chatgpt.com/'},
   navigator: {userActivation:{isActive:false}},
-  performance:{now:()=>clock},
+  performance:{timeOrigin:1700000000000, now:()=>clock},
   window: {
     open(...args) { forwarded.push(args); return 'original'; },
     webkit:{messageHandlers:{chatWrapper:{postMessage:m=>messages.push(m)}}},
@@ -231,6 +231,7 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   scrollTimers.shift().fn();
   assert.equal(messages.filter(m=>m.type==='scroll').length,beforeScroll+1);
   assert.equal(messages.at(-1).y,50);
+  assert.equal(messages.at(-1).sampledAt,sandbox.performance.timeOrigin+clock);
   emit('scroll',main);
   clock+=500;
   scrollTimers.shift().fn();

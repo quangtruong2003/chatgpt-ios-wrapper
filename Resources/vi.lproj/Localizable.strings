@@ -72,6 +72,8 @@
 "Clipboard content could not be read or pasted." = "Không thể đọc hoặc dán nội dung clipboard.";
 
 "Quick camera" = "Camera nhanh";
+"Camera access is unavailable. Check Settings to use Quick Camera." = "Không có quyền truy cập camera. Kiểm tra Cài đặt để dùng Camera nhanh.";
+"Could not start the camera. Try again." = "Không thể khởi động camera. Hãy thử lại.";
 "Open camera preview" = "Mở xem trước camera";
 "Capture photo" = "Chụp ảnh";
 "Cancel camera" = "Đóng camera";

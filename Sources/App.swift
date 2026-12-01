@@ -390,6 +390,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var started = false
     private var terminated = false
     private var restoring: URL?
+    private var navigationRevision = 0
+    private var pendingHomeRequest: UUID?
     private var observation: NSKeyValueObservation?
     private var progressObservation: NSKeyValueObservation?
     private var backObservation: NSKeyValueObservation?
@@ -505,15 +507,15 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         webView.allowsBackForwardNavigationGestures = true
         observation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async {
-                self?.remember()
-                self?.refreshHistoryAvailability()
-                if let self {
-                    if let route = self.clipboardRoute, Self.attachmentRoute(self.webView.url) != route {
-                        self.cancelClipboardPicker()
-                    }
-                    if let route = self.cameraRoute, Self.attachmentRoute(self.webView.url) != route {
-                        self.cancelQuickCamera()
-                    }
+                guard let self else { return }
+                self.navigationRevision &+= 1
+                self.remember()
+                self.refreshHistoryAvailability()
+                if let route = self.clipboardRoute, Self.attachmentRoute(self.webView.url) != route {
+                    self.cancelClipboardPicker()
+                }
+                if let route = self.cameraRoute, Self.attachmentRoute(self.webView.url) != route {
+                    self.cancelQuickCamera()
                 }
             }
         }
@@ -574,11 +576,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 trailingSpace: trailingSpace.doubleValue)
 
         case "scroll":
-            guard restoring == nil, let path = body["path"] as? String,
-                  let y = body["y"] as? NSNumber,
-                  let current = ConversationSession.route(webView.url),
-                  URLComponents(url: current, resolvingAgainstBaseURL: false)?.percentEncodedPath == path else { return }
-            session.record(y.doubleValue, for: current.path)
+            guard !webView.isLoading, !terminated, restoring == nil,
+                  let current = ConversationSession.route(webView.url) else { return }
+            recordScrollSnapshot(body, for: current)
 
         case "download":
             guard let raw = body["url"] as? String, raw.utf8.count <= 16_384,
@@ -1078,9 +1078,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             guard let self else { return }
             let granted = await self.permission(for: .video)
             guard self.cameraToken == token else { return }
-            guard granted, UIApplication.shared.applicationState == .active else {
+            guard granted else {
                 self.cancelQuickCamera()
+                self.showNotice("Camera access is unavailable. Check Settings to use Quick Camera.", kind: .warning)
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
+                return
+            }
+            guard UIApplication.shared.applicationState == .active else {
+                self.cancelQuickCamera()
                 return
             }
             let camera = self.quickCamera ?? QuickCameraCapture()
@@ -1090,6 +1095,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 guard let self, self.cameraToken == token, !self.cameraReady,
                       !self.cameraCapturing else { return }
                 self.cancelQuickCamera()
+                self.showNotice("Could not start the camera. Try again.")
             }
             camera.start(orientation: self.cameraOrientation, preparePreview: { [weak self, weak camera] in
                 guard let self, let camera, self.cameraToken == token,
@@ -1108,6 +1114,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 guard running else {
                     self.cancelQuickCamera()
                     self.quickCamera = nil
+                    if UIApplication.shared.applicationState == .active {
+                        self.showNotice("Could not start the camera. Try again.")
+                    }
                     return
                 }
                 self.cameraSurface?.setCameraZoomRange(maximumZoom)
@@ -1141,6 +1150,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             }
             guard let self, self.cameraToken == token else { return }
             self.cancelQuickCamera()
+            self.showNotice("Could not start the camera. Try again.")
             UINotificationFeedbackGenerator().notificationOccurred(.error)
         }
     }
@@ -1334,6 +1344,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     // Ask iOS once on first use/launch; its actual authorization state is the source of truth.
     private func permission(for media: AVMediaType) async -> Bool {
+        #if DEBUG
+        if media == .video, ProcessInfo.processInfo.arguments.contains("--quick-camera-denied-ui-test") { return false }
+        #endif
         switch AVCaptureDevice.authorizationStatus(for: media) {
         case .authorized: return true
         case .denied, .restricted: return false
@@ -1422,7 +1435,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             }
             return
         }
-        if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") {
+        if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") ||
+           ProcessInfo.processInfo.arguments.contains("--quick-camera-denied-ui-test") {
             let fixture = """
             <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
             <body style="font:20px -apple-system;padding:16px">
@@ -1487,7 +1501,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             let forwardedOnly = ProcessInfo.processInfo.arguments.contains("--clipboard-forwarded-test")
             let imageOnly = forwardedOnly || ProcessInfo.processInfo.arguments.contains("--clipboard-image-alias-test")
             let fileURLOnly = ProcessInfo.processInfo.arguments.contains("--clipboard-file-url-test")
-            if fileURLOnly {
+            let textOverLimit = ProcessInfo.processInfo.arguments.contains("--clipboard-text-limit-ui-test")
+            if textOverLimit {
+                let chunk = String(repeating: "a", count: ClipboardPayload.maxTextBytes / 2) as NSString
+                UIPasteboard.general.setItemProviders([NSItemProvider(object: chunk), NSItemProvider(object: chunk)],
+                                                      localOnly: true, expirationDate: Date().addingTimeInterval(120))
+            } else if fileURLOnly {
                 let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("clipboard-real.txt")
                 try? Data("real file contents".utf8).write(to: fileURL, options: .atomic)
                 UIPasteboard.general.setItemProviders([NSItemProvider(object: fileURL as NSURL)], localOnly: true,
@@ -1592,6 +1611,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     private func load(_ url: URL) {
+        pendingHomeRequest = nil
         reconnectPending = false
         status.failure = nil
         failedURL = nil
@@ -1611,27 +1631,51 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func openHome() {
-        recentTerminations.removeAll()
-        terminated = false
-        restoring = nil
-        webView.endEditing(true)
-        load(home)
+        let token = UUID()
+        let source = webView.url
+        pendingHomeRequest = token
+        let finish = { [weak self] in
+            guard let self, self.pendingHomeRequest == token else { return }
+            self.pendingHomeRequest = nil
+            guard self.webView.url == source else { return }
+            self.recentTerminations.removeAll()
+            self.terminated = false
+            self.restoring = nil
+            self.webView.endEditing(true)
+            self.load(self.home)
+        }
+        save(completion: finish)
+        // Keep New Chat responsive if WebKit cannot answer the final scroll read.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: finish)
     }
 
     private func remember() {
-        guard let url = ConversationSession.route(webView.url) else { return }
-        session.remember(url)
+        session.remember(webView.url)
     }
 
-    func save() {
+    private func recordScrollSnapshot(_ snapshot: [String: Any], for url: URL) {
+        guard let path = snapshot["path"] as? String,
+              URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath == path,
+              let y = snapshot["y"] as? NSNumber, let sampledAt = snapshot["sampledAt"] as? NSNumber else { return }
+        session.record(y.doubleValue, for: url.path, sampledAt: sampledAt.doubleValue)
+    }
+
+    func save(completion: (() -> Void)? = nil) {
         // No reload, no DOM snapshot of chat content, and no expensive scan while scrolling.
-        guard !terminated, restoring == nil, !webView.isLoading,
-              let url = ConversationSession.route(webView.url) else { return }
+        guard !terminated, restoring == nil, status.failure == nil, !webView.isLoading,
+              let url = ConversationSession.route(webView.url) else {
+            completion?()
+            return
+        }
         remember()
-        webView.evaluateJavaScript("window.__chatWrapper ? window.__chatWrapper.position() : window.scrollY") { [weak self] value, _ in
-            guard let self, !self.terminated, self.restoring == nil, !self.webView.isLoading,
-                  ConversationSession.route(self.webView.url) == url, let n = value as? NSNumber else { return }
-            self.session.record(n.doubleValue, for: url.path)
+        let revision = navigationRevision
+        webView.evaluateJavaScript("window.__chatWrapper?.scrollSnapshot()") { [weak self] value, _ in
+            defer { completion?() }
+            guard let self, self.navigationRevision == revision, !self.terminated,
+                  self.restoring == nil, !self.webView.isLoading,
+                  ConversationSession.route(self.webView.url) == url,
+                  let snapshot = value as? [String: Any] else { return }
+            self.recordScrollSnapshot(snapshot, for: url)
         }
     }
 
@@ -1670,6 +1714,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        navigationRevision &+= 1
+        pendingHomeRequest = nil
         toolbarSurface?.resetComposerGeometry()
         cancelClipboardPicker()
         cancelQuickCamera()
@@ -2799,6 +2845,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       // repeated ancestor walks on every frame during a long scroll.
       let scrollSaveTimer = null, lastScrollAt = 0, lastSavedPath = '', lastSavedY = -1;
       let lastScrollTarget = null;
+      const scrollPosition = () => pendingScrollRestore?.path === location.pathname ? null : (find()?.scrollTop ?? window.scrollY);
+      const scrollSnapshot = () => ({
+        path: location.pathname, y: scrollPosition(), sampledAt: performance.timeOrigin + performance.now()
+      });
       const saveScrollWhenIdle = () => {
         const remaining = 500 - (performance.now() - lastScrollAt);
         if (remaining > 0) {
@@ -2807,12 +2857,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         scrollSaveTimer = null;
         if (scrollPath !== location.pathname || pendingScrollRestore?.path === scrollPath) return;
-        const el = find();
-        const y = el ? el.scrollTop : window.scrollY;
+        const snapshot = scrollSnapshot();
+        const y = snapshot.y;
         if (lastSavedPath === scrollPath && lastSavedY === y) return;
         lastSavedPath = scrollPath;
         lastSavedY = y;
-        postNative({type:'scroll', path:scrollPath, y});
+        postNative({type:'scroll', ...snapshot});
       };
       addEventListener('scroll', e => {
         const t = e.target;
@@ -3118,7 +3168,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       window.__chatWrapper = {
         pasteText,
         pasteClipboard,
-        position: () => pendingScrollRestore?.path === location.pathname ? null : (find()?.scrollTop ?? window.scrollY),
+        position: scrollPosition,
+        scrollSnapshot,
         restore: (path, y) => {
           if (path !== location.pathname || path === touchedPath || !Number.isFinite(y) || y <= 0) return;
           const restore = {path};

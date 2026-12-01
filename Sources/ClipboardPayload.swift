@@ -250,17 +250,25 @@ enum ClipboardPayload {
                         else { continuation.resume(throwing: error ?? Failure.unsupported) }
                     }
                 }
-                payload.text += (payload.text.isEmpty ? "" : "\n") + value
+                try appendText(value, to: &payload.text)
             } else if let url = await loadURL(provider), !url.isFileURL {
-                payload.text += (payload.text.isEmpty ? "" : "\n") + url.absoluteString
+                try appendText(url.absoluteString, to: &payload.text)
             } else {
                 throw Failure.unsupported
             }
-            guard payload.text.utf8.count <= maxTextBytes else { throw Failure.tooLarge }
             try Task.checkCancellation()
         }
         guard !payload.text.isEmpty || !payload.files.isEmpty else { throw Failure.unavailable }
         return payload
+    }
+
+    private static func appendText(_ value: String, to text: inout String) throws {
+        let separator = text.isEmpty ? "" : "\n"
+        guard value.utf8.count <= maxTextBytes - text.utf8.count - separator.utf8.count else {
+            throw Failure.tooLarge
+        }
+        text.append(separator)
+        text.append(value)
     }
 
     private static func matchingExtensionFilename(_ rawName: String, normalizedType: UTType, originalData: Data) -> String {

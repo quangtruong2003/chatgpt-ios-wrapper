@@ -74,6 +74,7 @@ struct DockedToolbarLayout {
     var composerX: Double? = nil
     var composerWidth: Double? = nil
     var trailingSpace: Double = 0
+    var controlCount = 7
 
     static let gap = 5.0
     static let maxTrailingSpace = 32.0
@@ -81,15 +82,22 @@ struct DockedToolbarLayout {
     var panelTop: Double { max(safeTop, height - safeBottom - panelHeight - 4) }
     var panelWidth: Double {
         let available = max(0, width - safeLeft - safeRight)
-        if let composerWidth, composerWidth.isFinite, composerWidth > 0 {
-            return min(available, composerWidth)
-        }
-        return min(720, max(0, available - 32))
+        let preferred = measuredComposerWidth ?? min(720, available - 32)
+        return min(available, max(Double(controlCount) * 44, preferred))
     }
     var panelX: Double {
-        let proposed = composerX.flatMap { $0.isFinite ? $0 : nil } ??
-            (width + safeLeft - safeRight - panelWidth) / 2
+        let proposed: Double
+        if let composerX, composerX.isFinite, let measuredComposerWidth {
+            proposed = composerX + (measuredComposerWidth - panelWidth) / 2
+        } else {
+            proposed = (width + safeLeft - safeRight - panelWidth) / 2
+        }
         return max(safeLeft, min(width - safeRight - panelWidth, proposed))
+    }
+
+    private var measuredComposerWidth: Double? {
+        guard let composerWidth, composerWidth.isFinite, composerWidth > 0 else { return nil }
+        return composerWidth
     }
     var webHeight: Double {
         // The web composer already owns its bottom spacing. Reclaim only

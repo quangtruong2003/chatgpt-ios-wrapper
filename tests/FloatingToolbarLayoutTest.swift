@@ -28,6 +28,14 @@ struct FloatingToolbarLayoutTest {
         let small = DockedToolbarLayout(width: 320, height: 80, safeTop: 20, safeBottom: 34,
                                        safeLeft: 0, safeRight: 0)
         precondition(small.panelHeight == 26 && small.webHeight >= 0)
+        precondition(small.panelWidth >= 7 * 44)
+        let compactDock = DockedToolbarLayout(width: 320, height: 450, safeTop: 0, safeBottom: 0,
+                                              safeLeft: 2, safeRight: 2, composerX: 20, composerWidth: 280)
+        precondition(compactDock.panelWidth == 308)
+        precondition(compactDock.panelX == 6)
+        let constrainedDock = DockedToolbarLayout(width: 300, height: 450, safeTop: 0, safeBottom: 0,
+                                                  safeLeft: 10, safeRight: 20, composerX: 42, composerWidth: 220)
+        precondition(constrainedDock.panelX == 10 && constrainedDock.panelWidth == 270)
         let full = FloatingToolbarLayout(width:390,height:750,panelWidth:44,panelHeight:248,margin:6)
         let compact = FloatingToolbarLayout(width:390,height:750,panelWidth:44,panelHeight:44,margin:6)
         func near(_ a: Double,_ b: Double) { precondition(abs(a-b)<0.00001) }

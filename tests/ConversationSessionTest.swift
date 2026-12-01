@@ -27,6 +27,11 @@ struct ConversationSessionTest {
         precondition(reopened.offset(for: later.path) == 120)
         precondition(reopened.offset(for: home.path) == nil)
 
+        reopened.record(290, for: later.path, sampledAt: 1200)
+        reopened.record(290, for: later.path, sampledAt: 1400)
+        reopened.record(80, for: later.path, sampledAt: 1300)
+        precondition(reopened.offset(for: later.path) == 290)
+
         for index in 1...12 {
             reopened.record(Double(index), for: "/c/\(index)")
         }

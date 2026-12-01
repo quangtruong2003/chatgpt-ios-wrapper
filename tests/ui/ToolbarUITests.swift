@@ -224,6 +224,23 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertFalse(app.alerts["ChatGPT Web"].exists)
     }
 
+    func testClipboardTextBudgetIncludesSeparatorBetweenItems() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--toolbar-ui-test", "--clipboard-ui-test", "--clipboard-text-limit-ui-test", "-AppleLanguages", "(en)"]
+        app.launch()
+        requireFixture("Waiting for text", in: app)
+        let toggle = app.buttons["toolbar.toggle"]
+        let paste = app.buttons["toolbar.paste"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        if !paste.isHittable { toggle.tap() }
+        XCTAssertTrue(paste.isHittable)
+        paste.tap()
+        let notice = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Clipboard exceeds the paste limit")).firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.webViews.staticTexts["Waiting for text"].exists)
+    }
+
     func testImageWithTextAliasUsesPhotoUploadInsteadOfText() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -322,6 +339,24 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: paste)], timeout: 5), .completed)
         camera.press(forDuration: 1.2)
         XCTAssertTrue(app.webViews.staticTexts["Camera photo attached 4"].waitForExistence(timeout: 12))
+        XCTAssertFalse(app.alerts["ChatGPT Web"].exists)
+    }
+
+    func testQuickCameraDenialShowsRecoveryMessage() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--toolbar-ui-test", "--quick-camera-denied-ui-test", "-AppleLanguages", "(en)"]
+        app.launch()
+        requireFixture("Waiting for camera", in: app)
+        let toggle = app.buttons["toolbar.toggle"]
+        let camera = app.buttons["toolbar.camera"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        if !camera.isHittable { toggle.tap() }
+        XCTAssertTrue(camera.isHittable)
+        camera.press(forDuration: 0.7)
+        let notice = app.staticTexts["Camera access is unavailable. Check Settings to use Quick Camera."]
+        XCTAssertTrue(notice.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.webViews.staticTexts["Waiting for camera"].exists)
         XCTAssertFalse(app.alerts["ChatGPT Web"].exists)
     }
 

@@ -869,7 +869,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
                             safeTop: Double(safeAreaInsets.top), safeBottom: Double(safeAreaInsets.bottom),
                             safeLeft: Double(safeAreaInsets.left), safeRight: Double(safeAreaInsets.right),
                             composerX: composerX, composerWidth: composerWidth,
-                            trailingSpace: measuredTrailingSpace ?? 0)
+                            trailingSpace: measuredTrailingSpace ?? 0, controlCount: actionButtons.count + 1)
     }
 
     func resetComposerGeometry() {
