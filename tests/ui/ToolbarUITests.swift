@@ -140,6 +140,10 @@ final class ToolbarUITests: XCTestCase {
         let archive = app.buttons["downloads.file.Archive.ipa"]
         XCTAssertTrue(report.waitForExistence(timeout: 8))
         XCTAssertTrue(archive.exists)
+        let listScreenshot = XCTAttachment(screenshot: app.screenshot())
+        listScreenshot.name = "Downloads list"
+        listScreenshot.lifetime = .keepAlways
+        add(listScreenshot)
 
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))
@@ -148,6 +152,10 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertTrue(archive.exists)
         let filtered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: report)
         XCTAssertEqual(XCTWaiter.wait(for: [filtered], timeout: 5), .completed)
+        let searchScreenshot = XCTAttachment(screenshot: app.screenshot())
+        searchScreenshot.name = "Downloads search"
+        searchScreenshot.lifetime = .keepAlways
+        add(searchScreenshot)
     }
 
     func testClipboardTextImageAndFileThroughRealToolbar() throws {

@@ -78,7 +78,8 @@ struct ToolbarWebKitTest {
         </body></html>
         """
         try fixture.write(to:one,atomically:true,encoding:.utf8)
-        try "<html><body>Second page</body></html>".write(to:two,atomically:true,encoding:.utf8)
+        try "<html><body><main style='height:200px;overflow-y:auto'>Second page</main></body></html>"
+            .write(to:two,atomically:true,encoding:.utf8)
         let delegate = LoadDelegate()
         web.navigationDelegate = delegate
         web.loadFileURL(one,allowingReadAccessTo:folder)
@@ -279,6 +280,20 @@ struct ToolbarWebKitTest {
         web.loadFileURL(two,allowingReadAccessTo:folder)
         try wait("second page") { delegate.finished }
         try require(web.canGoBack,"Back history is available")
+        try require((try js(web, """
+            const bridge = window.__chatWrapper;
+            const panel = document.querySelector('main');
+            bridge.restore(location.pathname, 340);
+            if (bridge.position() !== null) return false;
+            const transcript = document.createElement('div');
+            transcript.style.height = '800px';
+            panel.append(transcript);
+            for (let attempt = 0; attempt < 15 && bridge.position() === null; attempt++) {
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+            bridge.restore('/a-different-chat', 20);
+            return panel.scrollTop === 340 && bridge.position() === 340;
+            """) as? Bool) == true, "Restore waits for the real scroller and applies only to its own route")
         delegate.finished=false
         web.goBack()
         try wait("back navigation") { delegate.finished }

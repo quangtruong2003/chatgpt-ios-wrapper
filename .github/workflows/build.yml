@@ -111,12 +111,18 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -project ChatGPTNativeWrapper.xcodeproj -scheme ChatGPTNativeWrapper -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -parallel-testing-enabled NO -derivedDataPath ui-test-build -resultBundlePath "$RUNNER_TEMP/toolbar-ui.xcresult" test-without-building
-      - name: Save diagnostics on simulator failure
-        if: failure()
+      - name: Export downloads screenshots
+        if: ${{ success() && !inputs.publish }}
+        run: |
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/toolbar-ui.xcresult" --output-path "$RUNNER_TEMP/downloads-ui" --test-id 'ToolbarUITests/testDownloadsListsAndFindsFilesAcrossFormats()'
+      - name: Save simulator verification results
+        if: failure() || !inputs.publish
         uses: actions/upload-artifact@v4
         with:
           name: iOS-UI-test-diagnostics
-          path: ${{ runner.temp }}/toolbar-ui.xcresult
+          path: |
+            ${{ runner.temp }}/toolbar-ui.xcresult
+            ${{ runner.temp }}/downloads-ui
           if-no-files-found: warn
           retention-days: 7
       - name: Package and verify IPA
