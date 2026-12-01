@@ -1644,7 +1644,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             self.webView.endEditing(true)
             self.load(self.home)
         }
-        save(completion: finish)
+        save(preservePreviousRoute: true, completion: finish)
         // Keep New Chat responsive if WebKit cannot answer the final scroll read.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: finish)
     }
@@ -1660,7 +1660,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         session.record(y.doubleValue, for: url.path, sampledAt: sampledAt.doubleValue)
     }
 
-    func save(completion: (() -> Void)? = nil) {
+    func save(preservePreviousRoute: Bool = false, completion: (() -> Void)? = nil) {
         // No reload, no DOM snapshot of chat content, and no expensive scan while scrolling.
         guard !terminated, restoring == nil, status.failure == nil, !webView.isLoading,
               let url = ConversationSession.route(webView.url) else {
@@ -1671,10 +1671,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         let revision = navigationRevision
         webView.evaluateJavaScript("window.__chatWrapper?.scrollSnapshot()") { [weak self] value, _ in
             defer { completion?() }
-            guard let self, self.navigationRevision == revision, !self.terminated,
-                  self.restoring == nil, !self.webView.isLoading,
-                  ConversationSession.route(self.webView.url) == url,
+            guard let self, !self.terminated,
                   let snapshot = value as? [String: Any] else { return }
+            let currentVisit = self.navigationRevision == revision && self.restoring == nil &&
+                !self.webView.isLoading && ConversationSession.route(self.webView.url) == url
+            // New Chat may finish before WebKit replies. The snapshot still carries
+            // its path and timestamp, so a late result cannot overwrite a newer one.
+            guard currentVisit || (preservePreviousRoute && url.path != self.home.path) else { return }
             self.recordScrollSnapshot(snapshot, for: url)
         }
     }
