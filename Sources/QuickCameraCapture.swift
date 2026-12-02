@@ -22,7 +22,10 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     // CIContext initialization may allocate GPU resources. Create it on the
     // encoding queue, not on the main thread at the start of a hold.
     private static let maximumFrameAge: TimeInterval = 0.25
-    private let queue = DispatchQueue(label: "com.quangtruong.chatgptweb.quick-camera", qos: .userInteractive)
+    // Serial across instances as well: a newly created graph cannot start
+    // while a discarded graph is still winding down its sensor.
+    private static let sessionQueue = DispatchQueue(label: "com.quangtruong.chatgptweb.quick-camera", qos: .userInteractive)
+    private let queue = QuickCameraCapture.sessionQueue
     private var generation: UUID?
     private var configured = false
     private var cameraDevice: AVCaptureDevice?
@@ -532,9 +535,10 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
         output.setSampleBufferDelegate(nil, queue: nil)
-        // Park the lens back at 1x wide while winding down so the next hold skips lens switching.
-        parkZoomAtWide()
+        // Stop streaming first. Resetting a virtual lens during an active
+        // stream can trigger extra ISP work on every finger-up.
         if session.isRunning { session.stopRunning() }
+        if Self.powerPolicy.allowsSpeculativeWarmup { parkZoomAtWide() }
         // Drain queued callbacks before a subsequent hold can enable frames.
         frames.sync {}
     }

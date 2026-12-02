@@ -140,6 +140,12 @@ struct FloatingToolbarLayoutTest {
         precondition(CameraPowerPolicy(lowPower: false, thermalLevel: 2).targetFrameRate == 20)
         precondition(CameraPowerPolicy(lowPower: true, thermalLevel: 3).targetFrameRate == 15)
         near(low.zoomUpdateInterval, 1.0 / 24)
+        precondition(normal.allowsSpeculativeWarmup)
+        precondition(!low.allowsSpeculativeWarmup)
+        for level in 1...3 {
+            precondition(!CameraPowerPolicy(lowPower: false, thermalLevel: level).allowsSpeculativeWarmup)
+        }
+        precondition(CameraPowerPolicy.idleGraphRetentionNanoseconds == 12_000_000_000)
         // Native focal lengths are mapped relative to the wide camera.
         let dual = OpticalZoomPlan(bases: [1, 2])
         precondition(dual.resolve(1.7)?.index == 0)

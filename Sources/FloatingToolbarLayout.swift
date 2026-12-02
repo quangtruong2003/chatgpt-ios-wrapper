@@ -244,6 +244,10 @@ struct CameraPowerPolicy {
     let lowPower: Bool
     let thermalLevel: Int // ProcessInfo.ThermalState raw value: nominal...critical
 
+    // A stopped graph may still retain ISP/AVFoundation resources. Keep it
+    // only for a short burst of deliberate holds on a cool device.
+    static let idleGraphRetentionNanoseconds: UInt64 = 12_000_000_000
+    var allowsSpeculativeWarmup: Bool { !lowPower && thermalLevel == 0 }
     var economicalResolution: Bool { lowPower || thermalLevel >= 1 }
     var targetFrameRate: Int32 {
         if thermalLevel >= 3 { return 15 }

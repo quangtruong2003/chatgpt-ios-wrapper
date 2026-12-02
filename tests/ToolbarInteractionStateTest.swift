@@ -91,18 +91,6 @@ struct ToolbarInteractionStateTest {
         precondition(state.markCameraReady(token: replacementHold))
         state.finish(token: replacementHold)
 
-        final class FakePicker {}
-        var warmCache = PreparedMediaResource<FakePicker>()
-        precondition(!warmCache.isPrepared && warmCache.take() == nil)
-        let first = FakePicker()
-        warmCache.store(first)
-        precondition(warmCache.isPrepared)
-        precondition(warmCache.take() === first)
-        precondition(!warmCache.isPrepared && warmCache.take() == nil)
-        warmCache.store(FakePicker())
-        warmCache.discard() // background / memory pressure
-        precondition(!warmCache.isPrepared && warmCache.take() == nil)
-
-        print("Native toolbar interaction lifecycle and media warmup cache: PASS")
+        print("Native toolbar interaction lifecycle: PASS")
     }
 }

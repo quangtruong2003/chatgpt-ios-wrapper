@@ -97,21 +97,3 @@ struct ToolbarInteractionState {
         current = .idle
     }
 }
-
-/// A bounded, one-shot cache for an unused presentation controller.
-/// Never retain a controller after handing it to the actual interaction.
-struct PreparedMediaResource<Resource: AnyObject> {
-    private var resource: Resource?
-    var isPrepared: Bool { resource != nil }
-
-    mutating func store(_ resource: Resource) {
-        self.resource = resource
-    }
-
-    mutating func take() -> Resource? {
-        defer { resource = nil }
-        return resource
-    }
-
-    mutating func discard() { resource = nil }
-}
