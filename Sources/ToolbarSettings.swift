@@ -14,6 +14,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
     case temporaryChat
     case scrollBottom
     case scrollTop
+    case previousResponse
     case findOnPage
     case downloads
     case toggleComposer
@@ -39,6 +40,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
         case .temporaryChat: return "eye.slash"
         case .scrollBottom: return "arrow.down.to.line"
         case .scrollTop: return "arrow.up.to.line"
+        case .previousResponse: return "arrow.up"
         case .findOnPage: return "magnifyingglass"
         case .downloads: return "arrow.down.circle"
         case .toggleComposer: return "keyboard.chevron.compact.down"
@@ -60,6 +62,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
         case .temporaryChat: return "toolbar.temporaryChat"
         case .scrollBottom: return "toolbar.scrollBottom"
         case .scrollTop: return "toolbar.scrollTop"
+        case .previousResponse: return "toolbar.previousResponse"
         case .findOnPage: return "toolbar.find"
         case .downloads: return "toolbar.downloads"
         case .toggleComposer: return "toolbar.composer"
@@ -81,6 +84,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
         case .temporaryChat: return NSLocalizedString("Temporary chat", comment: "")
         case .scrollBottom: return NSLocalizedString("Scroll to bottom", comment: "")
         case .scrollTop: return NSLocalizedString("Scroll to top", comment: "")
+        case .previousResponse: return NSLocalizedString("Previous response", comment: "")
         case .findOnPage: return NSLocalizedString("Find on page", comment: "")
         case .downloads: return NSLocalizedString("Downloads", comment: "")
         case .toggleComposer: return NSLocalizedString("Toggle composer", comment: "")
@@ -102,6 +106,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
         case .temporaryChat: return NSLocalizedString("Opens a temporary chat session", comment: "")
         case .scrollBottom: return NSLocalizedString("Jumps to the latest message", comment: "")
         case .scrollTop: return NSLocalizedString("Jumps to the start of the conversation", comment: "")
+        case .previousResponse: return NSLocalizedString("Jumps to the beginning of a response; tap again for the previous response", comment: "")
         case .findOnPage: return NSLocalizedString("Searches text inside the current page", comment: "")
         case .downloads: return NSLocalizedString("Views and shares downloaded files", comment: "")
         case .toggleComposer: return NSLocalizedString("Shows or hides the message input box", comment: "")

@@ -36,6 +36,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         case floating
         case docked
         case findOnPage
+        case previousResponse
         case downloads
         case home
         case settings
@@ -341,6 +342,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         case .scrollTop:
             btn = makeButton(symbol: action.symbolName, label: action.localizedTitle,
                              identifier: action.accessibilityIdentifier) { [weak self] in self?.scrollToEdge("top") }
+        case .previousResponse:
+            btn = makeButton(symbol: action.symbolName, label: action.localizedTitle,
+                             identifier: action.accessibilityIdentifier) { [weak self] in self?.scrollToEdge("previousResponse") }
         case .findOnPage:
             btn = makeButton(symbol: action.symbolName, label: action.localizedTitle,
                              identifier: action.accessibilityIdentifier) { [weak self] in self?.findOnPage() }
@@ -1449,7 +1453,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             (.findOnPage, "Find on page", "magnifyingglass", "toolbar.action.find", false),
             (.downloads, "Downloads", "arrow.down.circle", "toolbar.action.downloads", false),
             (.home, "New chat", "square.and.pencil", "toolbar.action.home", false),
-            (.settings, "Toolbar settings", "gearshape", "toolbar.action.settings", false)
+            (.settings, "Toolbar settings", "gearshape", "toolbar.action.settings", false),
+            (.previousResponse, "Previous response", ToolbarAction.previousResponse.symbolName, "toolbar.action.previousResponse", false)
         ]
         let contentHeight = CGFloat(actions.count) * rowHeight + separatorBlockHeight + 8
         let popup = ToolbarPopupLayout(
@@ -1562,6 +1567,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             guard availability?.capturing != true, availability?.pasting != true else { return }
             triggerFeedback()
             openHome()
+        case .previousResponse:
+            hideStylePicker()
+            guard availability?.capturing != true, availability?.pasting != true else { return }
+            triggerFeedback()
+            scrollToEdge("previousResponse")
         case .settings:
             hideStylePicker()
             guard availability?.capturing != true, availability?.pasting != true else { return }

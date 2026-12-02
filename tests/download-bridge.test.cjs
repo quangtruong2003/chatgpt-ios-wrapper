@@ -273,6 +273,56 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   assert.equal(bridge.scrollToEdge('top'), true);
   assert.equal(main.scrollTop, 0, 'scrollToEdge top reaches zero');
 
+  // Response navigation runs only on explicit calls and resolves the transcript scroller.
+  const assistantSelector='[data-message-author-role="assistant"]';
+  const mockReply=(id,y,hidden=false,parent=main)=>({
+    parentElement:parent,
+    closest:selector=>selector.includes('[hidden]') && hidden ? {} : null,
+    getAttribute:attr=>attr==='data-message-id'?id:null,
+    getClientRects:()=>[{}],
+    getBoundingClientRect:()=>({top:y-main.scrollTop+40})
+  });
+  const oldest=mockReply('first',200), middle=mockReply('second',700), latest=mockReply('third',1400);
+  const hiddenReply=mockReply('hidden',1600,true);
+  const nested=mockReply('nested',1500,false,{closest:sel=>sel===assistantSelector?latest:null});
+  let replies=[oldest,middle,latest,hiddenReply,nested];
+  main.querySelectorAll=sel=>sel===assistantSelector?replies:[];
+  main.contains=node=>replies.includes(node);
+  main.getBoundingClientRect=()=>({top:40});
+  main.clientTop=0;
+  main.scrollHeight=2000; main.clientHeight=200; main.scrollTop=1800;
+  sandbox.document.scrollingElement={scrollTop:0,scrollHeight:200,clientHeight:200};
+  sandbox.getComputedStyle=()=>({overflowY:'auto',visibility:'visible'});
+  let jumps=[];
+  main.scrollTo=options=>{jumps.push(options); /* simulate a pending smooth scroll */};
+  assert.equal(bridge.previousResponse(false),true);
+  assert.equal(jumps.at(-1).top,1388);
+  assert.equal(jumps.at(-1).behavior,'smooth');
+  assert.equal(bridge.previousResponse(false),true);
+  assert.equal(jumps.at(-1).top,688,'rapid tap advances even before scroll completes');
+  assert.equal(bridge.previousResponse(true),true);
+  assert.equal(jumps.at(-1).top,188);
+  assert.equal(jumps.at(-1).behavior,'instant');
+  assert.equal(bridge.previousResponse(false),false,'stop at oldest');
+  main.scrollTop=1800;
+  emit('pointerdown',main);
+  assert.equal(bridge.previousResponse(false),true);
+  assert.equal(jumps.at(-1).top,1388,'manual scroll resets cursor');
+  const newReply=mockReply('fourth',1680);
+  replies=[oldest,middle,latest,newReply];
+  assert.equal(bridge.previousResponse(false),true);
+  assert.equal(jumps.at(-1).top,1668,'new reply resets cursor');
+  sandbox.location.pathname='/c/other-response-chat';
+  assert.equal(bridge.previousResponse(false),true);
+  assert.equal(jumps.at(-1).top,1668,'route change resets cursor');
+  main.scrollTop=1000;
+  emit('pointerdown',main);
+  assert.equal(bridge.previousResponse(false),true);
+  assert.equal(jumps.at(-1).top,688,'manual position picks nearest earlier reply');
+  replies=[];
+  assert.equal(bridge.previousResponse(false),false,'empty chat is a no-op');
+  delete main.scrollTo;
+
   // OAuth / SSO authorize endpoints must stay inside WKWebView, while non-auth pages on the same domains open externally.
   tap();
   assert.equal(open('https://appleid.apple.com/auth/authorize?client_id=test'),'original');

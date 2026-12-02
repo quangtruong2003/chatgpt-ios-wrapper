@@ -23,6 +23,11 @@ struct ToolbarSettingsTest {
         precondition(config.remove(.scrollBottom))
         precondition(!config.actions.contains(.scrollBottom))
         precondition(config.availableToAdd.contains(.scrollBottom))
+        precondition(config.availableToAdd.contains(.previousResponse))
+        config.add(.previousResponse)
+        precondition(config.actions.last == .previousResponse)
+        precondition(ToolbarAction.previousResponse.accessibilityIdentifier == "toolbar.previousResponse")
+        precondition(config.remove(.previousResponse))
 
         var single = ToolbarConfiguration(actions: [.reload])
         precondition(!single.remove(.reload))
@@ -45,7 +50,7 @@ struct ToolbarSettingsTest {
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = ToolbarSettingsPersistence(defaults: defaults)
         var custom = ToolbarConfiguration(
-            actions: [.photoPicker, .camera, .scrollBottom, .settings],
+            actions: [.photoPicker, .camera, .scrollBottom, .previousResponse, .settings],
             docked: true,
             dockedComposerGap: 14,
             panelOpacity: 0.84,

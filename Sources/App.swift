@@ -865,8 +865,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func scrollConversation(to edge: String) {
-        guard status.failure == nil, !terminated, edge == "top" || edge == "bottom" else { return }
-        webView.evaluateJavaScript("window.__chatWrapper?.scrollToEdge?.('\(edge)')", completionHandler: nil)
+        guard status.failure == nil, !terminated,
+              ["top", "bottom", "previousResponse"].contains(edge) else { return }
+        if edge == "previousResponse" {
+            webView.evaluateJavaScript("window.__chatWrapper?.previousResponse?.(\(UIAccessibility.isReduceMotionEnabled ? "true" : "false"))", completionHandler: nil)
+        } else {
+            webView.evaluateJavaScript("window.__chatWrapper?.scrollToEdge?.('\(edge)')", completionHandler: nil)
+        }
     }
 
     func copyCurrentChatLink() {
@@ -3272,7 +3277,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       }
 
       let scroller = null, touchedPath = null, scrollPath = location.pathname, pendingScrollRestore = null;
+      let responseJump = null;
       const touch = () => {
+        responseJump = null;
         touchedPath = location.pathname;
         if (pendingScrollRestore?.path === touchedPath) pendingScrollRestore = null;
       };
@@ -3604,12 +3611,88 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if((hasText && textOK) || (hasFiles && fileOK)) return 'partial';
         return hasFiles ? 'files-rejected' : 'no-editor';
       };
+      // This navigation is strictly on demand: no extra observers, timers,
+      // background scans, or reading/copying of message text.
+      const previousResponse = reduceMotion => {
+        const main = document.querySelector('main,[role="main"]');
+        if (!main) return false;
+        const route = composerRouteKey();
+        const selector = '[data-message-author-role="assistant"]';
+        const responses = Array.from(main.querySelectorAll(selector)).filter(node =>
+          !node.parentElement?.closest(selector) &&
+          !node.closest('[hidden],[inert],[aria-hidden="true"]') &&
+          node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible');
+        if (!responses.length) { responseJump = null; return false; }
+
+        // Resolve the actual conversation scroller, not a nested code block.
+        const latest = responses[responses.length - 1];
+        const root = document.scrollingElement;
+        let el = root;
+        for (let parent = latest.parentElement; parent && parent !== root; parent = parent.parentElement) {
+          if (parent.scrollHeight > parent.clientHeight + 1 &&
+              /auto|scroll|overlay/.test(getComputedStyle(parent).overflowY) &&
+              responses.every(node => parent.contains(node))) {
+            el = parent; break;
+          }
+        }
+        if (!el) return false;
+        const isRoot = el === root;
+        const current = el.scrollTop;
+        const maximum = Math.max(0, el.scrollHeight - el.clientHeight);
+        if (maximum <= 1) return false;
+        const viewportTop = isRoot ? 0 : el.getBoundingClientRect().top + el.clientTop;
+        const inset = 12;
+        const candidates = responses.filter(node => el.contains(node)).map(node => {
+          const y = current + node.getBoundingClientRect().top - viewportTop - inset;
+          return {node, id: node.getAttribute('data-message-id') || null, y};
+        }).filter(item => Number.isFinite(item.y));
+        if (!candidates.length) return false;
+        const same = (a,b) => a && b && (a.node === b.node || (a.id && a.id === b.id));
+        const newest = candidates[candidates.length - 1];
+        const now = performance.now();
+        const previous = responseJump;
+        let index = -1;
+        // Use a stable target during smooth scrolling, even for rapid taps
+        // before the viewport reaches the previous destination. A new reply,
+        // route change, manual touch or external scroll re-anchors navigation.
+        if (previous && previous.route === route && previous.el === el &&
+            same(previous.newest, newest)) {
+          const last = candidates.findIndex(item => same(item, previous.target));
+          if (last >= 0 && (now - previous.at < 1000 ||
+              Math.abs(current - Math.min(maximum, Math.max(0, candidates[last].y))) <= 20)) {
+            index = last - 1;
+            if (index < 0) return false; // stop at the oldest loaded response
+          }
+        }
+        if (index < 0) {
+          if (maximum - current <= 24) index = candidates.length - 1;
+          else {
+            for (let i = candidates.length - 1; i >= 0; i--) {
+              if (candidates[i].y <= current + 2) { index = i; break; }
+            }
+          }
+        }
+        if (index < 0) { responseJump = null; return false; }
+        const target = candidates[index];
+        const top = Math.max(0, Math.min(maximum, target.y));
+        // Explicit navigation wins over delayed session scroll restoration.
+        touchedPath = location.pathname;
+        pendingScrollRestore = null;
+        responseJump = {route, el, newest, target, at: now};
+        const behavior = reduceMotion || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+        try { el.scrollTo({top, behavior}); }
+        catch (_) { el.scrollTop = top; }
+        return true;
+      };
+
       window.__chatWrapper = {
         pasteText,
+        previousResponse,
         pasteClipboard,
         position: scrollPosition,
         scrollSnapshot,
         scrollToEdge: edge => {
+          responseJump = null;
           const el = find();
           if (!el) return false;
           const top = edge === 'top' ? 0 : Math.max(0, el.scrollHeight - el.clientHeight);

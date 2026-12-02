@@ -294,6 +294,39 @@ struct ToolbarWebKitTest {
             bridge.restore('/a-different-chat', 20);
             return panel.scrollTop === 340 && bridge.position() === 340;
             """) as? Bool) == true, "Restore waits for the real scroller and applies only to its own route")
+        try require((try js(web, """
+            const bridge = window.__chatWrapper;
+            const panel = document.querySelector('main');
+            panel.innerHTML = '';
+            const spacer = height => {
+                const node = document.createElement('div');
+                node.style.height = height+'px';
+                return node;
+            };
+            const message = (role, id) => {
+                const node = spacer(400);
+                node.dataset.messageAuthorRole = role;
+                node.dataset.messageId = id;
+                node.textContent = id;
+                return node;
+            };
+            panel.append(spacer(80),message('user','question1'),message('assistant','answer1'),
+                message('user','question2'),message('assistant','answer2'),
+                message('user','question3'),message('assistant','answer3'),spacer(100));
+            const target = id => panel.querySelector('[data-message-id="'+id+'"]');
+            const at = id => Math.abs(target(id).getBoundingClientRect().top-panel.getBoundingClientRect().top-12) <= 2;
+            panel.scrollTop = panel.scrollHeight;
+            if (!bridge.previousResponse(true) || !at('answer3')) return false;
+            if (!bridge.previousResponse(true) || !at('answer2')) return false;
+            if (!bridge.previousResponse(true) || !at('answer1')) return false;
+            if (bridge.previousResponse(true)) return false;
+            panel.scrollTop = panel.scrollHeight;
+            panel.dispatchEvent(new Event('pointerdown',{bubbles:true}));
+            if (!bridge.previousResponse(true) || !at('answer3')) return false;
+            panel.append(message('user','question4'),message('assistant','answer4'),spacer(100));
+            panel.scrollTop=panel.scrollHeight;
+            return bridge.previousResponse(true) && at('answer4');
+            """) as? Bool) == true, "Previous response jumps to actual assistant starts, skips user messages, stops and resets")
         delegate.finished=false
         web.goBack()
         try wait("back navigation") { delegate.finished }

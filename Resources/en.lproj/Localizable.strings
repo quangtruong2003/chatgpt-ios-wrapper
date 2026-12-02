@@ -146,3 +146,6 @@
 "ChatGPT Web %@ is the latest version." = "ChatGPT Web %@ is the latest version.";
 "Update Check Failed" = "Update Check Failed";
 "Could not check for updates. Check your connection and try again." = "Could not check for updates. Check your connection and try again.";
+
+"Previous response" = "Previous response";
+"Jumps to the beginning of a response; tap again for the previous response" = "Jumps to the beginning of a response; tap again for the previous response";

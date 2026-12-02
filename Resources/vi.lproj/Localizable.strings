@@ -146,3 +146,6 @@
 "ChatGPT Web %@ is the latest version." = "ChatGPT Web %@ là phiên bản mới nhất.";
 "Update Check Failed" = "Không thể kiểm tra cập nhật";
 "Could not check for updates. Check your connection and try again." = "Không thể kiểm tra cập nhật. Hãy kiểm tra kết nối mạng rồi thử lại.";
+
+"Previous response" = "Đầu câu trả lời";
+"Jumps to the beginning of a response; tap again for the previous response" = "Cuộn đến đầu câu trả lời; nhấn tiếp để xem câu trả lời trước";
