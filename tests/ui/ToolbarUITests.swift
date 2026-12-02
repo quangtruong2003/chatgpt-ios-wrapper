@@ -182,18 +182,29 @@ final class ToolbarUITests: XCTestCase {
         settingsRow.tap()
 
         XCTAssertTrue(app.navigationBars["Toolbar settings"].waitForExistence(timeout: 5))
+        func reveal(_ element: XCUIElement, maxDrags: Int = 14) {
+            let list = app.collectionViews.firstMatch
+            let container = list.exists ? list : app
+            let start = container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+            let end = container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+            for _ in 0..<maxDrags {
+                if element.exists && element.isHittable { return }
+                start.press(forDuration: 0.05, thenDragTo: end)
+            }
+        }
+
         let removeScreenshot = app.buttons["settings.remove.screenshot"]
-        for _ in 0..<8 where !(removeScreenshot.exists && removeScreenshot.isHittable) { app.swipeUp() }
+        reveal(removeScreenshot)
         XCTAssertTrue(removeScreenshot.waitForExistence(timeout: 5))
         removeScreenshot.tap()
 
         let addScrollBottom = app.buttons["settings.add.scrollBottom"]
-        for _ in 0..<10 where !(addScrollBottom.exists && addScrollBottom.isHittable) { app.swipeUp() }
+        reveal(addScrollBottom)
         XCTAssertTrue(addScrollBottom.waitForExistence(timeout: 5))
         addScrollBottom.tap()
 
         let checkUpdates = app.buttons["settings.checkUpdates"]
-        for _ in 0..<10 where !(checkUpdates.exists && checkUpdates.isHittable) { app.swipeUp() }
+        reveal(checkUpdates)
         XCTAssertTrue(checkUpdates.waitForExistence(timeout: 5))
         checkUpdates.tap()
 
@@ -212,8 +223,9 @@ final class ToolbarUITests: XCTestCase {
         toggle.press(forDuration: 0.6)
         XCTAssertTrue(settingsRow.waitForExistence(timeout: 5))
         settingsRow.tap()
+        XCTAssertTrue(app.navigationBars["Toolbar settings"].waitForExistence(timeout: 5))
         let reset = app.buttons["settings.reset"]
-        for _ in 0..<12 where !(reset.exists && reset.isHittable) { app.swipeUp() }
+        reveal(reset, maxDrags: 16)
         XCTAssertTrue(reset.waitForExistence(timeout: 5))
         reset.tap()
         app.buttons["settings.done"].tap()

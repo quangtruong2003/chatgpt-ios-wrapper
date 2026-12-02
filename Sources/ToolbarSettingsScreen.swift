@@ -134,11 +134,10 @@ struct ToolbarSettingsScreen: View {
                                 .foregroundStyle(.red.opacity(0.9))
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(Text(NSLocalizedString("Remove action", comment: "")))
+                        .accessibilityLabel(Text("\(NSLocalizedString("Remove action", comment: "")): \(action.localizedTitle)"))
                         .accessibilityIdentifier("settings.remove.\(action.rawValue)")
                     }
                 }
-                .accessibilityIdentifier("settings.active.\(action.rawValue)")
                 .deleteDisabled(config.actions.count <= 1)
             }
             .onMove { source, destination in
