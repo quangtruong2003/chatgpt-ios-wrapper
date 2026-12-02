@@ -398,20 +398,78 @@ struct WebContainer: UIViewRepresentable {
 private struct ResponseListEntry {
     let index: Int
     let preview: String
+    let hasAttachment: Bool
 }
 
 @MainActor
-private final class ResponseListController: UITableViewController {
+private final class SentMessageCell: UITableViewCell {
+    private let numberLabel = UILabel()
+    private let previewLabel = UILabel()
+    private let attachmentIcon = UIImageView(image: UIImage(systemName: "paperclip"))
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        numberLabel.textColor = .secondaryLabel
+        numberLabel.textAlignment = .center
+        numberLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        previewLabel.font = .preferredFont(forTextStyle: .body)
+        previewLabel.adjustsFontForContentSizeCategory = true
+        previewLabel.textColor = .label
+        previewLabel.numberOfLines = 2
+        previewLabel.lineBreakMode = .byTruncatingTail
+        attachmentIcon.tintColor = .secondaryLabel
+        attachmentIcon.contentMode = .scaleAspectFit
+        attachmentIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .footnote)
+        attachmentIcon.setContentHuggingPriority(.required, for: .horizontal)
+        let stack = UIStackView(arrangedSubviews: [numberLabel, previewLabel, attachmentIcon])
+        stack.axis = .horizontal
+        stack.alignment = .firstBaseline
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            numberLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 24),
+            stack.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12),
+            contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 48)
+        ])
+        separatorInset = UIEdgeInsets(top: 0, left: 52, bottom: 0, right: 16)
+        numberLabel.isAccessibilityElement = false
+        attachmentIcon.isAccessibilityElement = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func configure(_ entry: ResponseListEntry) {
+        numberLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
+            for: .monospacedDigitSystemFont(ofSize: 13, weight: .regular))
+        numberLabel.text = String(entry.index + 1)
+        previewLabel.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
+        previewLabel.text = entry.preview.isEmpty
+            ? (entry.hasAttachment ? NSLocalizedString("Message with attachments", comment: "") : NSLocalizedString("Sent message", comment: ""))
+            : entry.preview
+        attachmentIcon.isHidden = !entry.hasAttachment
+        accessibilityIdentifier = "responses.item.\(entry.index)"
+        accessibilityHint = NSLocalizedString("Jump to sent message", comment: "")
+    }
+}
+
+@MainActor
+private final class ResponseListController: UITableViewController, UISearchResultsUpdating {
     private let entries: [ResponseListEntry]
+    private var visibleEntries: [ResponseListEntry]
     private let choose: (Int) -> Void
     private var selected = false
     private let clear: () -> Void
 
     init(entries: [ResponseListEntry], choose: @escaping (Int) -> Void, clear: @escaping () -> Void) {
         self.entries = entries
+        self.visibleEntries = entries
         self.choose = choose
         self.clear = clear
-        super.init(style: .insetGrouped)
+        super.init(style: .plain)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -421,7 +479,22 @@ private final class ResponseListController: UITableViewController {
         title = NSLocalizedString("Sent messages", comment: "")
         tableView.accessibilityIdentifier = "responses.list"
         tableView.rowHeight = UITableView.automaticDimension
-        tableView.estimatedRowHeight = 72
+        navigationItem.largeTitleDisplayMode = .never
+        tableView.backgroundColor = .systemBackground
+        tableView.estimatedRowHeight = 64
+        tableView.sectionHeaderTopPadding = 0
+        tableView.keyboardDismissMode = .onDrag
+        tableView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
+        tableView.register(SentMessageCell.self, forCellReuseIdentifier: "sentMessage")
+        if entries.count >= 8 {
+            let search = UISearchController(searchResultsController: nil)
+            search.searchResultsUpdater = self
+            search.obscuresBackgroundDuringPresentation = false
+            search.searchBar.placeholder = NSLocalizedString("Search sent messages", comment: "")
+            navigationItem.searchController = search
+            navigationItem.hidesSearchBarWhenScrolling = false
+            definesPresentationContext = true
+        }
         navigationItem.rightBarButtonItem = UIBarButtonItem(
             systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
     }
@@ -434,31 +507,48 @@ private final class ResponseListController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        entries.count
+        visibleEntries.count
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let entry = entries[indexPath.row]
-        let cell = tableView.dequeueReusableCell(withIdentifier: "response") ??
-            UITableViewCell(style: .default, reuseIdentifier: "response")
-        var content = UIListContentConfiguration.subtitleCell()
-        content.text = entry.preview.isEmpty ? NSLocalizedString("Sent message", comment: "") : entry.preview
-        content.textProperties.numberOfLines = 3
-        content.secondaryText = "\(NSLocalizedString("Sent message", comment: "")) \(entry.index + 1)"
-        content.secondaryTextProperties.color = .secondaryLabel
-        cell.contentConfiguration = content
-        cell.accessoryType = .disclosureIndicator
-        cell.accessibilityIdentifier = "responses.item.\(entry.index)"
+        let cell = tableView.dequeueReusableCell(withIdentifier: "sentMessage", for: indexPath)
+        (cell as? SentMessageCell)?.configure(visibleEntries[indexPath.row])
         return cell
     }
 
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        visibleEntries.isEmpty ? nil : NSLocalizedString("Newest first", comment: "")
+    }
+
+    func updateSearchResults(for searchController: UISearchController) {
+        let query = (searchController.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        visibleEntries = query.isEmpty ? entries : entries.filter {
+            $0.preview.localizedStandardContains(query) || String($0.index + 1) == query
+        }
+        tableView.reloadData()
+        if visibleEntries.isEmpty {
+            let label = UILabel()
+            label.text = NSLocalizedString("No matching messages", comment: "")
+            label.textColor = .secondaryLabel
+            label.font = .preferredFont(forTextStyle: .body)
+            label.textAlignment = .center
+            tableView.backgroundView = label
+        } else {
+            tableView.backgroundView = nil
+        }
+    }
+
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        guard !selected, entries.indices.contains(indexPath.row) else { return }
+        guard !selected, visibleEntries.indices.contains(indexPath.row) else { return }
         selected = true
-        let index = entries[indexPath.row].index
+        let index = visibleEntries[indexPath.row].index
         let action = choose
         action(index)
-        dismiss(animated: true)
+        if let presenter = navigationController?.presentingViewController {
+            presenter.dismiss(animated: true)
+        } else {
+            dismiss(animated: true)
+        }
     }
 }
 
@@ -979,7 +1069,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             }
             let entries = items.compactMap { item -> ResponseListEntry? in
                 guard let index = item["index"] as? Int, let preview = item["preview"] as? String else { return nil }
-                return ResponseListEntry(index: index, preview: String(preview.prefix(180)))
+                return ResponseListEntry(index: index, preview: String(preview.prefix(241)),
+                                         hasAttachment: item["hasAttachment"] as? Bool ?? false)
             }
             guard !entries.isEmpty else { return }
             let picker = ResponseListController(entries: entries, choose: { [weak self] index in
@@ -1000,7 +1091,17 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             let nav = UINavigationController(rootViewController: picker)
             nav.modalPresentationStyle = .pageSheet
             if let sheet = nav.sheetPresentationController {
-                sheet.detents = [.medium(), .large()]
+                let count = entries.count
+                if count < 8 && !root.traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
+                    let compact = UISheetPresentationController.Detent.Identifier("sentMessagesCompact")
+                    sheet.detents = [.custom(identifier: compact) { context in
+                        min(context.maximumDetentValue * 0.85, max(180, 90 + CGFloat(count) * 70))
+                    }, .large()]
+                    sheet.selectedDetentIdentifier = compact
+                } else {
+                    sheet.detents = [.medium(), .large()]
+                    sheet.selectedDetentIdentifier = .large
+                }
                 sheet.prefersGrabberVisible = true
             }
             root.present(nav, animated: true)
@@ -1968,7 +2069,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             <div style="height:80px"></div>
             <div class="turn" data-turn-key="q1"><div data-content-search-unit-key="q1:0:user">Question one</div></div>
             <div class="turn" data-turn-key="a1"><div data-content-search-turn-key="a1"><div data-content-search-unit-key="a1:0:assistant"><h4 data-conversation-role="assistant" class="sr">ChatGPT said</h4>First response</div></div></div>
-            <div class="turn" data-turn-key="q2"><div data-chatgpt-search-unit-key="q2:0:user">Question two</div></div>
+            <div class="turn" data-turn-key="q2"><h4 data-message-attribution class="sr">You said:</h4><div data-chatgpt-search-unit-key="q2:0:user"><div data-user-message-bubble>Question two</div></div><div data-testid="processing-duration">Processed in 7m 2s</div></div>
             <div class="turn" data-turn-key="a2"><div data-chatgpt-search-unit-key="a2:0:assistant">Second response</div><div data-chatgpt-search-unit-key="a2:1:assistant">Second response continuation</div></div>
             <div class="turn" data-turn-key="q3"><div data-user-message-bubble="true">Question three</div></div>
             <div class="turn" data-turn-key="a3"><h4 data-conversation-role="assistant" class="sr">ChatGPT said</h4><div data-chatgpt-search-message-ids="a3">Third response</div></div>
@@ -1977,7 +2078,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             <div style="height:80px"></div>
             <article data-turn="user" data-turn-id="q1">Question one</article>
             <article data-turn="assistant" data-turn-id="a1"><div data-message-author-role="assistant">First response</div></article>
-            <article data-turn="user" data-turn-id="q2">Question two</article>
+            <article data-turn="user" data-turn-id="q2"><h4 data-message-attribution class="sr">You said:</h4><div data-user-message-bubble>Question two</div><button>Copy</button></article>
             <article data-testid="conversation-turn-4" data-turn-id="a2"><div data-message-author-role="assistant">Second response</div><div data-message-author-role="assistant">Second response continuation</div></article>
             <article data-turn="user" data-turn-id="q3">Question three</article>
             <article data-turn="assistant" data-turn-id="a3">Third response</article>
@@ -3911,6 +4012,31 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       };
       const sameResponse=(a,b)=>a&&b&&(a.node===b.node || (a.id&&a.id===b.id));
       let responseListSnapshot=null, responseListGeneration=0;
+      // Keep broad scroll anchors, but read only the prompt body for previews.
+      const sentMessagePreview = node => {
+        const body = '[data-user-message-bubble],[data-markdown-text-style="user-message"],[data-message-content],.whitespace-pre-wrap';
+        const chrome = '[hidden],[inert],[aria-hidden="true"],.sr-only,.visually-hidden,[data-message-attribution],h1[data-conversation-role],h2[data-conversation-role],h3[data-conversation-role],h4[data-conversation-role],h5[data-conversation-role],h6[data-conversation-role],button,[role="button"],[role="status"],[role="toolbar"],[data-testid*="duration"],[data-testid*="status"],[data-testid*="action"],[data-testid*="processing"],script,style,svg';
+        const attachments = 'img,video,audio,[data-attachment-id],[data-file-id],[data-testid*="attachment"],[data-testid*="file-preview"]';
+        const primary = node.matches?.(body) ? [node] : Array.from(node.querySelectorAll?.(body)||[]);
+        const roots = primary.length ? primary.filter(n=>!primary.some(p=>p!==n && p.contains(n))) : [node];
+        const parts=[];
+        let hasAttachment=false;
+        const visit = n => {
+          if(n.nodeType===3){parts.push(n.nodeValue||'');return;}
+          if(n.matches?.(attachments)){hasAttachment=true;return;}
+          if(n.matches?.(chrome))return;
+          if(n.nodeType===1 && getComputedStyle(n).display==='none')return;
+          if(n.childNodes) {
+            for(const child of n.childNodes)visit(child);
+            if(n.matches?.('div,p,li,br,pre,blockquote'))parts.push(' ');
+          } else if(n.textContent) parts.push(n.textContent);
+        };
+        for(const root of roots)visit(root);
+        hasAttachment=hasAttachment || !!node.querySelector?.(attachments);
+        const text=parts.join('').trim().replace(/\\s+/g,' ');
+        const chars=Array.from(text);
+        return {preview:chars.slice(0,240).join('')+(chars.length>240?'…':''),hasAttachment};
+      };
       const responseList = () => {
         const resolved=resolveResponses();
         if (resolved.error) { responseListSnapshot=null; return {ticket:'',items:[]}; }
@@ -3919,8 +4045,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         // Only DOM identity and short plain-text previews, scoped to this page.
         responseListSnapshot={ticket,route,el,items:candidates};
         return {ticket,items:candidates.map((item,index)=>{
-          const text=(item.node.textContent||'').trim().replace(/\\s+/g,' ');
-          return {index,preview:text.slice(0,180)};
+          return {index,...sentMessagePreview(item.node)};
         }).reverse()};
       };
       const clearResponseList = ticket => {

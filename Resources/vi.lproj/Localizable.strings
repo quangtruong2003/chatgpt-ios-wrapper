@@ -152,6 +152,12 @@
 
 "Unable to locate a sent message. Please try again." = "Không tìm thấy tin nhắn đã gửi. Vui lòng thử lại.";
 
-"Sent messages" = "Danh sách tin nhắn đã gửi";
+"Sent messages" = "Tin nhắn đã gửi";
 "Sent message" = "Tin nhắn";
 "Hold to choose a sent message" = "Nhấn giữ để chọn tin nhắn đã gửi";
+
+"Newest first" = "Mới nhất trước";
+"Search sent messages" = "Tìm trong nội dung xem trước";
+"No matching messages" = "Không có tin nhắn phù hợp";
+"Message with attachments" = "Tin nhắn có tệp đính kèm";
+"Jump to sent message" = "Đi đến tin nhắn";

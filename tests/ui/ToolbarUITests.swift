@@ -210,7 +210,14 @@ final class ToolbarUITests: XCTestCase {
         let second = app.cells["responses.item.1"]
         XCTAssertTrue(second.waitForExistence(timeout: 5))
         XCTAssertTrue(second.staticTexts["Question two"].exists)
-        XCTAssertEqual(app.tables["responses.list"].cells.count, 3, "Only sent messages belong in the picker")
+        let table = app.tables["responses.list"]
+        XCTAssertEqual(table.cells.count, 3, "Only sent messages belong in the picker")
+        XCTAssertFalse(table.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Processed in")).firstMatch.exists)
+        XCTAssertLessThan(table.frame.height, app.frame.height * 0.7, "Three messages must use a compact sheet")
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = modern ? "Sent messages — modern" : "Sent messages — legacy"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
         second.tap()
         XCTAssertTrue(app.webViews.staticTexts["Second sent message start"].waitForExistence(timeout: 5))
         XCTAssertFalse(list.exists)

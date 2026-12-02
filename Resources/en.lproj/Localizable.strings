@@ -155,3 +155,9 @@
 "Sent messages" = "Sent messages";
 "Sent message" = "Sent message";
 "Hold to choose a sent message" = "Hold to choose a sent message";
+
+"Newest first" = "Newest first";
+"Search sent messages" = "Search message previews";
+"No matching messages" = "No matching messages";
+"Message with attachments" = "Message with attachments";
+"Jump to sent message" = "Jump to sent message";

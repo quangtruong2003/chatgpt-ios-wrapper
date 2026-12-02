@@ -337,9 +337,14 @@ struct ToolbarWebKitTest {
             const question2=target('question2'), answer2=target('answer2');
             question2.before(mixed);
             mixed.append(question2,answer2);
+            // Reproduce actual wrapper chrome, Vietnamese attribution and status.
+            question2.innerHTML='<h4 data-message-attribution>Bạn đã nói:</h4><span class="sr-only">Bạn</span><div data-user-message-bubble><span>question2</span></div><div data-testid="processing-duration">Đã xử lý trong 7m 2s</div><button>Copy</button>';
             const list=bridge.responseList();
             if(list.items.length!==4 || list.items.map(x=>x.preview).join(',')!=='question4,question3,question2,question1') return false;
-            return bridge.selectResponse(list.ticket,1)==='jumped' && at('question2');
+            if(bridge.selectResponse(list.ticket,1)!=='jumped' || !at('question2')) return false;
+            target('question4').innerHTML='<div data-user-message-bubble><img alt="Photo"></div><button>Edit</button>';
+            const attachments=bridge.responseList();
+            return attachments.items[0].preview==='' && attachments.items[0].hasAttachment===true;
             """) as? Bool) == true, "Previous sent message jumps to actual user starts, skips assistant messages, stops and resets")
         try require((try js(web, """
             const bridge = window.__chatWrapper;
