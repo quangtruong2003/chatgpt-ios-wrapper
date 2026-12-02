@@ -302,7 +302,7 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   const hiddenReply=mockReply('hidden',1600,transcript,false,true);
   const unrelated=mockReply('secondary',500,secondary,true);
   let replies=[oldest,middle,duplicate,latest,hiddenReply,unrelated];
-  sandbox.document.querySelectorAll=sel=>sel===turnSelector+','+roleSelector?replies:[];
+  sandbox.document.querySelectorAll=sel=>sel.includes(turnSelector)&&sel.includes(roleSelector)?replies:[];
   sandbox.document.scrollingElement=root;
   sandbox.getComputedStyle=()=>({overflowY:'auto',visibility:'visible',scrollPaddingTop:'12px'});
   assert.equal(bridge.previousResponse(),'jumped');
@@ -336,6 +336,35 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   emit('pointerdown',main);
   assert.equal(bridge.previousResponse(),'jumped');
   assert.equal(transcript.scrollTop,2288);
+  // The current Chat/Work timeline uses only search-unit keys and
+  // column-reverse. No legacy role or conversation-turn test ID exists.
+  const reverse=scrollerFor(3000,400);
+  reverse.scrollTop=0;
+  reverse.getAttribute=attr=>attr==='data-app-action-timeline-scroll'?'':null;
+  sandbox.getComputedStyle=node=>({overflowY:'auto',visibility:'visible',scrollPaddingTop:'12px',
+    flexDirection:node===reverse?'column-reverse':'column'});
+  const modern=(id,y,attribute)=>{
+    const node=mockReply(id,y,reverse);
+    node.closest=selector=>selector.includes('[hidden]')?null:
+      selector.includes(attribute+'$=')?node:null;
+    node.getAttribute=attr=>attr===attribute?id+':0:assistant':null;
+    return node;
+  };
+  const modernOld=modern('old',-2200,'data-content-search-unit-key');
+  const modernMiddle=modern('middle',-1400,'data-chatgpt-search-unit-key');
+  const modernLatest=modern('new',-450,'data-content-search-unit-key');
+  replies=[modernLatest,modernMiddle,modernOld]; // DOM order can be reversed
+  assert.equal(bridge.previousResponse(),'jumped');
+  assert.equal(reverse.scrollTop,-462,'reverse newest uses negative coordinate');
+  assert.equal(bridge.previousResponse(),'jumped');
+  assert.equal(reverse.scrollTop,-1412);
+  assert.equal(bridge.previousResponse(),'jumped');
+  assert.equal(reverse.scrollTop,-2212);
+  assert.equal(bridge.previousResponse(),'at-start');
+  reverse.scrollTop=0;
+  emit('pointerdown',main);
+  assert.equal(bridge.previousResponse(),'jumped');
+  assert.equal(reverse.scrollTop,-462);
   replies=[];
   assert.equal(bridge.previousResponse(),'not-found','empty chat is reported');
   delete sandbox.document.querySelectorAll;

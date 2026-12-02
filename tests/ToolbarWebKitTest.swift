@@ -332,6 +332,37 @@ struct ToolbarWebKitTest {
             panel.scrollTo({top:panel.scrollHeight,behavior:'instant'});
             return bridge.previousResponse() === 'jumped' && at('answer4');
             """) as? Bool) == true, "Previous response jumps to actual assistant starts, skips user messages, stops and resets")
+        try require((try js(web, """
+            const bridge = window.__chatWrapper;
+            document.querySelector('main:not([hidden])').remove();
+            const panel = document.createElement('div');
+            panel.setAttribute('data-swipable-detail-body','');
+            panel.style.cssText='height:280px;overflow-y:auto;scroll-behavior:smooth;';
+            const transcript=document.createElement('ol');
+            transcript.setAttribute('data-conversation-transcript','');
+            transcript.style.cssText='margin:0;padding:0;list-style:none';
+            for(let i=1;i<=3;i++){
+              for(const role of ['user','assistant']){
+                const item=document.createElement('li');
+                item.dataset.messageRole=role;
+                item.id=role+i;
+                item.style.height='450px';
+                const heading=document.createElement('h4');
+                heading.setAttribute('data-message-attribution','');
+                heading.textContent=role;
+                item.append(heading);
+                transcript.append(item);
+              }
+            }
+            const tail=document.createElement('div');tail.style.height='350px';
+            panel.append(transcript,tail);document.body.append(panel);
+            const at=id=>Math.abs(document.getElementById(id).getBoundingClientRect().top-panel.getBoundingClientRect().top-12)<=2;
+            panel.scrollTo({top:panel.scrollHeight,behavior:'instant'});
+            if(bridge.previousResponse()!=='jumped'||!at('assistant3'))return false;
+            if(bridge.previousResponse()!=='jumped'||!at('assistant2'))return false;
+            if(bridge.previousResponse()!=='jumped'||!at('assistant1'))return false;
+            return bridge.previousResponse()==='at-start';
+            """) as? Bool) == true, "New semantic transcript list without legacy assistant markers")
         delegate.finished=false
         web.goBack()
         try wait("back navigation") { delegate.finished }

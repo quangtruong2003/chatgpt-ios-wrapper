@@ -1848,17 +1848,17 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard !started else { return }
         started = true
         if ProcessInfo.processInfo.arguments.contains("--response-navigation-ui-test") {
-            let fixture = """
-            <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-            <style>
-            html,body{margin:0;height:100%;overflow:hidden;font:18px -apple-system}
-            #status{position:fixed;top:0;left:0;right:0;height:44px;line-height:44px;background:white;color:black;z-index:5;text-align:center}
-            #transcript{position:absolute;inset:44px 0 0;overflow-y:auto;scroll-behavior:smooth;scroll-padding-top:12px}
-            article{height:850px;padding:0 16px;box-sizing:border-box}
-            </style></head><body>
-            <div id="status">Preparing response fixture</div>
-            <main hidden><div data-message-author-role="assistant">Hidden reply</div></main>
-            <main><div id="transcript">
+            let modern = ProcessInfo.processInfo.arguments.contains("--response-navigation-modern")
+            let turns = modern ? """
+            <div class="timeline-content">
+            <div class="turn" data-turn-key="q1"><div data-content-search-unit-key="q1:0:user">Question one</div></div>
+            <div class="turn" data-turn-key="a1"><div data-content-search-turn-key="a1"><div data-content-search-unit-key="a1:0:assistant"><h4 data-conversation-role="assistant" class="sr">ChatGPT said</h4>First response</div></div></div>
+            <div class="turn" data-turn-key="q2"><div data-chatgpt-search-unit-key="q2:0:user">Question two</div></div>
+            <div class="turn" data-turn-key="a2"><div data-chatgpt-search-unit-key="a2:0:assistant">Second response</div><div data-chatgpt-search-unit-key="a2:1:assistant">Second response continuation</div></div>
+            <div class="turn" data-turn-key="q3"><div data-user-message-bubble="true">Question three</div></div>
+            <div class="turn" data-turn-key="a3"><h4 data-conversation-role="assistant" class="sr">ChatGPT said</h4><div data-chatgpt-search-message-ids="a3">Third response</div></div>
+            <div style="height:200px"></div></div>
+            """ : """
             <article data-turn="user">Question one</article>
             <article data-turn="assistant" data-turn-id="a1"><div data-message-author-role="assistant">First response</div></article>
             <article data-turn="user">Question two</article>
@@ -1866,20 +1866,41 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             <article data-turn="user">Question three</article>
             <article data-turn="assistant" data-turn-id="a3">Third response</article>
             <div style="height:200px"></div>
+            """
+            let fixture = """
+            <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+            <style>
+            html,body{margin:0;height:100%;overflow:hidden;font:18px -apple-system}
+            #status{position:fixed;top:0;left:0;right:0;height:44px;line-height:44px;background:white;color:black;z-index:5;text-align:center}
+            #transcript{position:absolute;inset:44px 0 0;overflow-y:auto;scroll-behavior:smooth;scroll-padding-top:12px}
+            article,.turn{height:850px;padding:0 16px;box-sizing:border-box}
+            .timeline-content{flex:none;width:100%}
+            .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+            </style></head><body>
+            <div id="status">Preparing response fixture</div>
+            <main hidden><div data-message-author-role="assistant">Hidden reply</div></main>
+            <main><div id="transcript">
+            \(turns)
             </div></main>
             <script>
             const panel=document.getElementById('transcript');
+            const modern=\(modern ? "true" : "false");
+            if(modern){
+              panel.setAttribute('data-app-action-timeline-scroll','');
+              panel.style.display='flex';
+              panel.style.flexDirection='column-reverse';
+            }
             const report=()=>{
-              let status=panel.scrollHeight-panel.clientHeight-panel.scrollTop<=3?'At bottom':'Between responses';
+              let status=(modern ? Math.abs(panel.scrollTop)<=3 : panel.scrollHeight-panel.clientHeight-panel.scrollTop<=3)?'At bottom':'Between responses';
               for (const [id,name] of [['a1','First response start'],['a2','Second response start'],['a3','Third response start']]){
-                const node=document.querySelector('[data-turn-id="'+id+'"]');
+                const node=document.querySelector('[data-turn-id="'+id+'"],[data-turn-key="'+id+'"]');
                 if(Math.abs(node.getBoundingClientRect().top-panel.getBoundingClientRect().top-12)<=3) status=name;
               }
               document.getElementById('status').textContent=status;
             };
             panel.addEventListener('scroll',report,{passive:true});
             window.addEventListener('load',()=>requestAnimationFrame(()=>{
-              panel.scrollTo({top:panel.scrollHeight,behavior:'instant'});report()
+              panel.scrollTo({top:modern?0:panel.scrollHeight,behavior:'instant'});report()
             }));
             </script></body></html>
             """
@@ -3383,6 +3404,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       }, {passive:true, capture:true});
       const find = () => {
         if (scrollPath === location.pathname && scroller?.isConnected && scroller.scrollHeight > scroller.clientHeight + 1) return scroller;
+        const timeline = Array.from(document.querySelectorAll('[data-app-action-timeline-scroll],[data-swipable-detail-body]')).find(n =>
+          n.clientHeight > 80 && n.scrollHeight > n.clientHeight+1 &&
+          !n.closest('[hidden],[inert],[aria-hidden="true"]') &&
+          /^(auto|scroll|overlay)$/.test(getComputedStyle(n).overflowY));
+        if (timeline) { scroller=timeline; scrollPath=location.pathname; return timeline; }
         const root = document.querySelector('main,[role=main]');
         if (!root) return document.scrollingElement;
         if (root.scrollHeight > root.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(root).overflowY)) return root;
@@ -3669,29 +3695,57 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if((hasText && textOK) || (hasFiles && fileOK)) return 'partial';
         return hasFiles ? 'files-rejected' : 'no-editor';
       };
-      // On demand only. Prefer semantic turn wrappers: the inner role marker
-      // can be unlaid out by content-visibility while the outer turn is valid.
+      // ChatGPT has both conventional and reversed timeline containers.
+      // In column-reverse, scrollTop is zero at the bottom and negative above.
+      const responseScrollBounds = el => {
+        const extent = Math.max(0, el.scrollHeight-el.clientHeight);
+        const reversed = getComputedStyle(el).flexDirection === 'column-reverse';
+        return {min:reversed ? -extent : 0,max:reversed ? 0 : extent};
+      };
+      // On demand only. Recognize all documented transcript variants.
       const previousResponse = () => {
         const route = composerRouteKey();
         const roleSelector = '[data-message-author-role="assistant"]';
         const turnSelector = '[data-turn="assistant"]';
+        const unitSelector = '[data-content-search-unit-key$=":assistant"],[data-chatgpt-search-unit-key$=":assistant"]';
+        const messageSelector = '[data-message-role="assistant"]';
+        const headingSelector = '[data-conversation-role="assistant"]';
+        const bodySelector = '[data-assistant-markdown],[data-markdown-text-style="assistant-message"]';
         const wrapperSelector = '[data-testid="conversation-turn"],[data-testid^="conversation-turn-"],[data-turn-id]';
+        const userSelector = '[data-content-search-unit-key$=":user"],[data-chatgpt-search-unit-key$=":user"],[data-message-role="user"],[data-message-author-role="user"],[data-turn="user"],[data-conversation-role="user"],[data-user-message-bubble]';
+        const markerSelector = [turnSelector,roleSelector,unitSelector,messageSelector,headingSelector,bodySelector].join(',');
         const root = document.scrollingElement;
         const isVisible = node => node.isConnected !== false &&
           !node.closest('[hidden],[inert],[aria-hidden="true"]') &&
           node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
         const anchors = [];
         const seen = new Set();
-        for (const marker of document.querySelectorAll(turnSelector+','+roleSelector)) {
+        for (const marker of document.querySelectorAll(markerSelector)) {
           if (marker.closest('[hidden],[inert],[aria-hidden="true"]')) continue;
-          // A semantic turn owns all of its streamed message parts. If there
-          // is no semantic turn, retain the top-level assistant role marker.
-          const anchor = marker.closest(turnSelector) || marker.closest(wrapperSelector) ||
-            marker.parentElement?.closest(roleSelector) || marker;
-          if (seen.has(anchor) || !isVisible(anchor)) continue;
+          const unit = marker.closest(unitSelector);
+          const modernTurn = marker.closest('[data-content-search-turn-key]') || marker.closest('[data-turn-key]');
+          // Never jump to the user's prompt when a wrapper contains both
+          // roles. Assistant-only wrappers group streamed parts into one turn.
+          const assistantOnlyTurn = modernTurn && !modernTurn.querySelector?.(userSelector) ? modernTurn : null;
+          const semantic = marker.closest(messageSelector) || marker.closest(turnSelector);
+          const anchor = semantic || assistantOnlyTurn || unit || marker.closest(wrapperSelector) ||
+            marker.parentElement?.closest(roleSelector) ||
+            (marker.getAttribute('data-conversation-role') === 'assistant' ? marker.parentElement : marker);
+          if (!anchor || seen.has(anchor) || !isVisible(anchor)) continue;
+          // If a message body or heading also matched inside an already
+          // recognized response, retain only its enclosing response anchor.
+          let nested = false;
+          for (let parent=anchor.parentElement; parent; parent=parent.parentElement) {
+            if (seen.has(parent)) { nested=true; break; }
+          }
+          if (nested) continue;
           seen.add(anchor);
-          const id = anchor.getAttribute('data-turn-id') || marker.getAttribute('data-message-id') ||
-            anchor.getAttribute('data-message-id') || anchor.getAttribute('data-testid') || null;
+          const id = anchor.getAttribute('data-turn-id') || anchor.getAttribute('data-turn-key') ||
+            anchor.getAttribute('data-content-search-turn-key') ||
+            anchor.getAttribute('data-content-search-unit-key') || anchor.getAttribute('data-chatgpt-search-unit-key') ||
+            marker.getAttribute('data-message-id') || anchor.getAttribute('data-message-id') ||
+            anchor.getAttribute('id') ||
+            (anchor.getAttribute('data-testid') !== 'conversation-turn' ? anchor.getAttribute('data-testid') : null) || null;
           anchors.push({node:anchor,id});
         }
         if (!anchors.length) { responseJump = null; return 'not-found'; }
@@ -3699,11 +3753,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         // Group by actual scroll ancestor. A secondary pane/hidden duplicate
         // must not force the entire conversation onto document.scrollingElement.
         const scrollParent = node => {
+          let hiddenFallback = null;
           for (let parent=node.parentElement; parent && parent!==root; parent=parent.parentElement) {
-            if (parent !== document.body && parent.clientHeight > 80 && parent.scrollHeight > parent.clientHeight + 1 &&
-                /^(auto|scroll|overlay|hidden)$/.test(getComputedStyle(parent).overflowY)) return parent;
+            if (parent === document.body || parent.clientHeight <= 80 || parent.scrollHeight <= parent.clientHeight+1) continue;
+            const overflow = getComputedStyle(parent).overflowY;
+            if (/^(auto|scroll|overlay)$/.test(overflow)) return parent;
+            if (!hiddenFallback && overflow === 'hidden') hiddenFallback = parent;
           }
-          return root;
+          return hiddenFallback || root;
         };
         const groups = new Map();
         for (const item of anchors) {
@@ -3717,18 +3774,20 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           // Transcript wins over a sidebar/small panel, including when
           // content is mounted outside the first main in the document.
           const primary = items.some(item=>item.node.closest('main,[role="main"]'));
-          return (primary ? 1000000 : 0) + items.length*1000 + Math.min(el.clientHeight,999);
+          const timeline = el.getAttribute?.('data-app-action-timeline-scroll') != null ||
+            el.getAttribute?.('data-swipable-detail-body') != null;
+          return (timeline ? 2000000 : 0) + (primary ? 1000000 : 0) + items.length*1000 + Math.min(el.clientHeight,999);
         };
         const [el,items] = Array.from(groups).sort((a,b)=>groupScore(b)-groupScore(a))[0];
         const isRoot=el===root;
         const current=el.scrollTop;
-        const maximum=Math.max(0,el.scrollHeight-el.clientHeight);
+        const bounds=responseScrollBounds(el);
         const viewportTop=isRoot ? 0 : el.getBoundingClientRect().top+(el.clientTop||0);
         const inset=Math.max(12,parseFloat(getComputedStyle(el).scrollPaddingTop)||0);
         const candidates=items.map(item=>({...item,y:current+item.node.getBoundingClientRect().top-viewportTop-inset}))
           .filter(item=>Number.isFinite(item.y)).sort((a,b)=>a.y-b.y);
         if (!candidates.length) return 'not-found';
-        const clamp=y=>Math.max(0,Math.min(maximum,y));
+        const clamp=y=>Math.max(bounds.min,Math.min(bounds.max,y));
         const same=(a,b)=>a&&b&&(a.node===b.node || (a.id&&a.id===b.id));
         const newest=candidates[candidates.length-1];
         const previous=responseJump;
@@ -3743,7 +3802,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if (index<0) {
           // From the bottom, read the latest response, even if its start
           // is already on screen. From a manual position, move strictly up.
-          if (maximum-current<=24) index=candidates.length-1;
+          if (bounds.max-current<=24) index=candidates.length-1;
           else {
             for (let k=candidates.length-1;k>=0;k--) {
               if (candidates[k].y<current-2) { index=k; break; }
@@ -3790,7 +3849,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           if (responseJump!==jump || composerRouteKey()!==route || !el.isConnected ||
               !target.node.isConnected) return;
           const start=isRoot ? 0 : el.getBoundingClientRect().top+(el.clientTop||0);
-          const updated=Math.max(0,Math.min(el.scrollHeight-el.clientHeight,
+          const limits=responseScrollBounds(el);
+          const updated=Math.max(limits.min,Math.min(limits.max,
             el.scrollTop+target.node.getBoundingClientRect().top-start-inset));
           if (Math.abs(el.scrollTop-updated)>3) move(updated);
         });
@@ -3807,7 +3867,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           responseJump = null;
           const el = find();
           if (!el) return false;
-          const top = edge === 'top' ? 0 : Math.max(0, el.scrollHeight - el.clientHeight);
+          const bounds = responseScrollBounds(el);
+          const top = edge === 'top' ? bounds.min : bounds.max;
           if (typeof el.scrollTo === 'function') {
             try { el.scrollTo({top, behavior: 'smooth'}); return true; } catch (_) {}
           }

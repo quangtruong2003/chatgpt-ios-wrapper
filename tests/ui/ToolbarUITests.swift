@@ -176,9 +176,18 @@ final class ToolbarUITests: XCTestCase {
     }
 
     func testPreviousResponseJumpsImmediatelyThroughNativeToolbar() throws {
+        try checkResponseNavigation(modern: false)
+    }
+
+    func testPreviousResponseJumpsInModernReversedTimeline() throws {
+        try checkResponseNavigation(modern: true)
+    }
+
+    private func checkResponseNavigation(modern: Bool) throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--toolbar-ui-test", "--response-navigation-ui-test", "-AppleLanguages", "(en)"]
+        if modern { app.launchArguments.append("--response-navigation-modern") }
         app.launch()
         requireFixture("At bottom", in: app, timeout: 90)
         let jump = app.buttons["toolbar.previousResponse"]
