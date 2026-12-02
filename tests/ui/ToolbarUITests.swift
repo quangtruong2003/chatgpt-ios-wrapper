@@ -4,9 +4,17 @@ final class ToolbarUITests: XCTestCase {
     // A busy macOS runner can launch the WebKit process slowly. Wait for the
     // actual fixture, not a fixed sleep. On failure retain the screen and UI tree.
     private func requireFixture(_ text: String, in app: XCUIApplication,
+                                timeout: TimeInterval = 60,
                                 file: StaticString = #filePath, line: UInt = #line) {
         let marker = app.webViews.staticTexts[text]
-        guard !marker.waitForExistence(timeout: 30) else { return }
+        // The first WebContent process on a clean CI simulator can take over
+        // 20 seconds to launch, before loading the fixture or publishing AX.
+        // Wait for the real expected page; this exits immediately on success.
+        let started = ProcessInfo.processInfo.systemUptime
+        if marker.waitForExistence(timeout: timeout) {
+            print("Fixture ready: \(text), \(Int((ProcessInfo.processInfo.systemUptime - started) * 1000)) ms")
+            return
+        }
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "Fixture startup failure"
         screenshot.lifetime = .keepAlways
@@ -445,7 +453,7 @@ final class ToolbarUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--toolbar-ui-test", "--navigation-ui-test"]
         app.launch()
-        requireFixture("Page one", in: app)
+        requireFixture("Page one", in: app, timeout: 90)
         let toggle = app.buttons["toolbar.toggle"]
         let back = app.buttons["toolbar.back"]
         let forward = app.buttons["toolbar.forward"]
