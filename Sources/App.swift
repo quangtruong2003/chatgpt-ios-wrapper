@@ -359,6 +359,7 @@ struct WebContainer: UIViewRepresentable {
         surface.openHome = { [weak browser] in browser?.openHome() }
         surface.openTemporaryChat = { [weak browser] in browser?.openTemporaryChat() }
         surface.scrollToEdge = { [weak browser] edge in browser?.scrollConversation(to: edge) }
+        surface.openResponseList = { [weak browser] in browser?.openResponseList() }
         surface.copyChatLink = { [weak browser] in browser?.copyCurrentChatLink() }
         surface.openSettings = { [weak browser] in browser?.openSettings() }
         surface.dockedModeChanged = { [weak browser] docked in browser?.syncDockedModeFromControl(docked) }
@@ -391,6 +392,73 @@ struct WebContainer: UIViewRepresentable {
     func updateUIView(_ surface: BrowserSurfaceView, context: Context) {
         surface.applyConfiguration(toolbarSettings)
         surface.updateAvailability(canBack: canBack, canForward: canForward, capturing: capturing, pasting: pasting)
+    }
+}
+
+private struct ResponseListEntry {
+    let index: Int
+    let preview: String
+}
+
+@MainActor
+private final class ResponseListController: UITableViewController {
+    private let entries: [ResponseListEntry]
+    private let choose: (Int) -> Void
+    private var selected = false
+    private let clear: () -> Void
+
+    init(entries: [ResponseListEntry], choose: @escaping (Int) -> Void, clear: @escaping () -> Void) {
+        self.entries = entries
+        self.choose = choose
+        self.clear = clear
+        super.init(style: .insetGrouped)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = NSLocalizedString("Response list", comment: "")
+        tableView.accessibilityIdentifier = "responses.list"
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 72
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if !selected && (isBeingDismissed || navigationController?.isBeingDismissed == true || view.window == nil) {
+            clear()
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        entries.count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let entry = entries[indexPath.row]
+        let cell = tableView.dequeueReusableCell(withIdentifier: "response") ??
+            UITableViewCell(style: .default, reuseIdentifier: "response")
+        var content = UIListContentConfiguration.subtitleCell()
+        content.text = entry.preview.isEmpty ? NSLocalizedString("Response", comment: "") : entry.preview
+        content.textProperties.numberOfLines = 3
+        content.secondaryText = "\(NSLocalizedString("Response", comment: "")) \(entry.index + 1)"
+        content.secondaryTextProperties.color = .secondaryLabel
+        cell.contentConfiguration = content
+        cell.accessoryType = .disclosureIndicator
+        cell.accessibilityIdentifier = "responses.item.\(entry.index)"
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        guard !selected, entries.indices.contains(indexPath.row) else { return }
+        selected = true
+        let index = entries[indexPath.row].index
+        let action = choose
+        action(index)
+        dismiss(animated: true)
     }
 }
 
@@ -890,6 +958,52 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             }
         } else {
             webView.evaluateJavaScript("window.__chatWrapper?.scrollToEdge?.('\(edge)')", completionHandler: nil)
+        }
+    }
+
+    func openResponseList() {
+        guard status.failure == nil, !terminated, interaction.isIdle,
+              let route = webView.url, Self.internalURL(route),
+              let root = presenter(), root.presentedViewController == nil else { return }
+        let revision = navigationRevision
+        webView.evaluateJavaScript("window.__chatWrapper?.responseList?.()") { [weak self, weak root] result, error in
+            guard let self, let root, self.navigationRevision == revision,
+                  self.webView.url == route, self.interaction.isIdle,
+                  root.viewIfLoaded?.window != nil, root.presentedViewController == nil,
+                  !root.isBeingDismissed else { return }
+            guard error == nil, let payload = result as? [String: Any],
+                  let ticket = payload["ticket"] as? String,
+                  let items = payload["items"] as? [[String: Any]], !items.isEmpty else {
+                self.showNotice("Unable to locate a response. Please try again.", kind: .warning)
+                return
+            }
+            let entries = items.compactMap { item -> ResponseListEntry? in
+                guard let index = item["index"] as? Int, let preview = item["preview"] as? String else { return nil }
+                return ResponseListEntry(index: index, preview: String(preview.prefix(180)))
+            }
+            guard !entries.isEmpty else { return }
+            let picker = ResponseListController(entries: entries, choose: { [weak self] index in
+                guard let self, self.navigationRevision == revision, self.webView.url == route else { return }
+                self.webView.callAsyncJavaScript(
+                    "return window.__chatWrapper?.selectResponse?.(ticket,index)",
+                    arguments: ["ticket": ticket, "index": index], in: nil, in: .page
+                ) { [weak self] result in
+                    guard let self, self.navigationRevision == revision else { return }
+                    if case .success(let value) = result, value as? String == "jumped" { return }
+                    self.showNotice("Unable to locate a response. Please try again.", kind: .warning)
+                }
+            }, clear: { [weak self] in
+                guard let self, self.navigationRevision == revision, self.webView.url == route else { return }
+                self.webView.callAsyncJavaScript("return window.__chatWrapper?.clearResponseList?.(ticket)",
+                    arguments: ["ticket": ticket], in: nil, in: .page, completionHandler: nil)
+            })
+            let nav = UINavigationController(rootViewController: picker)
+            nav.modalPresentationStyle = .pageSheet
+            if let sheet = nav.sheetPresentationController {
+                sheet.detents = [.medium(), .large()]
+                sheet.prefersGrabberVisible = true
+            }
+            root.present(nav, animated: true)
         }
     }
 
@@ -3703,16 +3817,16 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         return {min:reversed ? -extent : 0,max:reversed ? 0 : extent};
       };
       // On demand only. Recognize all documented transcript variants.
-      const previousResponse = () => {
+      const resolveResponses = () => {
         const route = composerRouteKey();
         const roleSelector = '[data-message-author-role="assistant"]';
         const turnSelector = '[data-turn="assistant"]';
         const unitSelector = '[data-content-search-unit-key$=":assistant"],[data-chatgpt-search-unit-key$=":assistant"]';
-        const messageSelector = '[data-message-role="assistant"]';
+        const messageSelector = '[data-message-role="assistant"],[data-message-author="assistant"]';
         const headingSelector = '[data-conversation-role="assistant"]';
         const bodySelector = '[data-assistant-markdown],[data-markdown-text-style="assistant-message"]';
         const wrapperSelector = '[data-testid="conversation-turn"],[data-testid^="conversation-turn-"],[data-turn-id]';
-        const userSelector = '[data-content-search-unit-key$=":user"],[data-chatgpt-search-unit-key$=":user"],[data-message-role="user"],[data-message-author-role="user"],[data-turn="user"],[data-conversation-role="user"],[data-user-message-bubble]';
+        const userSelector = '[data-content-search-unit-key$=":user"],[data-chatgpt-search-unit-key$=":user"],[data-message-role="user"],[data-message-author="user"],[data-message-author-role="user"],[data-turn="user"],[data-conversation-role="user"],[data-user-message-bubble]';
         const markerSelector = [turnSelector,roleSelector,unitSelector,messageSelector,headingSelector,bodySelector].join(',');
         const root = document.scrollingElement;
         const isVisible = node => node.isConnected !== false &&
@@ -3721,7 +3835,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         const anchors = [];
         const seen = new Set();
         for (const marker of document.querySelectorAll(markerSelector)) {
-          if (marker.closest('[hidden],[inert],[aria-hidden="true"]')) continue;
+          if (marker.closest('[hidden],[inert],[aria-hidden="true"]') || marker.closest(userSelector)) continue;
           const unit = marker.closest(unitSelector);
           const modernTurn = marker.closest('[data-content-search-turn-key]') || marker.closest('[data-turn-key]');
           // Never jump to the user's prompt when a wrapper contains both
@@ -3748,7 +3862,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             (anchor.getAttribute('data-testid') !== 'conversation-turn' ? anchor.getAttribute('data-testid') : null) || null;
           anchors.push({node:anchor,id});
         }
-        if (!anchors.length) { responseJump = null; return 'not-found'; }
+        if (!anchors.length) return {error:'not-found'};
 
         // Group by actual scroll ancestor. A secondary pane/hidden duplicate
         // must not force the entire conversation onto document.scrollingElement.
@@ -3765,11 +3879,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         const groups = new Map();
         for (const item of anchors) {
           const el=scrollParent(item.node);
-          if (!el || el.scrollHeight <= el.clientHeight+1) continue;
+          if (!el) continue;
           if (!groups.has(el)) groups.set(el,[]);
           groups.get(el).push(item);
         }
-        if (!groups.size) { responseJump = null; return 'at-start'; }
+        if (!groups.size) return {error:'not-found'};
         const groupScore = ([el,items]) => {
           // Transcript wins over a sidebar/small panel, including when
           // content is mounted outside the first main in the document.
@@ -3786,14 +3900,47 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         const inset=Math.max(12,parseFloat(getComputedStyle(el).scrollPaddingTop)||0);
         const candidates=items.map(item=>({...item,y:current+item.node.getBoundingClientRect().top-viewportTop-inset}))
           .filter(item=>Number.isFinite(item.y)).sort((a,b)=>a.y-b.y);
-        if (!candidates.length) return 'not-found';
+        if (!candidates.length) return {error:'not-found'};
+        return {route,el,isRoot,current,bounds,inset,candidates};
+      };
+      const sameResponse=(a,b)=>a&&b&&(a.node===b.node || (a.id&&a.id===b.id));
+      let responseListSnapshot=null, responseListGeneration=0;
+      const responseList = () => {
+        const resolved=resolveResponses();
+        if (resolved.error) { responseListSnapshot=null; return {ticket:'',items:[]}; }
+        const {route,el,candidates}=resolved;
+        const ticket=String(++responseListGeneration);
+        // Only DOM identity and short plain-text previews, scoped to this page.
+        responseListSnapshot={ticket,route,el,items:candidates};
+        return {ticket,items:candidates.map((item,index)=>{
+          const text=(item.node.textContent||'').trim().replace(/\\s+/g,' ');
+          return {index,preview:text.slice(0,180)};
+        }).reverse()};
+      };
+      const clearResponseList = ticket => {
+        if (responseListSnapshot?.ticket===ticket) responseListSnapshot=null;
+        return true;
+      };
+      const selectResponse = (ticket,index) => {
+        const snapshot=responseListSnapshot;
+        if (!snapshot || snapshot.ticket!==ticket || snapshot.route!==composerRouteKey() ||
+            !Number.isInteger(index) || !snapshot.items[index]) return 'not-found';
+        responseListSnapshot=null;
+        const resolved=resolveResponses();
+        if (resolved.error || resolved.el!==snapshot.el) return 'not-found';
+        const target=resolved.candidates.find(item=>sameResponse(item,snapshot.items[index]));
+        return target ? jumpToResponse(resolved,target) : 'not-found';
+      };
+      const previousResponse = () => {
+        const resolved=resolveResponses();
+        if (resolved.error) { responseJump=null; return resolved.error; }
+        const {route,el,current,bounds,candidates}=resolved;
         const clamp=y=>Math.max(bounds.min,Math.min(bounds.max,y));
-        const same=(a,b)=>a&&b&&(a.node===b.node || (a.id&&a.id===b.id));
         const newest=candidates[candidates.length-1];
         const previous=responseJump;
         let index=-1;
-        if (previous && previous.route===route && previous.el===el && same(previous.newest,newest)) {
-          const last=candidates.findIndex(item=>same(item,previous.target));
+        if (previous && previous.route===route && previous.el===el && sameResponse(previous.newest,newest)) {
+          const last=candidates.findIndex(item=>sameResponse(item,previous.target));
           if (last>=0 && Math.abs(current-clamp(candidates[last].y))<=24) {
             index=last-1;
             if (index<0) return 'at-start';
@@ -3810,8 +3957,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           }
         }
         if (index<0) { responseJump=null; return 'at-start'; }
-        const target=candidates[index];
-        const top=clamp(target.y);
+        return jumpToResponse(resolved,candidates[index]);
+      };
+      const jumpToResponse = (resolved,target) => {
+        const {route,el,isRoot,bounds,inset,candidates}=resolved;
+        const newest=candidates[candidates.length-1];
+        const top=Math.max(bounds.min,Math.min(bounds.max,target.y));
         touchedPath=location.pathname;
         pendingScrollRestore=null;
         const jump={route,el,newest,target};
@@ -3860,6 +4011,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       window.__chatWrapper = {
         pasteText,
         previousResponse,
+        responseList,
+        selectResponse,
+        clearResponseList,
         pasteClipboard,
         position: scrollPosition,
         scrollSnapshot,

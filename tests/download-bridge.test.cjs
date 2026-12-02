@@ -346,7 +346,7 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   const modern=(id,y,attribute)=>{
     const node=mockReply(id,y,reverse);
     node.closest=selector=>selector.includes('[hidden]')?null:
-      selector.includes(attribute+'$=')?node:null;
+      selector.includes('['+attribute+'$=":assistant"]')?node:null;
     node.getAttribute=attr=>attr===attribute?id+':0:assistant':null;
     return node;
   };
@@ -365,8 +365,22 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   emit('pointerdown',main);
   assert.equal(bridge.previousResponse(),'jumped');
   assert.equal(reverse.scrollTop,-462);
+  modernOld.textContent='Old answer';
+  modernMiddle.textContent='Middle answer';
+  modernLatest.textContent='Latest answer';
+  const list=bridge.responseList();
+  assert.deepEqual(Array.from(list.items,x=>x.index),[2,1,0]);
+  assert.deepEqual(Array.from(list.items,x=>x.preview),['Latest answer','Middle answer','Old answer']);
+  reverse.scrollTop=0;
+  assert.equal(bridge.selectResponse(list.ticket,1),'jumped');
+  assert.equal(reverse.scrollTop,-1412,'list selection jumps straight to middle');
+  assert.equal(bridge.selectResponse(list.ticket,0),'not-found','ticket is one-shot');
+  const stale=bridge.responseList();
+  sandbox.location.pathname='/c/different-chat';
+  assert.equal(bridge.selectResponse(stale.ticket,0),'not-found','stale selection cannot scroll another chat');
   replies=[];
   assert.equal(bridge.previousResponse(),'not-found','empty chat is reported');
+  assert.equal(bridge.responseList().items.length,0);
   delete sandbox.document.querySelectorAll;
 
   // OAuth / SSO authorize endpoints must stay inside WKWebView, while non-auth pages on the same domains open externally.

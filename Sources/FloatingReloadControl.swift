@@ -18,6 +18,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     var openHome: () -> Void = {}
     var openTemporaryChat: () -> Void = {}
     var scrollToEdge: (String) -> Void = { _ in }
+    var openResponseList: () -> Void = {}
     var copyChatLink: () -> Void = {}
     var openSettings: () -> Void = {}
     var dockedModeChanged: (Bool) -> Void = { _ in }
@@ -345,6 +346,17 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         case .previousResponse:
             btn = makeButton(symbol: action.symbolName, label: action.localizedTitle,
                              identifier: action.accessibilityIdentifier) { [weak self] in self?.scrollToEdge("previousResponse") }
+            let hold = UILongPressGestureRecognizer(target: self, action: #selector(responseListHold(_:)))
+            hold.minimumPressDuration = 0.28
+            hold.allowableMovement = 12
+            hold.cancelsTouchesInView = true
+            btn.addGestureRecognizer(hold)
+            panGesture?.require(toFail: hold)
+            btn.accessibilityHint = NSLocalizedString("Hold to choose a response", comment: "")
+            btn.accessibilityCustomActions = [
+                UIAccessibilityCustomAction(name: NSLocalizedString("Response list", comment: ""),
+                                            target: self, selector: #selector(accessibilityResponseList(_:)))
+            ]
         case .findOnPage:
             btn = makeButton(symbol: action.symbolName, label: action.localizedTitle,
                              identifier: action.accessibilityIdentifier) { [weak self] in self?.findOnPage() }
@@ -896,6 +908,20 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     // One continuous touch: press to open, slide into a row, release to paste.
     // The original button's touch-up is cancelled by the long press recognizer.
+    @objc private func responseListHold(_ recognizer: UILongPressGestureRecognizer) {
+        guard recognizer.state == .began else { return }
+        _ = accessibilityResponseList(nil)
+    }
+
+    @objc private func accessibilityResponseList(_ action: UIAccessibilityCustomAction?) -> Bool {
+        guard stylePicker == nil, dragOrigin == nil, !cameraHolding, cameraPreview == nil,
+              !clipboardHolding, clipboardPicker == nil,
+              availability?.capturing != true, availability?.pasting != true else { return false }
+        triggerFeedback()
+        openResponseList()
+        return true
+    }
+
     @objc private func clipboardHold(_ recognizer: UILongPressGestureRecognizer) {
         switch recognizer.state {
         case .began:

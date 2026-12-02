@@ -204,6 +204,16 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["At bottom"].waitForExistence(timeout: 5))
         jump.tap()
         XCTAssertTrue(app.webViews.staticTexts["Third response start"].waitForExistence(timeout: 3))
+        jump.press(forDuration: 0.5)
+        let list = app.navigationBars["Response list"]
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        let second = app.cells["responses.item.1"]
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        second.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Second response start"].waitForExistence(timeout: 5))
+        XCTAssertFalse(list.exists)
+        jump.tap()
+        XCTAssertTrue(app.webViews.staticTexts["First response start"].waitForExistence(timeout: 3))
     }
 
     func testToolbarSettingsCustomizationAndNativeUpdateAlert() throws {
