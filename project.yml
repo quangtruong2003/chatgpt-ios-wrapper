@@ -35,8 +35,8 @@ targets:
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED: NO
-        MARKETING_VERSION: "1.10.8"
-        CURRENT_PROJECT_VERSION: "40"
+        MARKETING_VERSION: "1.10.9"
+        CURRENT_PROJECT_VERSION: "41"
 
   ToolbarUITests:
     type: bundle.ui-testing

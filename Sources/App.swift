@@ -3053,12 +3053,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           if (r.type === 'childList' &&
               !Array.prototype.some.call(r.addedNodes, n => n.nodeType === 1) &&
               !Array.prototype.some.call(r.removedNodes, n => n.nodeType === 1)) continue;
+          if (target?.closest?.('[data-message-author-role],[data-testid^="conversation-turn-"],[data-message-role],[data-message-author],[data-turn],[data-turn-key],[data-content-search-turn-key],[data-content-search-unit-key],[data-chatgpt-search-unit-key],[data-conversation-transcript]') && !target.closest?.('['+marker+']')) continue;
           if (r.type === 'attributes') {
             if (target?.matches?.(query) || target?.closest?.('form,[data-testid="composer"]') || matches(target)) return true;
             continue;
           }
           if (target?.closest?.('form,[data-testid="composer"],['+marker+']')) return true;
-          if (target?.closest?.('[data-message-author-role],[data-testid^="conversation-turn-"]')) continue;
           for (const n of r.addedNodes) if (matches(n)) return true;
           for (const n of r.removedNodes) if (matches(n)) return true;
         }
@@ -3091,7 +3091,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       const selector = '#prompt-textarea,textarea[name="prompt"],[data-testid="composer"] [contenteditable="true"],[data-testid="composer"] textarea';
       const fallback = 'form .ProseMirror[contenteditable="true"],form [contenteditable="true"][role="textbox"]';
       const query = selector + ',' + fallback;
-      let active = false, frame = 0, last = '', owner = null, mutations = null, sizes = null;
+      let active = false, frame = 0, last = '', owner = null, editorNode = null, mutations = null, sizes = null;
+      let needsDiscovery = true;
+      const transcriptSelector = '[data-message-author-role],[data-testid^="conversation-turn-"],[data-message-role],[data-message-author],[data-turn],[data-turn-key],[data-content-search-turn-key],[data-content-search-unit-key],[data-chatgpt-search-unit-key],[data-conversation-transcript]';
       const findOwner = editor => {
         const form = editor.closest('form,[data-testid="composer"]');
         for (let node = editor.parentElement; node; node = node.parentElement) {
@@ -3110,18 +3112,34 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if (viewport && (Math.abs(viewport.scale - 1) > 0.02 ||
             Math.abs(viewport.offsetTop) > 1 || Math.abs(viewport.offsetLeft) > 1)) return;
         const vw = viewport?.width || innerWidth, vh = viewport?.height || innerHeight;
-        const candidates = q => Array.from(document.querySelectorAll(q)).filter(editor =>
-          !editor.closest('[hidden],[inert],[aria-hidden="true"],[data-native-composer-hidden],[data-message-author-role],[data-testid^="conversation-turn-"]') &&
-          editor.getClientRects().length > 0);
-        const primary = candidates(selector);
-        const editors = primary.length ? primary : candidates(fallback);
-        let next = null, rect = null;
-        for (const editor of editors) {
-          const candidate = findOwner(editor), r = candidate.getBoundingClientRect();
+        const measure = candidate => {
+          if (!candidate || !candidate.isConnected) return null;
+          const r = candidate.getBoundingClientRect();
           if (r.width <= 0 || r.height <= 0 || r.bottom > vh + 1 ||
-              r.left < -1 || r.right > vw + 1 || vh - r.bottom > 96) continue;
-          if (!rect || r.bottom > rect.bottom) { next = candidate; rect = r; }
+              r.left < -1 || r.right > vw + 1 || vh - r.bottom > 96) return null;
+          return r;
+        };
+        // Keyboard/viewport/ResizeObserver signals usually change geometry,
+        // not editor identity. Reuse the known owner without scanning the DOM.
+        let next = owner, nextEditor = editorNode, rect = null;
+        if (!needsDiscovery && editorNode?.isConnected && owner?.contains(editorNode) &&
+            !editorNode.closest('[hidden],[inert],[aria-hidden="true"],[data-native-composer-hidden]')) {
+          rect = measure(owner);
         }
+        if (!rect) {
+          next = null; nextEditor = null;
+          const candidates = q => Array.from(document.querySelectorAll(q)).filter(editor =>
+            !editor.closest('[hidden],[inert],[aria-hidden="true"],[data-native-composer-hidden],'+transcriptSelector) &&
+            editor.getClientRects().length > 0);
+          const primary = candidates(selector);
+          const editors = primary.length ? primary : candidates(fallback);
+          for (const editor of editors) {
+            const candidate = findOwner(editor), r = measure(candidate);
+            if (r && (!rect || r.bottom > rect.bottom)) { next = candidate; nextEditor = editor; rect = r; }
+          }
+        }
+        needsDiscovery = !rect;
+        editorNode = nextEditor;
         if (owner !== next) {
           if (owner) sizes?.unobserve(owner);
           owner = next;
@@ -3143,7 +3161,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       const schedule = () => { if (active && !frame) frame = requestAnimationFrame(emit); };
       const matches = n => n?.nodeType === 1 && (n.matches(query) || !!n.querySelector(query));
       const relevant = records => {
-        if (owner && !owner.isConnected) return true;
+        if (owner && (!owner.isConnected || !editorNode?.isConnected)) return true;
         for (const r of records) {
           const t = r.target;
           // ResizeObserver already handles changes in the composer's size.
@@ -3151,10 +3169,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           if (r.type === 'childList' &&
               !Array.prototype.some.call(r.addedNodes, n => n.nodeType === 1) &&
               !Array.prototype.some.call(r.removedNodes, n => n.nodeType === 1)) continue;
+          if (t.closest?.(transcriptSelector)) continue;
           if (owner && (owner.contains(t) || t.contains(owner) && r.type === 'attributes')) return true;
-          if (t.closest?.('[data-message-author-role],[data-testid^="conversation-turn-"]')) continue;
           if (r.type === 'attributes') {
-            if (matches(t)) return true;
+            // An ancestor attribute change can affect visibility, but never
+            // search its entire subtree while a valid composer is known.
+            if (t.matches?.(query) || (!owner && matches(t))) return true;
           } else {
             for (const n of r.addedNodes) if (matches(n)) return true;
             for (const n of r.removedNodes) if (matches(n)) return true;
@@ -3164,11 +3184,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       };
       window.__nativeDockGeometry = enabled => {
         enabled = !!enabled;
-        if (enabled === active) { if (enabled) schedule(); return; }
+        if (enabled === active) { if (enabled) { needsDiscovery = true; schedule(); } return; }
         active = enabled;
         if (enabled) {
           sizes = new ResizeObserver(schedule);
-          mutations = new MutationObserver(records => { if (relevant(records)) schedule(); });
+          mutations = new MutationObserver(records => {
+            if (needsDiscovery && frame) return;
+            if (relevant(records)) { needsDiscovery = true; schedule(); }
+          });
           mutations.observe(document, {childList:true,subtree:true,attributes:true,
             attributeFilter:['id','hidden','inert','aria-hidden','data-testid','data-native-composer-hidden']});
           addEventListener('resize', schedule, {passive:true});
@@ -3177,7 +3200,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           schedule();
         } else {
           if (frame) cancelAnimationFrame(frame);
-          frame = 0; last = ''; owner = null;
+          frame = 0; last = ''; owner = null; editorNode = null; needsDiscovery = true;
           sizes?.disconnect(); sizes = null;
           mutations?.disconnect(); mutations = null;
           removeEventListener('resize', schedule);
@@ -3229,6 +3252,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if (!event.isTrusted) return;
         const node = targetElement(event);
         if (!node) return;
+        if (!node.closest(actionSelector) && !node.closest('input,textarea,select,[contenteditable="true"],'+promptSelector)) return;
         if (node.closest(promptSelector) || node.closest('input,textarea,select,[contenteditable="true"]')) {
           suppressFocusUntil = 0;
           return;
@@ -4201,33 +4225,39 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if (!document.body) return;
         document.body.querySelectorAll(selector).forEach(hide);
         const pending = new Set();
-        let scheduled = false;
-        new MutationObserver(records => {
-          // Streaming message text does not need App Store banner detection.
-          // Filter by actual candidate anchors before queuing any layout work.
-          for (const r of records) {
-            // The transcript is never the wrapper's installation banner.
-            if (r.target.closest?.('[data-message-author-role],[data-testid^="conversation-turn-"]')) continue;
-            for (const n of r.addedNodes) {
-              if (!(n instanceof Element)) continue;
-              if (n.matches(selector)) pending.add(n);
-              else if (n.childElementCount && !n.closest('[data-message-author-role],[data-testid^="conversation-turn-"]')) {
-                for (const a of n.querySelectorAll(selector)) {
-                  pending.add(a);
-                  if (pending.size >= 32) break;
-                }
-              }
-              if (pending.size >= 32) break;
-            }
-            if (pending.size >= 32) break;
+        let timer = null, queuedAt = 0;
+        const transcript = '[data-message-author-role],[data-testid^="conversation-turn-"],[data-message-role],[data-message-author],[data-turn],[data-turn-key],[data-content-search-turn-key],[data-content-search-unit-key],[data-chatgpt-search-unit-key],[data-conversation-transcript]';
+        const flush = () => {
+          const now = performance.now();
+          // Give active scroll gestures priority, but bound banner delay.
+          if (now-lastScrollAt < 250 && now-queuedAt < 1800) {
+            timer = setTimeout(flush,300); return;
           }
-          if (!pending.size || scheduled) return;
-          scheduled = true;
-          setTimeout(() => {
-            scheduled = false;
-            for (const n of pending) if (n.isConnected) hide(n);
-            pending.clear();
-          }, 400);
+          timer = null;
+          const roots = Array.from(pending);
+          pending.clear();
+          for (const n of roots) {
+            if (!n.isConnected || n.closest(transcript)) continue;
+            if (n.matches(selector)) hide(n);
+            else if (n.childElementCount) {
+              for (const a of n.querySelectorAll(selector)) if (!a.closest(transcript)) hide(a);
+            }
+          }
+        };
+        new MutationObserver(records => {
+          for (const r of records) {
+            if (r.target.closest?.(transcript)) continue;
+            for (const n of r.addedNodes) {
+              if (!(n instanceof Element) || n.closest(transcript)) continue;
+              if (!n.childElementCount && !n.matches(selector)) continue;
+              if (pending.size >= 32) { pending.clear(); pending.add(document.body); break; }
+              if (!pending.has(document.body)) pending.add(n);
+            }
+            if (pending.has(document.body)) break;
+          }
+          if (!pending.size || timer !== null) return;
+          queuedAt = performance.now();
+          timer = setTimeout(flush,400);
         }).observe(document.body, {childList:true, subtree:true});
       };
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, {once:true});

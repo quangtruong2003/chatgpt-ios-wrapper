@@ -122,3 +122,7 @@ ChatGPT iOS Wrapper là ứng dụng WebView không chính thức cho iPhone/iPa
 ## Feedback
 
 Report reproducible bugs, including the iOS version, device model and reproduction steps, via [GitHub Issues](https://github.com/quangtruong2003/chatgpt-ios-wrapper/issues). Do not include credentials, cookies, session tokens or private conversations.
+
+### Web interaction performance (v1.10.9)
+
+The dock bridge reuses a connected composer owner and only rediscovers it after structural/visibility changes or invalid geometry. Both legacy and modern transcript markers are excluded from wrapper observer work; installation-banner subtree searches are batched and deferred during scrolling (bounded delay). Native hit testing rejects touches outside the toolbar rectangle before allocating a rounded path. No forced refresh-rate limit, global animation suppression, content removal, network blocking or private WebKit API is used. WebKit regression tests verify no document-wide composer scans during modern transcript updates and viewport events. Actual frame pacing, CPU and energy consumption require device profiling; ChatGPT page internals are not controlled by this wrapper.

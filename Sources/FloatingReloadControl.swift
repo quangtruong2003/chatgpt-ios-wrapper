@@ -1316,7 +1316,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             clipboardEnd(nil)
             return self
         }
-        if !panel.isHidden, UIBezierPath(roundedRect: panel.frame,
+        if !panel.isHidden, panel.frame.contains(point),
+           UIBezierPath(roundedRect: panel.frame,
                                         cornerRadius: panel.layer.cornerRadius).contains(point) {
             let local = convert(point, to: panel)
             if let hit = panel.hitTest(local, with: event) { return hit }

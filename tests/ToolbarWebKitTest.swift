@@ -113,6 +113,27 @@ struct ToolbarWebKitTest {
             return !!g && g.x===20 && g.trailingSpace===20 && g.width===g.viewportWidth-40;
             """) as? Bool) == true,"Dock bridge measures composer edges and trailing space")
         try require((try js(web,"""
+            const original=document.querySelectorAll;
+            let scans=0;
+            document.querySelectorAll=function(...args){scans++;return original.apply(this,args);};
+            const turn=document.createElement('div');
+            turn.dataset.turnKey='modern-turn';
+            document.querySelector('main').append(turn);
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            scans=0;
+            for(let i=0;i<100;i++){
+              const p=document.createElement('p');
+              p.textContent='streamed token';
+              turn.append(p);
+              p.setAttribute('aria-hidden','false');
+            }
+            for(let i=0;i<20;i++)window.dispatchEvent(new Event('resize'));
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            document.querySelectorAll=original;
+            turn.remove();
+            return scans===0;
+            """) as? Bool) == true,"Modern transcript streaming and viewport events reuse cached composer without document scans")
+        try require((try js(web,"""
             const count=window.geometryEvents.length;
             const e=document.querySelector('#prompt-textarea');
             e.style.height='90px';
