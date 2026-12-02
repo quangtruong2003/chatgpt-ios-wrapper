@@ -263,10 +263,15 @@ struct ToolbarSettingsScreen: View {
                 }
             } label: {
                 Label(NSLocalizedString("Reset toolbar to defaults", comment: ""), systemImage: "arrow.counterclockwise")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
             }
             .accessibilityIdentifier("settings.reset")
         } header: {
             Text(NSLocalizedString("About & updates", comment: ""))
+        } footer: {
+            Text("ChatGPT Web v\(browser.appVersion)")
+                .padding(.bottom, 24)
         }
     }
 }

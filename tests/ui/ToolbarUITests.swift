@@ -188,7 +188,10 @@ final class ToolbarUITests: XCTestCase {
             let start = container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
             let end = container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
             for _ in 0..<maxDrags {
-                if element.exists && element.isHittable { return }
+                if element.exists && element.isHittable &&
+                    element.frame.midY < container.frame.maxY - 60 {
+                    return
+                }
                 start.press(forDuration: 0.05, thenDragTo: end)
             }
         }
