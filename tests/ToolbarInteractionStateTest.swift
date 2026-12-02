@@ -68,6 +68,41 @@ struct ToolbarInteractionStateTest {
         state.finish(token: photoPaste)
         precondition(state.isIdle)
 
-        print("Native toolbar interaction lifecycle: PASS")
+        // A dismissed/cancelled picker may callback after a new presentation.
+        let oldPicker = UUID()
+        let newPicker = UUID()
+        precondition(state.beginPhotoPicker(token: oldPicker))
+        state.finish(token: oldPicker)
+        precondition(state.beginPhotoPicker(token: newPicker))
+        precondition(!state.transitionPhotoPickerToPaste(pickerToken: oldPicker, pasteToken: UUID()))
+        state.finish(token: oldPicker)
+        precondition(state.current == .photoPicking(newPicker))
+        state.finish(token: newPicker)
+
+        // A cold hold cancelled during graph/preview setup cannot mark a
+        // replacement hold ready, or capture on behalf of that hold.
+        let coldHold = UUID()
+        let replacementHold = UUID()
+        precondition(state.beginCamera(token: coldHold))
+        state.finish(token: coldHold)
+        precondition(state.beginCamera(token: replacementHold))
+        precondition(!state.markCameraReady(token: coldHold))
+        precondition(!state.beginCameraCapture(token: coldHold))
+        precondition(state.markCameraReady(token: replacementHold))
+        state.finish(token: replacementHold)
+
+        final class FakePicker {}
+        var warmCache = PreparedMediaResource<FakePicker>()
+        precondition(!warmCache.isPrepared && warmCache.take() == nil)
+        let first = FakePicker()
+        warmCache.store(first)
+        precondition(warmCache.isPrepared)
+        precondition(warmCache.take() === first)
+        precondition(!warmCache.isPrepared && warmCache.take() == nil)
+        warmCache.store(FakePicker())
+        warmCache.discard() // background / memory pressure
+        precondition(!warmCache.isPrepared && warmCache.take() == nil)
+
+        print("Native toolbar interaction lifecycle and media warmup cache: PASS")
     }
 }

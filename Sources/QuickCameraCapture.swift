@@ -54,7 +54,7 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
 
     /// Pre-build the stopped capture graph off the main thread once camera access
     /// is already authorized. Never starts the sensor or triggers privacy indicators.
-    func prewarm(preferFastStartup: Bool) {
+    func prewarm(preferFastStartup: Bool, prepared: (() -> Void)? = nil) {
         queue.async {
             guard self.generation == nil, !self.session.isRunning else { return }
             let wantEconomical = preferFastStartup || Self.conserveEnergy
@@ -68,12 +68,17 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
                 self.configurePreset(economical: wantEconomical)
                 self.session.commitConfiguration()
             }
+            if self.configured, let prepared {
+                DispatchQueue.main.async(execute: prepared)
+            }
         }
     }
 
-    /// Preview layer must already be attached to `session` on the caller thread before
-    /// invoking `start`, eliminating any queue -> main -> queue round-trip during startup.
+    /// A warmed preview is already connected. On a cold start, prepare the
+    /// capture graph first, then attach the preview on main without blocking
+    /// UIKit on AVCaptureSession configuration locks.
     func start(token: UUID, orientation: AVCaptureVideoOrientation, preferFastStartup: Bool,
+               attachPreview: (() -> Bool)? = nil,
                interrupted: @escaping () -> Void, firstFrame: @escaping () -> Void,
                ready: @escaping (Bool, ClosedRange<CGFloat>) -> Void) {
         frameLock.lock()
@@ -119,61 +124,83 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
             let configuredMS = Int((ProcessInfo.processInfo.systemUptime - begin) * 1000)
             self.logger.info("Camera graph reused=\(reused, privacy: .public) setup=\(configuredMS, privacy: .public) ms")
 
-            for name in [AVCaptureSession.wasInterruptedNotification, AVCaptureSession.runtimeErrorNotification] {
-                let observer = NotificationCenter.default.addObserver(forName: name, object: self.session, queue: .main) { _ in interrupted() }
-                self.observers.append(observer)
-            }
-            self.frameLock.lock()
-            let stillActive = self.activeToken == token
-            if stillActive {
-                self.latestFrame = nil
-                self.acceptingFrames = true
-                self.onFirstFrame = firstFrame
-            }
-            self.frameLock.unlock()
-            guard stillActive else {
-                self.cleanup()
-                return
-            }
-            self.output.setSampleBufferDelegate(self, queue: self.frames)
-            let start = ProcessInfo.processInfo.systemUptime
-            guard self.resetZoomIfNeeded(), self.isTokenActive(token) else {
-                self.cleanup()
-                DispatchQueue.main.async { ready(false, 1...1) }
-                return
-            }
-            self.session.startRunning()
-            guard self.isTokenActive(token) else {
-                self.cleanup()
-                return
-            }
-            let running = self.session.isRunning && !self.session.isInterrupted
-            if running {
-                self.updateZoomRange()
-                self.applyFrameRate()
-                if let device = self.cameraDevice, device.isVirtualDevice {
-                    // Log only real constituent transitions for physical-device
-                    // diagnostics; never poll the lens or update UI per frame.
-                    self.lensObservation = device.observe(\.activePrimaryConstituent, options: [.initial, .new]) { [weak self] device, _ in
-                        guard let self, let lens = device.activePrimaryConstituent else { return }
-                        self.logger.info("Active optical constituent: \(lens.deviceType.rawValue, privacy: .public)")
+            if let attachPreview {
+                DispatchQueue.main.async {
+                    guard self.isTokenActive(token), attachPreview() else {
+                        self.stop(token: token)
+                        return
+                    }
+                    self.queue.async {
+                        self.startConfiguredSession(token: token, interrupted: interrupted,
+                                                    firstFrame: firstFrame, ready: ready)
                     }
                 }
-                for name in [ProcessInfo.thermalStateDidChangeNotification, .NSProcessInfoPowerStateDidChange] {
-                    self.observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
-                        guard let self else { return }
-                        self.queue.async {
-                            guard self.generation == token, self.session.isRunning else { return }
-                            self.applyFrameRate()
-                        }
-                    })
+            } else {
+                self.startConfiguredSession(token: token, interrupted: interrupted,
+                                            firstFrame: firstFrame, ready: ready)
+            }
+        }
+    }
+
+    private func startConfiguredSession(token: UUID, interrupted: @escaping () -> Void,
+                                        firstFrame: @escaping () -> Void,
+                                        ready: @escaping (Bool, ClosedRange<CGFloat>) -> Void) {
+        guard generation == token, isTokenActive(token) else { return }
+        for name in [AVCaptureSession.wasInterruptedNotification, AVCaptureSession.runtimeErrorNotification] {
+            let observer = NotificationCenter.default.addObserver(forName: name, object: self.session, queue: .main) { _ in interrupted() }
+            self.observers.append(observer)
+        }
+        self.frameLock.lock()
+        let stillActive = self.activeToken == token
+        if stillActive {
+            self.latestFrame = nil
+            self.acceptingFrames = true
+            self.onFirstFrame = firstFrame
+        }
+        self.frameLock.unlock()
+        guard stillActive else {
+            self.cleanup()
+            return
+        }
+        self.output.setSampleBufferDelegate(self, queue: self.frames)
+        let start = ProcessInfo.processInfo.systemUptime
+        guard self.resetZoomIfNeeded(), self.isTokenActive(token) else {
+            self.cleanup()
+            DispatchQueue.main.async { ready(false, 1...1) }
+            return
+        }
+        self.session.startRunning()
+        guard self.isTokenActive(token) else {
+            self.cleanup()
+            return
+        }
+        let running = self.session.isRunning && !self.session.isInterrupted
+        if running { self.updateZoomRange() }
+        let maximumZoom = self.availableZoom
+        let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+        self.logger.info("Camera startRunning=\(elapsed, privacy: .public) ms")
+        if !running { self.cleanup() }
+        DispatchQueue.main.async { ready(running, maximumZoom) }
+        // Readiness must not wait for observer registration or a device lock.
+        if running {
+            self.applyFrameRate()
+            if let device = self.cameraDevice, device.isVirtualDevice {
+                // Log only real constituent transitions for physical-device
+                // diagnostics; never poll the lens or update UI per frame.
+                self.lensObservation = device.observe(\.activePrimaryConstituent, options: [.initial, .new]) { [weak self] device, _ in
+                    guard let self, let lens = device.activePrimaryConstituent else { return }
+                    self.logger.info("Active optical constituent: \(lens.deviceType.rawValue, privacy: .public)")
                 }
             }
-            let maximumZoom = self.availableZoom
-            let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
-            self.logger.info("Camera startRunning=\(elapsed, privacy: .public) ms")
-            if !running { self.cleanup() }
-            DispatchQueue.main.async { ready(running, maximumZoom) }
+            for name in [ProcessInfo.thermalStateDidChangeNotification, .NSProcessInfoPowerStateDidChange] {
+                self.observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                    guard let self else { return }
+                    self.queue.async {
+                        guard self.generation == token, self.session.isRunning else { return }
+                        self.applyFrameRate()
+                    }
+                })
+            }
         }
     }
 
@@ -191,9 +218,17 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         // Restricted switching below favors the focal length over opportunistic
         // focus/exposure-driven fallback without removing the active input.
         let types: [AVCaptureDevice.DeviceType] = [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera]
-        let devices = types.compactMap { AVCaptureDevice.default($0, for: .video, position: .back) }
-        guard let input = devices.lazy.compactMap({ try? AVCaptureDeviceInput(device: $0) })
-            .first(where: { session.canAddInput($0) }) else { return false }
+        var selectedInput: AVCaptureDeviceInput?
+        // Stop discovery as soon as the best supported virtual device works;
+        // do not initialize lower-priority camera devices speculatively.
+        for type in types {
+            guard let device = AVCaptureDevice.default(type, for: .video, position: .back),
+                  let input = try? AVCaptureDeviceInput(device: device),
+                  session.canAddInput(input) else { continue }
+            selectedInput = input
+            break
+        }
+        guard let input = selectedInput else { return false }
         session.addInput(input)
         cameraDevice = input.device
         configurePreset(economical: economical)

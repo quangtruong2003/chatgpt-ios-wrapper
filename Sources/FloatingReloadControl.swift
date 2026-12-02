@@ -88,6 +88,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     private var requestedZoom: CGFloat = 1
     private var zoomReady = false
     private var cameraPreview: UIView?
+    private var cameraLoadingIndicator: UIActivityIndicatorView?
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var cachedPreviewLayer: AVCaptureVideoPreviewLayer?
     private var previewLayerObservation: NSKeyValueObservation?
@@ -613,12 +614,27 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         updateCameraControls()
     }
 
-    func showCameraPreview(session: AVCaptureSession?, orientation: AVCaptureVideoOrientation, ready: Bool) {
+    /// Bind only after the stopped session graph has been prepared. No sensor
+    /// starts here; the layer is detached from the visible view until a hold.
+    func prepareCameraPreviewLayer(session: AVCaptureSession) {
+        guard cachedPreviewLayer?.session !== session else { return }
+        cachedPreviewLayer?.removeFromSuperlayer()
+        let layer = AVCaptureVideoPreviewLayer(session: session)
+        layer.videoGravity = .resizeAspect
+        cachedPreviewLayer = layer
+    }
+
+    func hasPreparedCameraPreviewLayer(session: AVCaptureSession) -> Bool {
+        cachedPreviewLayer?.session === session
+    }
+
+    func showCameraPreview(session: AVCaptureSession?, orientation: AVCaptureVideoOrientation, ready: Bool,
+                           awaitingHardware: Bool = false) {
         if cameraPreview == nil {
             let preview = UIView()
             // For a real session, stay transparent until the first video frame renders so
             // there is no premature black flash before the live camera image paints in.
-            preview.backgroundColor = (session == nil || ready) ? .black : .clear
+            preview.backgroundColor = (!awaitingHardware && (session == nil || ready)) ? .black : .clear
             preview.clipsToBounds = true
             // Intentionally block chat touches ONLY during camera preview.
             preview.isUserInteractionEnabled = true
@@ -643,7 +659,26 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             preview.accessibilityElements = [cancel]
             cameraPreview = preview
             insertSubview(preview, belowSubview: panel)
-            if session == nil || ready {
+            if awaitingHardware || session != nil {
+                let indicator = UIActivityIndicatorView(style: .large)
+                indicator.color = .white
+                indicator.backgroundColor = UIColor(white: 0.12, alpha: 0.82)
+                indicator.layer.cornerRadius = 14
+                indicator.isUserInteractionEnabled = false
+                indicator.accessibilityElementsHidden = true
+                indicator.hidesWhenStopped = true
+                indicator.isHidden = true
+                preview.addSubview(indicator)
+                cameraLoadingIndicator = indicator
+                // Keep a fast warm start visually clean; show progress only
+                // if the sensor has not produced its preview promptly.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self, weak preview, weak indicator] in
+                    guard let self, let preview, let indicator,
+                          self.cameraPreview === preview, !self.cameraPreviewIsLive, !self.zoomReady else { return }
+                    indicator.startAnimating()
+                }
+            }
+            if !awaitingHardware && (session == nil || ready) {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 webView.layer.opacity = 0
@@ -654,16 +689,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             }
         }
         if let session, let preview = cameraPreview {
-            let layer: AVCaptureVideoPreviewLayer
-            if let existing = cachedPreviewLayer, existing.session === session {
-                layer = existing
-            } else {
-                cachedPreviewLayer?.removeFromSuperlayer()
-                let created = AVCaptureVideoPreviewLayer(session: session)
-                created.videoGravity = .resizeAspect
-                cachedPreviewLayer = created
-                layer = created
-            }
+            prepareCameraPreviewLayer(session: session)
+            guard let layer = cachedPreviewLayer else { return }
             if layer.superlayer !== preview.layer {
                 layer.removeFromSuperlayer()
                 CATransaction.begin()
@@ -680,13 +707,15 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             if previewLayerObservation == nil {
                 previewLayerObservation = layer.observe(\.isPreviewing, options: [.initial, .new]) { [weak self] layer, _ in
                     let live = layer.isPreviewing
-                    DispatchQueue.main.async { [weak self] in
-                        self?.handlePreviewLiveState(live)
+                    DispatchQueue.main.async { [weak self, weak layer] in
+                        guard let self, let layer, self.previewLayer === layer else { return }
+                        self.handlePreviewLiveState(live && layer.isPreviewing)
                     }
                 }
             }
         }
         if ready || previewLayer?.isPreviewing == true {
+            cameraLoadingIndicator?.stopAnimating()
             // Hide only the composited pixels, not the UIKit view itself:
             // changing view visibility can resign a focused editor or suspend
             // web media. Keep the live page and its responder state intact.
@@ -708,6 +737,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     private func handlePreviewLiveState(_ live: Bool) {
         guard cameraPreview != nil else { return }
         if live {
+            cameraLoadingIndicator?.stopAnimating()
             cameraPreview?.backgroundColor = .black
             if webView.layer.opacity != 0 {
                 CATransaction.begin()
@@ -832,6 +862,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         cameraCancelIntent = CameraCancelIntent()
         zoomReady = false
         cameraCancelButton = nil
+        cameraLoadingIndicator?.stopAnimating()
+        cameraLoadingIndicator = nil
         previewLayerObservation?.invalidate()
         previewLayerObservation = nil
         previewLayer?.removeFromSuperlayer()
@@ -1180,6 +1212,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         }
         if let preview = cameraPreview {
             preview.frame = bounds
+            cameraLoadingIndicator?.frame = CGRect(x: preview.bounds.midX - 30, y: preview.bounds.midY - 30, width: 60, height: 60)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             previewLayer?.frame = preview.bounds

@@ -1013,8 +1013,51 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var photoPickerToken: UUID?
     private var photoPickerRoute: URL?
     private weak var photoPickerSurface: BrowserSurfaceView?
+    private weak var activePhotoPicker: PHPickerViewController?
+    private var preparedPhotoPicker = PreparedMediaResource<PHPickerViewController>()
+    private var mediaWarmupTask: Task<Void, Never>?
 
     private enum AttachmentSource { case clipboard, photos }
+
+    private func makePhotoPicker() -> PHPickerViewController {
+        var configuration = PHPickerConfiguration()
+        configuration.filter = .images
+        configuration.selectionLimit = 12
+        configuration.preferredAssetRepresentationMode = .compatible
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.modalPresentationStyle = .pageSheet
+        return picker
+    }
+
+    // Prepare one unused native picker outside the tap path. PHPicker owns
+    // the library UI; no PHPhotoLibrary authorization, enumeration or caching
+    // of assets is performed by the wrapper.
+    private func scheduleMediaWarmup() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--toolbar-ui-test") { return }
+        #endif
+        guard mediaWarmupTask == nil else { return }
+        mediaWarmupTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.mediaWarmupTask = nil
+            guard UIApplication.shared.applicationState == .active, self.interaction.isIdle,
+                  !self.status.pasting, !self.status.showSettings, self.webView.window != nil else { return }
+            self.prewarmQuickCameraIfAuthorized()
+            guard !self.preparedPhotoPicker.isPrepared, self.photoPickerToken == nil,
+                  !self.webView.isLoading,
+                  ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue,
+                  let root = self.presenter(), root.presentingViewController == nil,
+                  !root.isBeingPresented, !root.isBeingDismissed else { return }
+            let started = ProcessInfo.processInfo.systemUptime
+            let picker = self.makePhotoPicker()
+            // Only load the controller's native view, never present it offscreen.
+            picker.loadViewIfNeeded()
+            self.preparedPhotoPicker.store(picker)
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+            self.performanceLogger.info("Photos picker prepared=\(elapsed, privacy: .public) ms")
+        }
+    }
 
     func openPhotoPickerFromControl(on surface: BrowserSurfaceView?) {
         guard interaction.isIdle, !status.pasting, cameraToken == nil, clipboardToken == nil,
@@ -1024,7 +1067,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             showNotice("Unable to attach photos right now.")
             return
         }
-        guard let root = presenter(), root.viewIfLoaded?.window != nil, !root.isBeingDismissed else {
+        guard let root = presenter(), root.viewIfLoaded?.window != nil, !root.isBeingDismissed,
+              !root.isBeingPresented, root.presentedViewController == nil else {
             showNotice("Unable to open Photos. Please try again.")
             return
         }
@@ -1033,20 +1077,29 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         photoPickerToken = token
         photoPickerRoute = route
         photoPickerSurface = surface
-        var configuration = PHPickerConfiguration()
-        configuration.filter = .images
-        configuration.selectionLimit = 12
-        configuration.preferredAssetRepresentationMode = .compatible
-        let picker = PHPickerViewController(configuration: configuration)
+        let began = ProcessInfo.processInfo.systemUptime
+        mediaWarmupTask?.cancel()
+        mediaWarmupTask = nil
+        let prepared = preparedPhotoPicker.take()
+        let warmed = prepared != nil
+        // Never reuse a picker after presentation: selections and remote view
+        // service state belong only to this interaction.
+        let picker = prepared ?? makePhotoPicker()
+        activePhotoPicker = picker
         picker.delegate = self
-        picker.modalPresentationStyle = .pageSheet
         picker.presentationController?.delegate = self
-        root.present(picker, animated: true)
+        root.present(picker, animated: true) { [weak self, weak picker] in
+            guard let self, let picker, self.activePhotoPicker === picker else { return }
+            picker.presentationController?.delegate = self
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - began) * 1000)
+            self.performanceLogger.info("Photos presentation=\(elapsed, privacy: .public) ms warmed=\(warmed, privacy: .public)")
+        }
     }
 
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-        picker.dismiss(animated: true)
-        guard let token = photoPickerToken, let route = photoPickerRoute else { return }
+        guard activePhotoPicker === picker, let token = photoPickerToken, let route = photoPickerRoute else { return }
+        activePhotoPicker = nil
+        picker.dismiss(animated: true) { [weak self] in self?.scheduleMediaWarmup() }
         let surface = photoPickerSurface
         photoPickerToken = nil
         photoPickerRoute = nil
@@ -1072,17 +1125,24 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        if presentationController.presentedViewController is PHPickerViewController {
+        if let picker = presentationController.presentedViewController as? PHPickerViewController,
+           activePhotoPicker === picker {
             cancelPhotoPicker()
+            scheduleMediaWarmup()
         }
     }
 
     func cancelPhotoPicker() {
         guard let token = photoPickerToken else { return }
+        let picker = activePhotoPicker
+        activePhotoPicker = nil
         photoPickerToken = nil
         photoPickerRoute = nil
         photoPickerSurface = nil
         interaction.finish(token: token)
+        if let picker, picker.presentingViewController != nil, !picker.isBeingDismissed {
+            picker.dismiss(animated: true) { [weak self] in self?.scheduleMediaWarmup() }
+        }
     }
 
     func beginClipboardPicker(on surface: BrowserSurfaceView) -> Bool {
@@ -1196,6 +1256,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                     self.pasteTask = nil
                     self.status.pasting = false
                     self.interaction.finish(token: token)
+                    if source == .photos { self.scheduleMediaWarmup() }
                 }
             }
             do {
@@ -1318,10 +1379,16 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return
         }
         #endif
-        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
+        guard UIApplication.shared.applicationState == .active, interaction.isIdle,
+              AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
         let camera = quickCamera ?? QuickCameraCapture()
         quickCamera = camera
-        camera.prewarm(preferFastStartup: status.toolbarSettings.fastCameraCapture)
+        guard toolbarSurface?.hasPreparedCameraPreviewLayer(session: camera.session) != true else { return }
+        camera.prewarm(preferFastStartup: status.toolbarSettings.fastCameraCapture) { [weak self, weak camera] in
+            guard let self, let camera, self.quickCamera === camera, self.interaction.isIdle,
+                  UIApplication.shared.applicationState == .active else { return }
+            self.toolbarSurface?.prepareCameraPreviewLayer(session: camera.session)
+        }
     }
 
     func beginQuickCamera(on surface: BrowserSurfaceView) -> Bool {
@@ -1345,7 +1412,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") {
-            surface.showCameraPreview(session: nil, orientation: cameraOrientation, ready: false)
+            surface.showCameraPreview(session: nil, orientation: cameraOrientation, ready: false, awaitingHardware: true)
             cameraTestZoom = 1
             // Deterministic simulator fixture; model a cold-start delay.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self, weak surface] in
@@ -1368,9 +1435,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return true
         }
         #endif
-        // Fast synchronous path when camera permission is already authorized:
-        // attach the reused preview layer immediately and start the session on the
-        // exact same runloop turn with zero Task suspension or thread ping-pong.
+        // Already-authorized holds immediately reveal the native preview shell.
+        // A warm graph takes the direct path; a cold graph attaches the layer
+        // only after configuration completes off main.
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             guard UIApplication.shared.applicationState == .active else {
@@ -1379,7 +1446,6 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             }
             let camera = quickCamera ?? QuickCameraCapture()
             quickCamera = camera
-            surface.showCameraPreview(session: camera.session, orientation: cameraOrientation, ready: false)
             startQuickCameraHardware(camera: camera, token: token, route: route)
             return true
         case .denied, .restricted:
@@ -1388,7 +1454,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return false
         case .notDetermined:
-            surface.showCameraPreview(session: nil, orientation: cameraOrientation, ready: false)
+            surface.showCameraPreview(session: nil, orientation: cameraOrientation, ready: false, awaitingHardware: true)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let granted = await self.permission(for: .video)
@@ -1400,13 +1466,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                     return
                 }
                 guard UIApplication.shared.applicationState == .active,
-                      let surface = self.cameraSurface else {
+                      self.cameraSurface != nil else {
                     self.cancelQuickCamera()
                     return
                 }
                 let camera = self.quickCamera ?? QuickCameraCapture()
                 self.quickCamera = camera
-                surface.showCameraPreview(session: camera.session, orientation: self.cameraOrientation, ready: false)
                 self.startQuickCameraHardware(camera: camera, token: token, route: route)
             }
             return true
@@ -1417,6 +1482,18 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     private func startQuickCameraHardware(camera: QuickCameraCapture, token: UUID, route: URL) {
+        guard let surface = cameraSurface else { cancelQuickCamera(); return }
+        let warmed = surface.hasPreparedCameraPreviewLayer(session: camera.session)
+        surface.showCameraPreview(session: warmed ? camera.session : nil, orientation: cameraOrientation,
+                                  ready: false, awaitingHardware: true)
+        let attachPreview: (() -> Bool)? = warmed ? nil : { [weak self, weak camera] in
+            guard let self, let camera, self.cameraToken == token,
+                  let surface = self.cameraSurface,
+                  UIApplication.shared.applicationState == .active else { return false }
+            surface.showCameraPreview(session: camera.session, orientation: self.cameraOrientation,
+                                      ready: false, awaitingHardware: true)
+            return self.cameraToken == token
+        }
         cameraReadyTimeoutTask?.cancel()
         cameraReadyTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 5_000_000_000)
@@ -1430,6 +1507,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             token: token,
             orientation: cameraOrientation,
             preferFastStartup: status.toolbarSettings.fastCameraCapture,
+            attachPreview: attachPreview,
             interrupted: { [weak self] in
                 guard let self, self.cameraToken == token else { return }
                 self.cancelQuickCamera()
@@ -1703,6 +1781,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     // The WebKit media delegate asks for microphone access on first actual
     // use. No permission prompt or audio setup on the normal launch path.
     func releaseIdleResources() {
+        mediaWarmupTask?.cancel()
+        mediaWarmupTask = nil
+        preparedPhotoPicker.discard()
         guard interaction.isIdle, cameraToken == nil, clipboardToken == nil, photoPickerToken == nil, !status.pasting else { return }
         toolbarSurface?.releaseCameraPreviewCache()
         quickCamera = nil
@@ -1948,9 +2029,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         restoring = session.lastRoute
         load(restoring ?? home)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            self?.prewarmQuickCameraIfAuthorized()
-        }
+        scheduleMediaWarmup()
     }
 
     private func load(_ url: URL) {
@@ -2026,6 +2105,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func recover() {
+        if started { scheduleMediaWarmup() }
         if reconnectPending && !status.isOffline {
             reconnectPending = false
             if status.failure != nil {
@@ -2095,6 +2175,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         stopProgress()
         webView.scrollView.refreshControl?.endRefreshing()
         remember()
+        scheduleMediaWarmup()
         guard let url = restoring, ConversationSession.route(webView.url) == url else {
             restoring = nil
             return

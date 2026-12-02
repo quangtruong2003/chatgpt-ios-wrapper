@@ -387,6 +387,7 @@ final class ToolbarUITests: XCTestCase {
         // Release before the simulated camera is ready: no attachment.
         camera.press(forDuration: 0.25)
         XCTAssertTrue(app.webViews.staticTexts["Waiting for camera"].exists)
+        XCTAssertFalse(app.buttons["camera.cancel"].exists, "Cold-start cancellation must remove the preview shell")
         // Horizontal slide away cancels; vertical slides are now zoom.
         let cancelX: CGFloat = camera.frame.midX > app.frame.midX ? 0.08 : 0.92
         let cancelY = (camera.frame.midY-app.frame.minY)/app.frame.height
