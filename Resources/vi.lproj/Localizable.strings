@@ -149,3 +149,5 @@
 
 "Previous response" = "Đầu câu trả lời";
 "Jumps to the beginning of a response; tap again for the previous response" = "Cuộn đến đầu câu trả lời; nhấn tiếp để xem câu trả lời trước";
+
+"Unable to locate a response. Please try again." = "Không tìm thấy câu trả lời để cuộn. Vui lòng thử lại.";

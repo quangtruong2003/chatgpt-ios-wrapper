@@ -298,6 +298,11 @@ struct ToolbarWebKitTest {
             const bridge = window.__chatWrapper;
             const panel = document.querySelector('main');
             panel.innerHTML = '';
+            panel.style.scrollBehavior = 'smooth';
+            const hiddenMain = document.createElement('main');
+            hiddenMain.hidden = true;
+            hiddenMain.innerHTML = '<div data-message-author-role="assistant">Hidden reply</div>';
+            panel.before(hiddenMain);
             const spacer = height => {
                 const node = document.createElement('div');
                 node.style.height = height+'px';
@@ -315,17 +320,17 @@ struct ToolbarWebKitTest {
                 message('user','question3'),message('assistant','answer3'),spacer(100));
             const target = id => panel.querySelector('[data-message-id="'+id+'"]');
             const at = id => Math.abs(target(id).getBoundingClientRect().top-panel.getBoundingClientRect().top-12) <= 2;
-            panel.scrollTop = panel.scrollHeight;
-            if (!bridge.previousResponse(true) || !at('answer3')) return false;
-            if (!bridge.previousResponse(true) || !at('answer2')) return false;
-            if (!bridge.previousResponse(true) || !at('answer1')) return false;
-            if (bridge.previousResponse(true)) return false;
-            panel.scrollTop = panel.scrollHeight;
+            panel.scrollTo({top:panel.scrollHeight,behavior:'instant'});
+            if (bridge.previousResponse() !== 'jumped' || !at('answer3')) return false;
+            if (bridge.previousResponse() !== 'jumped' || !at('answer2')) return false;
+            if (bridge.previousResponse() !== 'jumped' || !at('answer1')) return false;
+            if (bridge.previousResponse() !== 'at-start') return false;
+            panel.scrollTo({top:panel.scrollHeight,behavior:'instant'});
             panel.dispatchEvent(new Event('pointerdown',{bubbles:true}));
-            if (!bridge.previousResponse(true) || !at('answer3')) return false;
+            if (bridge.previousResponse() !== 'jumped' || !at('answer3')) return false;
             panel.append(message('user','question4'),message('assistant','answer4'),spacer(100));
-            panel.scrollTop=panel.scrollHeight;
-            return bridge.previousResponse(true) && at('answer4');
+            panel.scrollTo({top:panel.scrollHeight,behavior:'instant'});
+            return bridge.previousResponse() === 'jumped' && at('answer4');
             """) as? Bool) == true, "Previous response jumps to actual assistant starts, skips user messages, stops and resets")
         delegate.finished=false
         web.goBack()

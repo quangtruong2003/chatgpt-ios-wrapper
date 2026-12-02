@@ -175,6 +175,28 @@ final class ToolbarUITests: XCTestCase {
         add(searchScreenshot)
     }
 
+    func testPreviousResponseJumpsImmediatelyThroughNativeToolbar() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--toolbar-ui-test", "--response-navigation-ui-test", "-AppleLanguages", "(en)"]
+        app.launch()
+        requireFixture("At bottom", in: app, timeout: 90)
+        let jump = app.buttons["toolbar.previousResponse"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 8))
+        XCTAssertTrue(jump.isHittable)
+        for name in ["Third response start", "Second response start", "First response start"] {
+            jump.tap()
+            XCTAssertTrue(app.webViews.staticTexts[name].waitForExistence(timeout: 3),
+                          "Native tap must land at \(name)")
+        }
+        jump.tap()
+        XCTAssertTrue(app.webViews.staticTexts["First response start"].exists)
+        app.buttons["toolbar.scrollBottom"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["At bottom"].waitForExistence(timeout: 5))
+        jump.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Third response start"].waitForExistence(timeout: 3))
+    }
+
     func testToolbarSettingsCustomizationAndNativeUpdateAlert() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

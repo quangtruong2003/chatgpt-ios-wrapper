@@ -519,6 +519,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             initialSettings.docked = false
         }
         #endif
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--response-navigation-ui-test") {
+            initialSettings = ToolbarConfiguration(actions: [.previousResponse, .scrollBottom], docked: true)
+        }
+        #endif
         status.toolbarSettings = initialSettings
         scriptBridge.target = self
         webView.navigationDelegate = self
@@ -868,7 +873,21 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard status.failure == nil, !terminated,
               ["top", "bottom", "previousResponse"].contains(edge) else { return }
         if edge == "previousResponse" {
-            webView.evaluateJavaScript("window.__chatWrapper?.previousResponse?.(\(UIAccessibility.isReduceMotionEnabled ? "true" : "false"))", completionHandler: nil)
+            let revision = navigationRevision
+            webView.evaluateJavaScript("window.__chatWrapper?.previousResponse?.()") { [weak self] result, error in
+                guard let self, self.navigationRevision == revision else { return }
+                if let error {
+                    self.performanceLogger.error("Previous response bridge error: \(error.localizedDescription, privacy: .private)")
+                    self.showNotice("Unable to locate a response. Please try again.", kind: .warning)
+                } else if let result = result as? String {
+                    self.performanceLogger.info("Previous response result: \(result, privacy: .public)")
+                    if result == "not-found" || result == "blocked" {
+                        self.showNotice("Unable to locate a response. Please try again.", kind: .warning)
+                    }
+                } else {
+                    self.showNotice("Unable to locate a response. Please try again.", kind: .warning)
+                }
+            }
         } else {
             webView.evaluateJavaScript("window.__chatWrapper?.scrollToEdge?.('\(edge)')", completionHandler: nil)
         }
@@ -1828,6 +1847,45 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         #if DEBUG
         guard !started else { return }
         started = true
+        if ProcessInfo.processInfo.arguments.contains("--response-navigation-ui-test") {
+            let fixture = """
+            <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+            <style>
+            html,body{margin:0;height:100%;overflow:hidden;font:18px -apple-system}
+            #status{position:fixed;top:0;left:0;right:0;height:44px;line-height:44px;background:white;color:black;z-index:5;text-align:center}
+            #transcript{position:absolute;inset:44px 0 0;overflow-y:auto;scroll-behavior:smooth;scroll-padding-top:12px}
+            article{height:850px;padding:0 16px;box-sizing:border-box}
+            </style></head><body>
+            <div id="status">Preparing response fixture</div>
+            <main hidden><div data-message-author-role="assistant">Hidden reply</div></main>
+            <main><div id="transcript">
+            <article data-turn="user">Question one</article>
+            <article data-turn="assistant" data-turn-id="a1"><div data-message-author-role="assistant">First response</div></article>
+            <article data-turn="user">Question two</article>
+            <article data-testid="conversation-turn-4" data-turn-id="a2"><div data-message-author-role="assistant">Second response</div><div data-message-author-role="assistant">Second response continuation</div></article>
+            <article data-turn="user">Question three</article>
+            <article data-turn="assistant" data-turn-id="a3">Third response</article>
+            <div style="height:200px"></div>
+            </div></main>
+            <script>
+            const panel=document.getElementById('transcript');
+            const report=()=>{
+              let status=panel.scrollHeight-panel.clientHeight-panel.scrollTop<=3?'At bottom':'Between responses';
+              for (const [id,name] of [['a1','First response start'],['a2','Second response start'],['a3','Third response start']]){
+                const node=document.querySelector('[data-turn-id="'+id+'"]');
+                if(Math.abs(node.getBoundingClientRect().top-panel.getBoundingClientRect().top-12)<=3) status=name;
+              }
+              document.getElementById('status').textContent=status;
+            };
+            panel.addEventListener('scroll',report,{passive:true});
+            window.addEventListener('load',()=>requestAnimationFrame(()=>{
+              panel.scrollTo({top:panel.scrollHeight,behavior:'instant'});report()
+            }));
+            </script></body></html>
+            """
+            webView.loadHTMLString(fixture, baseURL: home)
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--downloads-ui-test") {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("downloads-fixture-\(UUID())", isDirectory: true)
             do {
@@ -3611,78 +3669,132 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if((hasText && textOK) || (hasFiles && fileOK)) return 'partial';
         return hasFiles ? 'files-rejected' : 'no-editor';
       };
-      // This navigation is strictly on demand: no extra observers, timers,
-      // background scans, or reading/copying of message text.
-      const previousResponse = reduceMotion => {
-        const main = document.querySelector('main,[role="main"]');
-        if (!main) return false;
+      // On demand only. Prefer semantic turn wrappers: the inner role marker
+      // can be unlaid out by content-visibility while the outer turn is valid.
+      const previousResponse = () => {
         const route = composerRouteKey();
-        const selector = '[data-message-author-role="assistant"]';
-        const responses = Array.from(main.querySelectorAll(selector)).filter(node =>
-          !node.parentElement?.closest(selector) &&
-          !node.closest('[hidden],[inert],[aria-hidden="true"]') &&
-          node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible');
-        if (!responses.length) { responseJump = null; return false; }
-
-        // Resolve the actual conversation scroller, not a nested code block.
-        const latest = responses[responses.length - 1];
+        const roleSelector = '[data-message-author-role="assistant"]';
+        const turnSelector = '[data-turn="assistant"]';
+        const wrapperSelector = '[data-testid="conversation-turn"],[data-testid^="conversation-turn-"],[data-turn-id]';
         const root = document.scrollingElement;
-        let el = root;
-        for (let parent = latest.parentElement; parent && parent !== root; parent = parent.parentElement) {
-          if (parent.scrollHeight > parent.clientHeight + 1 &&
-              /auto|scroll|overlay/.test(getComputedStyle(parent).overflowY) &&
-              responses.every(node => parent.contains(node))) {
-            el = parent; break;
+        const isVisible = node => node.isConnected !== false &&
+          !node.closest('[hidden],[inert],[aria-hidden="true"]') &&
+          node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
+        const anchors = [];
+        const seen = new Set();
+        for (const marker of document.querySelectorAll(turnSelector+','+roleSelector)) {
+          if (marker.closest('[hidden],[inert],[aria-hidden="true"]')) continue;
+          // A semantic turn owns all of its streamed message parts. If there
+          // is no semantic turn, retain the top-level assistant role marker.
+          const anchor = marker.closest(turnSelector) || marker.closest(wrapperSelector) ||
+            marker.parentElement?.closest(roleSelector) || marker;
+          if (seen.has(anchor) || !isVisible(anchor)) continue;
+          seen.add(anchor);
+          const id = anchor.getAttribute('data-turn-id') || marker.getAttribute('data-message-id') ||
+            anchor.getAttribute('data-message-id') || anchor.getAttribute('data-testid') || null;
+          anchors.push({node:anchor,id});
+        }
+        if (!anchors.length) { responseJump = null; return 'not-found'; }
+
+        // Group by actual scroll ancestor. A secondary pane/hidden duplicate
+        // must not force the entire conversation onto document.scrollingElement.
+        const scrollParent = node => {
+          for (let parent=node.parentElement; parent && parent!==root; parent=parent.parentElement) {
+            if (parent !== document.body && parent.clientHeight > 80 && parent.scrollHeight > parent.clientHeight + 1 &&
+                /^(auto|scroll|overlay|hidden)$/.test(getComputedStyle(parent).overflowY)) return parent;
+          }
+          return root;
+        };
+        const groups = new Map();
+        for (const item of anchors) {
+          const el=scrollParent(item.node);
+          if (!el || el.scrollHeight <= el.clientHeight+1) continue;
+          if (!groups.has(el)) groups.set(el,[]);
+          groups.get(el).push(item);
+        }
+        if (!groups.size) { responseJump = null; return 'at-start'; }
+        const groupScore = ([el,items]) => {
+          // Transcript wins over a sidebar/small panel, including when
+          // content is mounted outside the first main in the document.
+          const primary = items.some(item=>item.node.closest('main,[role="main"]'));
+          return (primary ? 1000000 : 0) + items.length*1000 + Math.min(el.clientHeight,999);
+        };
+        const [el,items] = Array.from(groups).sort((a,b)=>groupScore(b)-groupScore(a))[0];
+        const isRoot=el===root;
+        const current=el.scrollTop;
+        const maximum=Math.max(0,el.scrollHeight-el.clientHeight);
+        const viewportTop=isRoot ? 0 : el.getBoundingClientRect().top+(el.clientTop||0);
+        const inset=Math.max(12,parseFloat(getComputedStyle(el).scrollPaddingTop)||0);
+        const candidates=items.map(item=>({...item,y:current+item.node.getBoundingClientRect().top-viewportTop-inset}))
+          .filter(item=>Number.isFinite(item.y)).sort((a,b)=>a.y-b.y);
+        if (!candidates.length) return 'not-found';
+        const clamp=y=>Math.max(0,Math.min(maximum,y));
+        const same=(a,b)=>a&&b&&(a.node===b.node || (a.id&&a.id===b.id));
+        const newest=candidates[candidates.length-1];
+        const previous=responseJump;
+        let index=-1;
+        if (previous && previous.route===route && previous.el===el && same(previous.newest,newest)) {
+          const last=candidates.findIndex(item=>same(item,previous.target));
+          if (last>=0 && Math.abs(current-clamp(candidates[last].y))<=24) {
+            index=last-1;
+            if (index<0) return 'at-start';
           }
         }
-        if (!el) return false;
-        const isRoot = el === root;
-        const current = el.scrollTop;
-        const maximum = Math.max(0, el.scrollHeight - el.clientHeight);
-        if (maximum <= 1) return false;
-        const viewportTop = isRoot ? 0 : el.getBoundingClientRect().top + el.clientTop;
-        const inset = 12;
-        const candidates = responses.filter(node => el.contains(node)).map(node => {
-          const y = current + node.getBoundingClientRect().top - viewportTop - inset;
-          return {node, id: node.getAttribute('data-message-id') || null, y};
-        }).filter(item => Number.isFinite(item.y));
-        if (!candidates.length) return false;
-        const same = (a,b) => a && b && (a.node === b.node || (a.id && a.id === b.id));
-        const newest = candidates[candidates.length - 1];
-        const now = performance.now();
-        const previous = responseJump;
-        let index = -1;
-        // Use a stable target during smooth scrolling, even for rapid taps
-        // before the viewport reaches the previous destination. A new reply,
-        // route change, manual touch or external scroll re-anchors navigation.
-        if (previous && previous.route === route && previous.el === el &&
-            same(previous.newest, newest)) {
-          const last = candidates.findIndex(item => same(item, previous.target));
-          if (last >= 0 && (now - previous.at < 1000 ||
-              Math.abs(current - Math.min(maximum, Math.max(0, candidates[last].y))) <= 20)) {
-            index = last - 1;
-            if (index < 0) return false; // stop at the oldest loaded response
-          }
-        }
-        if (index < 0) {
-          if (maximum - current <= 24) index = candidates.length - 1;
+        if (index<0) {
+          // From the bottom, read the latest response, even if its start
+          // is already on screen. From a manual position, move strictly up.
+          if (maximum-current<=24) index=candidates.length-1;
           else {
-            for (let i = candidates.length - 1; i >= 0; i--) {
-              if (candidates[i].y <= current + 2) { index = i; break; }
+            for (let k=candidates.length-1;k>=0;k--) {
+              if (candidates[k].y<current-2) { index=k; break; }
             }
           }
         }
-        if (index < 0) { responseJump = null; return false; }
-        const target = candidates[index];
-        const top = Math.max(0, Math.min(maximum, target.y));
-        // Explicit navigation wins over delayed session scroll restoration.
-        touchedPath = location.pathname;
-        pendingScrollRestore = null;
-        responseJump = {route, el, newest, target, at: now};
-        const behavior = reduceMotion || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
-        try { el.scrollTo({top, behavior}); }
-        catch (_) { el.scrollTop = top; }
-        return true;
+        if (index<0) { responseJump=null; return 'at-start'; }
+        const target=candidates[index];
+        const top=clamp(target.y);
+        touchedPath=location.pathname;
+        pendingScrollRestore=null;
+        const jump={route,el,newest,target};
+        responseJump=jump;
+        // Keep the ordinary edge-navigation and persistence bridge pointed
+        // at this same transcript, even when it is not the first main.
+        scroller=el;
+        scrollPath=location.pathname;
+
+        // Always jump immediately, including pages that set scroll-behavior:
+        // smooth. Use a direct assignment with a temporary CSS override if
+        // WebKit does not accept/execute the instant option.
+        const move=position=>{
+          try { el.scrollTo({top:position,behavior:'instant'}); } catch (_) {}
+          if (Math.abs(el.scrollTop-position)<=2) return;
+          const style=el.style;
+          const old=style?.getPropertyValue('scroll-behavior')||'';
+          const priority=style?.getPropertyPriority('scroll-behavior')||'';
+          try {
+            style?.setProperty('scroll-behavior','auto','important');
+            el.scrollTop=position;
+          } finally {
+            if (old) style?.setProperty('scroll-behavior',old,priority);
+            else style?.removeProperty('scroll-behavior');
+          }
+        };
+        move(top);
+        if (Math.abs(el.scrollTop-top)>3) {
+          responseJump=null;
+          return 'blocked';
+        }
+        // Correct a single immediate layout/scroll-anchor adjustment by the
+        // host SPA. Never start a timer loop or fight a subsequent user tap.
+        if (typeof requestAnimationFrame==='function') requestAnimationFrame(()=>{
+          if (responseJump!==jump || composerRouteKey()!==route || !el.isConnected ||
+              !target.node.isConnected) return;
+          const start=isRoot ? 0 : el.getBoundingClientRect().top+(el.clientTop||0);
+          const updated=Math.max(0,Math.min(el.scrollHeight-el.clientHeight,
+            el.scrollTop+target.node.getBoundingClientRect().top-start-inset));
+          if (Math.abs(el.scrollTop-updated)>3) move(updated);
+        });
+        return 'jumped';
       };
 
       window.__chatWrapper = {

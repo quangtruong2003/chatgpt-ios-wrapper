@@ -273,55 +273,72 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   assert.equal(bridge.scrollToEdge('top'), true);
   assert.equal(main.scrollTop, 0, 'scrollToEdge top reaches zero');
 
-  // Response navigation runs only on explicit calls and resolves the transcript scroller.
-  const assistantSelector='[data-message-author-role="assistant"]';
-  const mockReply=(id,y,hidden=false,parent=main)=>({
-    parentElement:parent,
-    closest:selector=>selector.includes('[hidden]') && hidden ? {} : null,
-    getAttribute:attr=>attr==='data-message-id'?id:null,
-    getClientRects:()=>[{}],
-    getBoundingClientRect:()=>({top:y-main.scrollTop+40})
+  // Response navigation: separate panes, semantic turns and immediate jumps.
+  const roleSelector='[data-message-author-role="assistant"]';
+  const turnSelector='[data-turn="assistant"]';
+  const mainSelector='main,[role="main"]';
+  const root={scrollTop:0,scrollHeight:200,clientHeight:200};
+  const scrollerFor=(height,viewport)=>({
+    isConnected:true,parentElement:root,closest:()=>null,scrollTop:height-viewport,scrollHeight:height,
+    clientHeight:viewport,clientTop:0,getBoundingClientRect:()=>({top:40}),
+    scrollTo(options){assert.equal(options.behavior,'instant');this.scrollTop=options.top;}
   });
-  const oldest=mockReply('first',200), middle=mockReply('second',700), latest=mockReply('third',1400);
-  const hiddenReply=mockReply('hidden',1600,true);
-  const nested=mockReply('nested',1500,false,{closest:sel=>sel===assistantSelector?latest:null});
-  let replies=[oldest,middle,latest,hiddenReply,nested];
-  main.querySelectorAll=sel=>sel===assistantSelector?replies:[];
-  main.contains=node=>replies.includes(node);
-  main.getBoundingClientRect=()=>({top:40});
-  main.clientTop=0;
-  main.scrollHeight=2000; main.clientHeight=200; main.scrollTop=1800;
-  sandbox.document.scrollingElement={scrollTop:0,scrollHeight:200,clientHeight:200};
-  sandbox.getComputedStyle=()=>({overflowY:'auto',visibility:'visible'});
-  let jumps=[];
-  main.scrollTo=options=>{jumps.push(options); /* simulate a pending smooth scroll */};
-  assert.equal(bridge.previousResponse(false),true);
-  assert.equal(jumps.at(-1).top,1388);
-  assert.equal(jumps.at(-1).behavior,'smooth');
-  assert.equal(bridge.previousResponse(false),true);
-  assert.equal(jumps.at(-1).top,688,'rapid tap advances even before scroll completes');
-  assert.equal(bridge.previousResponse(true),true);
-  assert.equal(jumps.at(-1).top,188);
-  assert.equal(jumps.at(-1).behavior,'instant');
-  assert.equal(bridge.previousResponse(false),false,'stop at oldest');
-  main.scrollTop=1800;
+  const transcript=scrollerFor(3000,400), secondary=scrollerFor(1000,200);
+  const mockReply=(id,y,parent=transcript,semantic=false,hidden=false,wrapper=null)=>({
+    isConnected:true,parentElement:parent,
+    closest(selector){
+      if(selector.includes('[hidden]'))return hidden?{}:null;
+      if(selector===mainSelector)return parent;
+      if(selector===turnSelector)return semantic?this:wrapper;
+      if(selector.includes('[data-testid'))return wrapper;
+      return null;
+    },
+    getAttribute:attr=>attr==='data-turn-id'&&semantic?id:attr==='data-message-id'?id:null,
+    getClientRects:()=>[{}],
+    getBoundingClientRect:()=>({top:y-parent.scrollTop+40})
+  });
+  const oldest=mockReply('first',200), middle=mockReply('second',700,transcript,true), latest=mockReply('third',1400,transcript,true);
+  const duplicate=mockReply('part',750,transcript,false,false,middle);
+  const hiddenReply=mockReply('hidden',1600,transcript,false,true);
+  const unrelated=mockReply('secondary',500,secondary,true);
+  let replies=[oldest,middle,duplicate,latest,hiddenReply,unrelated];
+  sandbox.document.querySelectorAll=sel=>sel===turnSelector+','+roleSelector?replies:[];
+  sandbox.document.scrollingElement=root;
+  sandbox.getComputedStyle=()=>({overflowY:'auto',visibility:'visible',scrollPaddingTop:'12px'});
+  assert.equal(bridge.previousResponse(),'jumped');
+  assert.equal(transcript.scrollTop,1388);
+  assert.equal(bridge.previousResponse(),'jumped');
+  assert.equal(transcript.scrollTop,688,'consecutive tap is immediate; duplicate part skipped');
+  assert.equal(bridge.previousResponse(),'jumped');
+  assert.equal(transcript.scrollTop,188);
+  assert.equal(bridge.previousResponse(),'at-start');
+  assert.equal(secondary.scrollTop,800,'secondary pane untouched');
+  transcript.scrollTop=2600;
   emit('pointerdown',main);
-  assert.equal(bridge.previousResponse(false),true);
-  assert.equal(jumps.at(-1).top,1388,'manual scroll resets cursor');
-  const newReply=mockReply('fourth',1680);
-  replies=[oldest,middle,latest,newReply];
-  assert.equal(bridge.previousResponse(false),true);
-  assert.equal(jumps.at(-1).top,1668,'new reply resets cursor');
+  assert.equal(bridge.previousResponse(),'jumped');
+  assert.equal(transcript.scrollTop,1388,'manual scroll resets cursor');
+  const newReply=mockReply('fourth',2300);
+  replies=[oldest,middle,latest,newReply,unrelated];
+  transcript.scrollTop=2600;
+  assert.equal(bridge.previousResponse(),'jumped');
+  assert.equal(transcript.scrollTop,2288,'new reply resets cursor');
   sandbox.location.pathname='/c/other-response-chat';
-  assert.equal(bridge.previousResponse(false),true);
-  assert.equal(jumps.at(-1).top,1668,'route change resets cursor');
-  main.scrollTop=1000;
+  transcript.scrollTop=2600;
+  assert.equal(bridge.previousResponse(),'jumped');
+  assert.equal(transcript.scrollTop,2288,'route change resets cursor');
+  transcript.scrollTop=1000;
   emit('pointerdown',main);
-  assert.equal(bridge.previousResponse(false),true);
-  assert.equal(jumps.at(-1).top,688,'manual position picks nearest earlier reply');
+  assert.equal(bridge.previousResponse(),'jumped');
+  assert.equal(transcript.scrollTop,688,'manual position picks nearest earlier reply');
+  // Safari fallback: scrollTo silently ignores instant, direct assignment works.
+  transcript.scrollTop=2600;
+  transcript.scrollTo=()=>{};
+  emit('pointerdown',main);
+  assert.equal(bridge.previousResponse(),'jumped');
+  assert.equal(transcript.scrollTop,2288);
   replies=[];
-  assert.equal(bridge.previousResponse(false),false,'empty chat is a no-op');
-  delete main.scrollTo;
+  assert.equal(bridge.previousResponse(),'not-found','empty chat is reported');
+  delete sandbox.document.querySelectorAll;
 
   // OAuth / SSO authorize endpoints must stay inside WKWebView, while non-auth pages on the same domains open externally.
   tap();
