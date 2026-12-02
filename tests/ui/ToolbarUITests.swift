@@ -596,6 +596,9 @@ final class ToolbarUITests: XCTestCase {
         let moved = toggle.frame
         app.terminate()
         app.launch()
+        // Native controls are available before a freshly launched WebContent
+        // process finishes publishing accessibility. Wait for the real page.
+        requireFixture("Waiting for web tap", in: app, timeout: 90)
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
         XCTAssertFalse(reload.isHittable)
         XCTAssertEqual(toggle.frame.midX, moved.midX, accuracy: 6)
