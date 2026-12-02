@@ -118,6 +118,8 @@ struct ToolbarWebKitTest {
             document.querySelectorAll=function(...args){scans++;return original.apply(this,args);};
             const turn=document.createElement('div');
             turn.dataset.turnKey='modern-turn';
+            // Keep the synthetic transcript from resizing the visual viewport.
+            turn.style.cssText='height:100px;overflow:hidden;contain:layout size';
             document.querySelector('main').append(turn);
             await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
             scans=0;
@@ -131,6 +133,7 @@ struct ToolbarWebKitTest {
             await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
             document.querySelectorAll=original;
             turn.remove();
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
             return scans===0;
             """) as? Bool) == true,"Modern transcript streaming and viewport events reuse cached composer without document scans")
         try require((try js(web,"""
