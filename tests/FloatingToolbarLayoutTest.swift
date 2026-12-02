@@ -59,6 +59,15 @@ struct FloatingToolbarLayoutTest {
         spacing.updateViewport(fullViewport)
         precondition(spacing.trailingSpace == 20)
         precondition(!spacing.record(20) && spacing.trailingSpace == 20)
+        // Keyboard transitions can yield more than eight intermediate safe
+        // viewports. The original full-screen reserve must survive them.
+        for height in stride(from: 730, through: 380, by: -35) {
+            spacing.updateViewport(CGRect(x: 0, y: 59, width: 390, height: height))
+            _ = spacing.record(8)
+        }
+        precondition(spacing.trailingSpace == 8)
+        spacing.updateViewport(CGRect(x: 0, y: 59, width: 390, height: 750.5))
+        precondition(spacing.trailingSpace == 20)
         let full = FloatingToolbarLayout(width:390,height:750,panelWidth:44,panelHeight:248,margin:6)
         let compact = FloatingToolbarLayout(width:390,height:750,panelWidth:44,panelHeight:44,margin:6)
         func near(_ a: Double,_ b: Double) { precondition(abs(a-b)<0.00001) }

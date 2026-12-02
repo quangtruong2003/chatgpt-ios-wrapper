@@ -130,6 +130,14 @@ struct DockedComposerSpacing {
             width = frame.size.width
             height = frame.size.height
         }
+
+        func sameHorizontalGeometry(as other: Viewport) -> Bool {
+            abs(x - other.x) <= 1 && abs(width - other.width) <= 1
+        }
+
+        func matches(_ other: Viewport) -> Bool {
+            sameHorizontalGeometry(as: other) && abs(y - other.y) <= 1 && abs(height - other.height) <= 1
+        }
     }
 
     private struct Sample {
@@ -147,7 +155,7 @@ struct DockedComposerSpacing {
         guard viewport != self.viewport else { return }
         self.viewport = viewport
         // Keyboard dismissal can return to a measured viewport while the composer is hidden.
-        if let sample = samples.last(where: { $0.viewport == viewport }) {
+        if let sample = samples.last(where: { $0.viewport.matches(viewport) }) {
             trailingSpace = sample.space
         }
         measuredViewport = false
@@ -159,9 +167,20 @@ struct DockedComposerSpacing {
         measuredViewport = true
         let changed = abs(trailingSpace - measuredSpace) >= 0.75
         if changed { trailingSpace = measuredSpace }
-        samples.removeAll { $0.viewport == viewport }
+        samples.removeAll { $0.viewport.matches(viewport) }
         samples.append(Sample(viewport: viewport, space: trailingSpace))
-        if samples.count > 4 { samples.removeFirst() }
+        // The keyboard animation can produce many intermediate viewports.
+        // Preserve the tallest sample for each horizontal geometry instead of
+        // letting transient keyboard frames evict the full-screen reserve.
+        if samples.count > 8 {
+            let transient = samples.indices.dropLast().first { i in
+                samples.contains { other in
+                    other.viewport.sameHorizontalGeometry(as: samples[i].viewport) &&
+                    other.viewport.height > samples[i].viewport.height + 1
+                }
+            }
+            samples.remove(at: transient ?? samples.startIndex)
+        }
         return changed
     }
 }
