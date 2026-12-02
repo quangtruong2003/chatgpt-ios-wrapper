@@ -32,6 +32,7 @@ jobs:
       digest: ${{ steps.package.outputs.digest }}
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
+      NATIVE_MODULE_CACHE: ${{ github.workspace }}/.ci-cache/native-swift-modules
     steps:
       - name: Verify requested commit
         env:
@@ -57,69 +58,86 @@ jobs:
         id: toolchain
         run: |
           set -euo pipefail
-          xcodebuild -version
-          key=$( { xcodebuild -version; xcode-select -p; xcrun --sdk iphoneos --show-sdk-build-version; xcrun --sdk iphonesimulator --show-sdk-build-version; sw_vers -buildVersion; printf '%s\n' "${ImageVersion:-unknown}"; } | shasum -a 256 | cut -c1-20)
+          developer=$(xcode-select -p)
+          version=$(xcodebuild -version)
+          printf '%s\n' "$version"
+          # Read SDK metadata directly rather than repeatedly launching xcrun.
+          key=$( { printf '%s\n' "$version" "$developer" "${ImageVersion:-unknown}"; sw_vers -buildVersion; find "$developer/Platforms/iPhoneOS.platform/Developer/SDKs" "$developer/Platforms/iPhoneSimulator.platform/Developer/SDKs" -name SDKSettings.plist -type f -exec shasum -a 256 {} + | sort; } | shasum -a 256 | cut -c1-20)
           echo "key=$key" >> "$GITHUB_OUTPUT"
-      - name: Cache Xcode SDK modules
-        uses: actions/cache@v4
+      - name: Restore native Swift modules
+        id: native-modules
+        uses: actions/cache/restore@v4
+        continue-on-error: true
         with:
-          path: |
-            build/ModuleCache.noindex
-            ui-test-build/ModuleCache.noindex
-          key: xcode-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}
-          restore-keys: |
-            xcode-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}-
+          path: .ci-cache/native-swift-modules
+          key: native-swift-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}
+      - name: Restore simulator SDK modules
+        id: simulator-modules
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: ui-test-build/ModuleCache.noindex
+          key: simulator-sdk-modules-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}
       - name: Test web interaction bridge
         run: node tests/download-bridge.test.cjs
       - name: Test session persistence and download library
         run: |
           set -euo pipefail
-          swiftc Sources/ConversationSession.swift tests/ConversationSessionTest.swift -o "$RUNNER_TEMP/conversation-session-test"
+          mkdir -p "$NATIVE_MODULE_CACHE"
+          swiftc -module-cache-path "$NATIVE_MODULE_CACHE" Sources/ConversationSession.swift tests/ConversationSessionTest.swift -o "$RUNNER_TEMP/conversation-session-test"
           "$RUNNER_TEMP/conversation-session-test"
-          swiftc Sources/DownloadLibrary.swift tests/DownloadLibraryTest.swift -o "$RUNNER_TEMP/download-library-test"
+          swiftc -module-cache-path "$NATIVE_MODULE_CACHE" Sources/DownloadLibrary.swift tests/DownloadLibraryTest.swift -o "$RUNNER_TEMP/download-library-test"
           "$RUNNER_TEMP/download-library-test"
       - name: Test native image validation
         run: |
           set -euo pipefail
-          swiftc Sources/ImagePreviewFile.swift tests/ImagePreviewFileTest.swift -o "$RUNNER_TEMP/image-preview-test"
+          swiftc -module-cache-path "$NATIVE_MODULE_CACHE" Sources/ImagePreviewFile.swift tests/ImagePreviewFileTest.swift -o "$RUNNER_TEMP/image-preview-test"
           "$RUNNER_TEMP/image-preview-test"
       - name: Test floating toolbar geometry
         run: |
           set -euo pipefail
-          swiftc Sources/FloatingToolbarLayout.swift tests/FloatingToolbarLayoutTest.swift -o "$RUNNER_TEMP/toolbar-test"
+          swiftc -module-cache-path "$NATIVE_MODULE_CACHE" Sources/FloatingToolbarLayout.swift tests/FloatingToolbarLayoutTest.swift -o "$RUNNER_TEMP/toolbar-test"
           "$RUNNER_TEMP/toolbar-test"
       - name: Test native toolbar interaction lifecycle
         run: |
           set -euo pipefail
-          swiftc Sources/ToolbarInteractionState.swift tests/ToolbarInteractionStateTest.swift -o "$RUNNER_TEMP/toolbar-interaction-test"
+          swiftc -module-cache-path "$NATIVE_MODULE_CACHE" Sources/ToolbarInteractionState.swift tests/ToolbarInteractionStateTest.swift -o "$RUNNER_TEMP/toolbar-interaction-test"
           "$RUNNER_TEMP/toolbar-interaction-test"
       - name: Test toolbar settings and update checker
         run: |
           set -euo pipefail
-          swiftc Sources/ToolbarSettings.swift tests/ToolbarSettingsTest.swift -o "$RUNNER_TEMP/toolbar-settings-test"
+          swiftc -module-cache-path "$NATIVE_MODULE_CACHE" Sources/ToolbarSettings.swift tests/ToolbarSettingsTest.swift -o "$RUNNER_TEMP/toolbar-settings-test"
           "$RUNNER_TEMP/toolbar-settings-test"
       - name: Test toolbar with real WebKit
         run: |
           set -euo pipefail
-          swiftc -parse-as-library tests/ToolbarWebKitTest.swift -o "$RUNNER_TEMP/toolbar-webkit-test"
+          swiftc -module-cache-path "$NATIVE_MODULE_CACHE" -parse-as-library tests/ToolbarWebKitTest.swift -o "$RUNNER_TEMP/toolbar-webkit-test"
           "$RUNNER_TEMP/toolbar-webkit-test"
+      - name: Save native Swift modules
+        if: ${{ !cancelled() && steps.native-modules.outputs.cache-hit != 'true' && steps.toolchain.outputs.key != '' }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .ci-cache/native-swift-modules
+          key: native-swift-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}
       - name: Prepare project
         run: |
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
           sips -z 1024 1024 artwork/icon.png --out Assets.xcassets/AppIcon.appiconset/AppIcon.png
           if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
           xcodegen generate
-      - name: Build iOS app
-        run: |
-          set -o pipefail
-          xcodebuild -project ChatGPTNativeWrapper.xcodeproj -scheme ChatGPTNativeWrapper -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
       - name: Build iOS Simulator tests
         env:
           SIMULATOR_ID: ${{ steps.simulator.outputs.device }}
         run: |
           set -euo pipefail
           xcodebuild -project ChatGPTNativeWrapper.xcodeproj -scheme ChatGPTNativeWrapper -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -parallel-testing-enabled NO -derivedDataPath ui-test-build build-for-testing
+      - name: Save simulator SDK modules
+        if: ${{ !cancelled() && steps.simulator-modules.outputs.cache-hit != 'true' && steps.toolchain.outputs.key != '' }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ui-test-build/ModuleCache.noindex
+          key: simulator-sdk-modules-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}
       - name: Wait for iOS Simulator
         env:
           SIMULATOR_ID: ${{ steps.simulator.outputs.device }}
@@ -146,6 +164,24 @@ jobs:
             ${{ runner.temp }}/downloads-ui
           if-no-files-found: warn
           retention-days: 7
+      - name: Restore release SDK modules
+        id: release-modules
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: build/ModuleCache.noindex
+          key: release-sdk-modules-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}
+      - name: Build iOS app
+        run: |
+          set -o pipefail
+          xcodebuild -project ChatGPTNativeWrapper.xcodeproj -scheme ChatGPTNativeWrapper -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Save release SDK modules
+        if: ${{ !cancelled() && steps.release-modules.outcome != 'skipped' && steps.release-modules.outputs.cache-hit != 'true' && steps.toolchain.outputs.key != '' }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: build/ModuleCache.noindex
+          key: release-sdk-modules-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}
       - name: Package and verify IPA
         id: package
         run: |
