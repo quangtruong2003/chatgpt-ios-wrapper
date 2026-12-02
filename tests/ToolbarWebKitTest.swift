@@ -321,17 +321,26 @@ struct ToolbarWebKitTest {
             const target = id => panel.querySelector('[data-message-id="'+id+'"]');
             const at = id => Math.abs(target(id).getBoundingClientRect().top-panel.getBoundingClientRect().top-12) <= 2;
             panel.scrollTo({top:panel.scrollHeight,behavior:'instant'});
-            if (bridge.previousResponse() !== 'jumped' || !at('answer3')) return false;
-            if (bridge.previousResponse() !== 'jumped' || !at('answer2')) return false;
-            if (bridge.previousResponse() !== 'jumped' || !at('answer1')) return false;
+            if (bridge.previousResponse() !== 'jumped' || !at('question3')) return false;
+            if (bridge.previousResponse() !== 'jumped' || !at('question2')) return false;
+            if (bridge.previousResponse() !== 'jumped' || !at('question1')) return false;
             if (bridge.previousResponse() !== 'at-start') return false;
             panel.scrollTo({top:panel.scrollHeight,behavior:'instant'});
             panel.dispatchEvent(new Event('pointerdown',{bubbles:true}));
-            if (bridge.previousResponse() !== 'jumped' || !at('answer3')) return false;
+            if (bridge.previousResponse() !== 'jumped' || !at('question3')) return false;
             panel.append(message('user','question4'),message('assistant','answer4'),spacer(100));
             panel.scrollTo({top:panel.scrollHeight,behavior:'instant'});
-            return bridge.previousResponse() === 'jumped' && at('answer4');
-            """) as? Bool) == true, "Previous response jumps to actual assistant starts, skips user messages, stops and resets")
+            if(bridge.previousResponse() !== 'jumped' || !at('question4')) return false;
+            // A modern turn can contain both the prompt and its answer.
+            const mixed=document.createElement('div');
+            mixed.dataset.turnKey='mixed2';
+            const question2=target('question2'), answer2=target('answer2');
+            question2.before(mixed);
+            mixed.append(question2,answer2);
+            const list=bridge.responseList();
+            if(list.items.length!==4 || list.items.map(x=>x.preview).join(',')!=='question4,question3,question2,question1') return false;
+            return bridge.selectResponse(list.ticket,1)==='jumped' && at('question2');
+            """) as? Bool) == true, "Previous sent message jumps to actual user starts, skips assistant messages, stops and resets")
         try require((try js(web, """
             const bridge = window.__chatWrapper;
             document.querySelector('main:not([hidden])').remove();
@@ -341,6 +350,7 @@ struct ToolbarWebKitTest {
             const transcript=document.createElement('ol');
             transcript.setAttribute('data-conversation-transcript','');
             transcript.style.cssText='margin:0;padding:0;list-style:none';
+            const head=document.createElement('li');head.style.height='80px';transcript.append(head);
             for(let i=1;i<=3;i++){
               for(const role of ['user','assistant']){
                 const item=document.createElement('li');
@@ -358,11 +368,11 @@ struct ToolbarWebKitTest {
             panel.append(transcript,tail);document.body.append(panel);
             const at=id=>Math.abs(document.getElementById(id).getBoundingClientRect().top-panel.getBoundingClientRect().top-12)<=2;
             panel.scrollTo({top:panel.scrollHeight,behavior:'instant'});
-            if(bridge.previousResponse()!=='jumped'||!at('assistant3'))return false;
-            if(bridge.previousResponse()!=='jumped'||!at('assistant2'))return false;
-            if(bridge.previousResponse()!=='jumped'||!at('assistant1'))return false;
+            if(bridge.previousResponse()!=='jumped'||!at('user3'))return false;
+            if(bridge.previousResponse()!=='jumped'||!at('user2'))return false;
+            if(bridge.previousResponse()!=='jumped'||!at('user1'))return false;
             return bridge.previousResponse()==='at-start';
-            """) as? Bool) == true, "New semantic transcript list without legacy assistant markers")
+            """) as? Bool) == true, "New semantic transcript list without legacy user markers")
         delegate.finished=false
         web.goBack()
         try wait("back navigation") { delegate.finished }

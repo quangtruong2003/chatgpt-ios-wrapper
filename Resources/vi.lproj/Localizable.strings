@@ -147,11 +147,11 @@
 "Update Check Failed" = "Không thể kiểm tra cập nhật";
 "Could not check for updates. Check your connection and try again." = "Không thể kiểm tra cập nhật. Hãy kiểm tra kết nối mạng rồi thử lại.";
 
-"Previous response" = "Đầu câu trả lời";
-"Jumps to the beginning of a response; tap again for the previous response" = "Cuộn đến đầu câu trả lời; nhấn tiếp để xem câu trả lời trước";
+"Previous sent message" = "Đầu tin nhắn đã gửi";
+"Jumps to the beginning of your sent message; tap again for an earlier message" = "Cuộn đến đầu tin nhắn bạn đã gửi; nhấn tiếp để xem tin nhắn trước";
 
-"Unable to locate a response. Please try again." = "Không tìm thấy câu trả lời để cuộn. Vui lòng thử lại.";
+"Unable to locate a sent message. Please try again." = "Không tìm thấy tin nhắn đã gửi. Vui lòng thử lại.";
 
-"Response list" = "Danh sách câu trả lời";
-"Response" = "Câu trả lời";
-"Hold to choose a response" = "Nhấn giữ để chọn câu trả lời";
+"Sent messages" = "Danh sách tin nhắn đã gửi";
+"Sent message" = "Tin nhắn";
+"Hold to choose a sent message" = "Nhấn giữ để chọn tin nhắn đã gửi";

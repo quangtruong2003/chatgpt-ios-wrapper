@@ -418,7 +418,7 @@ private final class ResponseListController: UITableViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = NSLocalizedString("Response list", comment: "")
+        title = NSLocalizedString("Sent messages", comment: "")
         tableView.accessibilityIdentifier = "responses.list"
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 72
@@ -442,9 +442,9 @@ private final class ResponseListController: UITableViewController {
         let cell = tableView.dequeueReusableCell(withIdentifier: "response") ??
             UITableViewCell(style: .default, reuseIdentifier: "response")
         var content = UIListContentConfiguration.subtitleCell()
-        content.text = entry.preview.isEmpty ? NSLocalizedString("Response", comment: "") : entry.preview
+        content.text = entry.preview.isEmpty ? NSLocalizedString("Sent message", comment: "") : entry.preview
         content.textProperties.numberOfLines = 3
-        content.secondaryText = "\(NSLocalizedString("Response", comment: "")) \(entry.index + 1)"
+        content.secondaryText = "\(NSLocalizedString("Sent message", comment: "")) \(entry.index + 1)"
         content.secondaryTextProperties.color = .secondaryLabel
         cell.contentConfiguration = content
         cell.accessoryType = .disclosureIndicator
@@ -945,15 +945,15 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             webView.evaluateJavaScript("window.__chatWrapper?.previousResponse?.()") { [weak self] result, error in
                 guard let self, self.navigationRevision == revision else { return }
                 if let error {
-                    self.performanceLogger.error("Previous response bridge error: \(error.localizedDescription, privacy: .private)")
-                    self.showNotice("Unable to locate a response. Please try again.", kind: .warning)
+                    self.performanceLogger.error("Sent message bridge error: \(error.localizedDescription, privacy: .private)")
+                    self.showNotice("Unable to locate a sent message. Please try again.", kind: .warning)
                 } else if let result = result as? String {
-                    self.performanceLogger.info("Previous response result: \(result, privacy: .public)")
+                    self.performanceLogger.info("Sent message result: \(result, privacy: .public)")
                     if result == "not-found" || result == "blocked" {
-                        self.showNotice("Unable to locate a response. Please try again.", kind: .warning)
+                        self.showNotice("Unable to locate a sent message. Please try again.", kind: .warning)
                     }
                 } else {
-                    self.showNotice("Unable to locate a response. Please try again.", kind: .warning)
+                    self.showNotice("Unable to locate a sent message. Please try again.", kind: .warning)
                 }
             }
         } else {
@@ -974,7 +974,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             guard error == nil, let payload = result as? [String: Any],
                   let ticket = payload["ticket"] as? String,
                   let items = payload["items"] as? [[String: Any]], !items.isEmpty else {
-                self.showNotice("Unable to locate a response. Please try again.", kind: .warning)
+                self.showNotice("Unable to locate a sent message. Please try again.", kind: .warning)
                 return
             }
             let entries = items.compactMap { item -> ResponseListEntry? in
@@ -990,7 +990,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 ) { [weak self] result in
                     guard let self, self.navigationRevision == revision else { return }
                     if case .success(let value) = result, value as? String == "jumped" { return }
-                    self.showNotice("Unable to locate a response. Please try again.", kind: .warning)
+                    self.showNotice("Unable to locate a sent message. Please try again.", kind: .warning)
                 }
             }, clear: { [weak self] in
                 guard let self, self.navigationRevision == revision, self.webView.url == route else { return }
@@ -1965,6 +1965,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             let modern = ProcessInfo.processInfo.arguments.contains("--response-navigation-modern")
             let turns = modern ? """
             <div class="timeline-content">
+            <div style="height:80px"></div>
             <div class="turn" data-turn-key="q1"><div data-content-search-unit-key="q1:0:user">Question one</div></div>
             <div class="turn" data-turn-key="a1"><div data-content-search-turn-key="a1"><div data-content-search-unit-key="a1:0:assistant"><h4 data-conversation-role="assistant" class="sr">ChatGPT said</h4>First response</div></div></div>
             <div class="turn" data-turn-key="q2"><div data-chatgpt-search-unit-key="q2:0:user">Question two</div></div>
@@ -1973,11 +1974,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             <div class="turn" data-turn-key="a3"><h4 data-conversation-role="assistant" class="sr">ChatGPT said</h4><div data-chatgpt-search-message-ids="a3">Third response</div></div>
             <div style="height:200px"></div></div>
             """ : """
-            <article data-turn="user">Question one</article>
+            <div style="height:80px"></div>
+            <article data-turn="user" data-turn-id="q1">Question one</article>
             <article data-turn="assistant" data-turn-id="a1"><div data-message-author-role="assistant">First response</div></article>
-            <article data-turn="user">Question two</article>
+            <article data-turn="user" data-turn-id="q2">Question two</article>
             <article data-testid="conversation-turn-4" data-turn-id="a2"><div data-message-author-role="assistant">Second response</div><div data-message-author-role="assistant">Second response continuation</div></article>
-            <article data-turn="user">Question three</article>
+            <article data-turn="user" data-turn-id="q3">Question three</article>
             <article data-turn="assistant" data-turn-id="a3">Third response</article>
             <div style="height:200px"></div>
             """
@@ -1992,7 +1994,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
             </style></head><body>
             <div id="status">Preparing response fixture</div>
-            <main hidden><div data-message-author-role="assistant">Hidden reply</div></main>
+            <main hidden><div data-message-author-role="user">Hidden prompt</div></main>
             <main><div id="transcript">
             \(turns)
             </div></main>
@@ -2005,8 +2007,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
               panel.style.flexDirection='column-reverse';
             }
             const report=()=>{
-              let status=(modern ? Math.abs(panel.scrollTop)<=3 : panel.scrollHeight-panel.clientHeight-panel.scrollTop<=3)?'At bottom':'Between responses';
-              for (const [id,name] of [['a1','First response start'],['a2','Second response start'],['a3','Third response start']]){
+              let status=(modern ? Math.abs(panel.scrollTop)<=3 : panel.scrollHeight-panel.clientHeight-panel.scrollTop<=3)?'At bottom':'Between messages';
+              for (const [id,name] of [['q1','First sent message start'],['q2','Second sent message start'],['q3','Third sent message start']]){
                 const node=document.querySelector('[data-turn-id="'+id+'"],[data-turn-key="'+id+'"]');
                 if(Math.abs(node.getBoundingClientRect().top-panel.getBoundingClientRect().top-12)<=3) status=name;
               }
@@ -3816,17 +3818,17 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         const reversed = getComputedStyle(el).flexDirection === 'column-reverse';
         return {min:reversed ? -extent : 0,max:reversed ? 0 : extent};
       };
-      // On demand only. Recognize all documented transcript variants.
+      // On demand only. Resolve user-sent messages across supported transcript variants.
       const resolveResponses = () => {
         const route = composerRouteKey();
-        const roleSelector = '[data-message-author-role="assistant"]';
-        const turnSelector = '[data-turn="assistant"]';
-        const unitSelector = '[data-content-search-unit-key$=":assistant"],[data-chatgpt-search-unit-key$=":assistant"]';
-        const messageSelector = '[data-message-role="assistant"],[data-message-author="assistant"]';
-        const headingSelector = '[data-conversation-role="assistant"]';
-        const bodySelector = '[data-assistant-markdown],[data-markdown-text-style="assistant-message"]';
+        const roleSelector = '[data-message-author-role="user"]';
+        const turnSelector = '[data-turn="user"]';
+        const unitSelector = '[data-content-search-unit-key$=":user"],[data-chatgpt-search-unit-key$=":user"]';
+        const messageSelector = '[data-message-role="user"],[data-message-author="user"]';
+        const headingSelector = '[data-conversation-role="user"]';
+        const bodySelector = '[data-user-message-bubble]';
         const wrapperSelector = '[data-testid="conversation-turn"],[data-testid^="conversation-turn-"],[data-turn-id]';
-        const userSelector = '[data-content-search-unit-key$=":user"],[data-chatgpt-search-unit-key$=":user"],[data-message-role="user"],[data-message-author="user"],[data-message-author-role="user"],[data-turn="user"],[data-conversation-role="user"],[data-user-message-bubble]';
+        const assistantSelector = '[data-message-author-role="assistant"],[data-turn="assistant"],[data-message-role="assistant"],[data-message-author="assistant"],[data-content-search-unit-key$=":assistant"],[data-chatgpt-search-unit-key$=":assistant"],[data-conversation-role="assistant"],[data-assistant-markdown],[data-markdown-text-style="assistant-message"]';
         const markerSelector = [turnSelector,roleSelector,unitSelector,messageSelector,headingSelector,bodySelector].join(',');
         const root = document.scrollingElement;
         const isVisible = node => node.isConnected !== false &&
@@ -3835,19 +3837,23 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         const anchors = [];
         const seen = new Set();
         for (const marker of document.querySelectorAll(markerSelector)) {
-          if (marker.closest('[hidden],[inert],[aria-hidden="true"]') || marker.closest(userSelector)) continue;
+          if (marker.closest('[hidden],[inert],[aria-hidden="true"]') || marker.closest(assistantSelector)) continue;
           const unit = marker.closest(unitSelector);
           const modernTurn = marker.closest('[data-content-search-turn-key]') || marker.closest('[data-turn-key]');
-          // Never jump to the user's prompt when a wrapper contains both
-          // roles. Assistant-only wrappers group streamed parts into one turn.
-          const assistantOnlyTurn = modernTurn && !modernTurn.querySelector?.(userSelector) ? modernTurn : null;
-          const semantic = marker.closest(messageSelector) || marker.closest(turnSelector);
-          const anchor = semantic || assistantOnlyTurn || unit || marker.closest(wrapperSelector) ||
-            marker.parentElement?.closest(roleSelector) ||
-            (marker.getAttribute('data-conversation-role') === 'assistant' ? marker.parentElement : marker);
-          if (!anchor || seen.has(anchor) || !isVisible(anchor)) continue;
+          // A mixed-role turn may contain the answer below the prompt.
+          // Only promote to a wrapper when it contains no assistant marker.
+          const legacyTurn = marker.closest(wrapperSelector);
+          const userOnly = node => node && !node.querySelector?.(assistantSelector);
+          const semantic = marker.closest(turnSelector) || marker.closest(messageSelector);
+          const role = marker.closest(roleSelector);
+          const bubble = marker.closest(bodySelector);
+          const anchor = (userOnly(semantic) ? semantic : null) ||
+            (userOnly(modernTurn) ? modernTurn : null) ||
+            (userOnly(legacyTurn) ? legacyTurn : null) || unit || role || bubble ||
+            (marker.getAttribute('data-conversation-role') === 'user' ? marker.parentElement : marker);
+          if (!anchor || !userOnly(anchor) || seen.has(anchor) || !isVisible(anchor)) continue;
           // If a message body or heading also matched inside an already
-          // recognized response, retain only its enclosing response anchor.
+          // recognized sent message, retain only its enclosing message anchor.
           let nested = false;
           for (let parent=anchor.parentElement; parent; parent=parent.parentElement) {
             if (seen.has(parent)) { nested=true; break; }
@@ -3947,7 +3953,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           }
         }
         if (index<0) {
-          // From the bottom, read the latest response, even if its start
+          // From the bottom, read the latest sent message, even if its start
           // is already on screen. From a manual position, move strictly up.
           if (bounds.max-current<=24) index=candidates.length-1;
           else {

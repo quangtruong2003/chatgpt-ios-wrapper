@@ -352,9 +352,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             hold.cancelsTouchesInView = true
             btn.addGestureRecognizer(hold)
             panGesture?.require(toFail: hold)
-            btn.accessibilityHint = NSLocalizedString("Hold to choose a response", comment: "")
+            btn.accessibilityHint = NSLocalizedString("Hold to choose a sent message", comment: "")
             btn.accessibilityCustomActions = [
-                UIAccessibilityCustomAction(name: NSLocalizedString("Response list", comment: ""),
+                UIAccessibilityCustomAction(name: NSLocalizedString("Sent messages", comment: ""),
                                             target: self, selector: #selector(accessibilityResponseList(_:)))
             ]
         case .findOnPage:
@@ -1480,7 +1480,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             (.downloads, "Downloads", "arrow.down.circle", "toolbar.action.downloads", false),
             (.home, "New chat", "square.and.pencil", "toolbar.action.home", false),
             (.settings, "Toolbar settings", "gearshape", "toolbar.action.settings", false),
-            (.previousResponse, "Previous response", ToolbarAction.previousResponse.symbolName, "toolbar.action.previousResponse", false)
+            (.previousResponse, "Previous sent message", ToolbarAction.previousResponse.symbolName, "toolbar.action.previousResponse", false)
         ]
         let contentHeight = CGFloat(actions.count) * rowHeight + separatorBlockHeight + 8
         let popup = ToolbarPopupLayout(

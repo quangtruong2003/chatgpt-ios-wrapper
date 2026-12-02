@@ -274,8 +274,8 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   assert.equal(main.scrollTop, 0, 'scrollToEdge top reaches zero');
 
   // Response navigation: separate panes, semantic turns and immediate jumps.
-  const roleSelector='[data-message-author-role="assistant"]';
-  const turnSelector='[data-turn="assistant"]';
+  const roleSelector='[data-message-author-role="user"]';
+  const turnSelector='[data-turn="user"]';
   const mainSelector='main,[role="main"]';
   const root={scrollTop:0,scrollHeight:200,clientHeight:200};
   const scrollerFor=(height,viewport)=>({
@@ -301,8 +301,10 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   const duplicate=mockReply('part',750,transcript,false,false,middle);
   const hiddenReply=mockReply('hidden',1600,transcript,false,true);
   const unrelated=mockReply('secondary',500,secondary,true);
-  let replies=[oldest,middle,duplicate,latest,hiddenReply,unrelated];
-  sandbox.document.querySelectorAll=sel=>sel.includes(turnSelector)&&sel.includes(roleSelector)?replies:[];
+  const assistant=mockReply('assistant',1800);
+  assistant.closest=selector=>selector.includes('[data-message-author-role="assistant"]')?assistant:null;
+  let replies=[oldest,middle,duplicate,latest,hiddenReply,unrelated,assistant];
+  sandbox.document.querySelectorAll=sel=>sel.includes(turnSelector)&&sel.includes(roleSelector)?replies.filter(node=>node!==assistant):[];
   sandbox.document.scrollingElement=root;
   sandbox.getComputedStyle=()=>({overflowY:'auto',visibility:'visible',scrollPaddingTop:'12px'});
   assert.equal(bridge.previousResponse(),'jumped');
@@ -346,8 +348,8 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   const modern=(id,y,attribute)=>{
     const node=mockReply(id,y,reverse);
     node.closest=selector=>selector.includes('[hidden]')?null:
-      selector.includes('['+attribute+'$=":assistant"]')?node:null;
-    node.getAttribute=attr=>attr===attribute?id+':0:assistant':null;
+      selector.includes('['+attribute+'$=":user"]')?node:null;
+    node.getAttribute=attr=>attr===attribute?id+':0:user':null;
     return node;
   };
   const modernOld=modern('old',-2200,'data-content-search-unit-key');
@@ -365,12 +367,12 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   emit('pointerdown',main);
   assert.equal(bridge.previousResponse(),'jumped');
   assert.equal(reverse.scrollTop,-462);
-  modernOld.textContent='Old answer';
-  modernMiddle.textContent='Middle answer';
-  modernLatest.textContent='Latest answer';
+  modernOld.textContent='Old prompt';
+  modernMiddle.textContent='Middle prompt';
+  modernLatest.textContent='Latest prompt';
   const list=bridge.responseList();
   assert.deepEqual(Array.from(list.items,x=>x.index),[2,1,0]);
-  assert.deepEqual(Array.from(list.items,x=>x.preview),['Latest answer','Middle answer','Old answer']);
+  assert.deepEqual(Array.from(list.items,x=>x.preview),['Latest prompt','Middle prompt','Old prompt']);
   reverse.scrollTop=0;
   assert.equal(bridge.selectResponse(list.ticket,1),'jumped');
   assert.equal(reverse.scrollTop,-1412,'list selection jumps straight to middle');
@@ -378,8 +380,8 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   const stale=bridge.responseList();
   sandbox.location.pathname='/c/different-chat';
   assert.equal(bridge.selectResponse(stale.ticket,0),'not-found','stale selection cannot scroll another chat');
-  replies=[];
-  assert.equal(bridge.previousResponse(),'not-found','empty chat is reported');
+  replies=[assistant];
+  assert.equal(bridge.previousResponse(),'not-found','assistant-only chat has no sent messages');
   assert.equal(bridge.responseList().items.length,0);
   delete sandbox.document.querySelectorAll;
 

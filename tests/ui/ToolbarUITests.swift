@@ -175,15 +175,15 @@ final class ToolbarUITests: XCTestCase {
         add(searchScreenshot)
     }
 
-    func testPreviousResponseJumpsImmediatelyThroughNativeToolbar() throws {
-        try checkResponseNavigation(modern: false)
+    func testPreviousSentMessageJumpsImmediatelyThroughNativeToolbar() throws {
+        try checkSentMessageNavigation(modern: false)
     }
 
-    func testPreviousResponseJumpsInModernReversedTimeline() throws {
-        try checkResponseNavigation(modern: true)
+    func testPreviousSentMessageJumpsInModernReversedTimeline() throws {
+        try checkSentMessageNavigation(modern: true)
     }
 
-    private func checkResponseNavigation(modern: Bool) throws {
+    private func checkSentMessageNavigation(modern: Bool) throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--toolbar-ui-test", "--response-navigation-ui-test", "-AppleLanguages", "(en)"]
@@ -193,27 +193,29 @@ final class ToolbarUITests: XCTestCase {
         let jump = app.buttons["toolbar.previousResponse"]
         XCTAssertTrue(jump.waitForExistence(timeout: 8))
         XCTAssertTrue(jump.isHittable)
-        for name in ["Third response start", "Second response start", "First response start"] {
+        for name in ["Third sent message start", "Second sent message start", "First sent message start"] {
             jump.tap()
             XCTAssertTrue(app.webViews.staticTexts[name].waitForExistence(timeout: 3),
                           "Native tap must land at \(name)")
         }
         jump.tap()
-        XCTAssertTrue(app.webViews.staticTexts["First response start"].exists)
+        XCTAssertTrue(app.webViews.staticTexts["First sent message start"].exists)
         app.buttons["toolbar.scrollBottom"].tap()
         XCTAssertTrue(app.webViews.staticTexts["At bottom"].waitForExistence(timeout: 5))
         jump.tap()
-        XCTAssertTrue(app.webViews.staticTexts["Third response start"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.webViews.staticTexts["Third sent message start"].waitForExistence(timeout: 3))
         jump.press(forDuration: 0.5)
-        let list = app.navigationBars["Response list"]
+        let list = app.navigationBars["Sent messages"]
         XCTAssertTrue(list.waitForExistence(timeout: 5))
         let second = app.cells["responses.item.1"]
         XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertTrue(second.staticTexts["Question two"].exists)
+        XCTAssertEqual(app.tables["responses.list"].cells.count, 3, "Only sent messages belong in the picker")
         second.tap()
-        XCTAssertTrue(app.webViews.staticTexts["Second response start"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.webViews.staticTexts["Second sent message start"].waitForExistence(timeout: 5))
         XCTAssertFalse(list.exists)
         jump.tap()
-        XCTAssertTrue(app.webViews.staticTexts["First response start"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.webViews.staticTexts["First sent message start"].waitForExistence(timeout: 3))
     }
 
     func testToolbarSettingsCustomizationAndNativeUpdateAlert() throws {

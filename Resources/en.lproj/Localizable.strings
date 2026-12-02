@@ -147,11 +147,11 @@
 "Update Check Failed" = "Update Check Failed";
 "Could not check for updates. Check your connection and try again." = "Could not check for updates. Check your connection and try again.";
 
-"Previous response" = "Previous response";
-"Jumps to the beginning of a response; tap again for the previous response" = "Jumps to the beginning of a response; tap again for the previous response";
+"Previous sent message" = "Previous sent message";
+"Jumps to the beginning of your sent message; tap again for an earlier message" = "Jumps to the beginning of your sent message; tap again for an earlier message";
 
-"Unable to locate a response. Please try again." = "Unable to locate a response. Please try again.";
+"Unable to locate a sent message. Please try again." = "Unable to locate a sent message. Please try again.";
 
-"Response list" = "Response list";
-"Response" = "Response";
-"Hold to choose a response" = "Hold to choose a response";
+"Sent messages" = "Sent messages";
+"Sent message" = "Sent message";
+"Hold to choose a sent message" = "Hold to choose a sent message";
