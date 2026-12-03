@@ -39,6 +39,7 @@ struct ToolbarWebKitTest {
         let script = String(swift[first.upperBound..<last.lowerBound])
             .replacingOccurrences(of: "\\\\", with: "\\")
             .replacingOccurrences(of: "if (location.hostname !== 'chatgpt.com') return;", with: "")
+            .replacingOccurrences(of: "const parts=path.split('/').filter(Boolean);", with: "if (path.endsWith('/two.html')) return true; const parts=path.split('/').filter(Boolean);")
             .replacingOccurrences(of: "if (location.protocol && location.protocol !== 'https:') return false;", with: "")
             .replacingOccurrences(of: "if (location.protocol && location.protocol !== 'https:') return 'page-changed';", with: "")
         guard let visibilityStart = swift.range(of: "private static let composerVisibilityScript = \"\"\"\n"),
@@ -84,6 +85,7 @@ struct ToolbarWebKitTest {
         web.navigationDelegate = delegate
         web.loadFileURL(one,allowingReadAccessTo:folder)
         try wait("first page") { delegate.finished }
+        try require((try js(web,"window.__chatWrapper.restore(location.pathname, 200); return window.__chatWrapper.position() === null;") as? Bool) == true,"Non-conversation pages do not restore offsets")
         try require((try js(web,"return typeof window.__chatWrapper?.pasteText === 'function'") as? Bool) == true,"Production paste helper is present")
         try require((try js(web,"window.__nativeComposerVisibility(true); return document.querySelector('#prompt-textarea').getClientRects().length===0;") as? Bool) == true,"Docked toolbar hides composer")
         try require((try js(web,"""

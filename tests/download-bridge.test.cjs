@@ -298,6 +298,7 @@ checkComposerViewportCoalescing();
   const scrollTimers=[];
   sandbox.setTimeout=(fn,delay)=>{scrollTimers.push({fn,delay});return scrollTimers.length;};
   const beforeScroll=messages.filter(m=>m.type==='scroll').length;
+  sandbox.location.pathname='/c/test-chat';
   emit('scroll',main);
   clock+=250;
   emit('scroll',main);
@@ -350,6 +351,30 @@ checkComposerViewportCoalescing();
   assert.equal(main.scrollTop, 800, 'scrollToEdge bottom reaches scrollHeight - clientHeight');
   assert.equal(bridge.scrollToEdge('top'), true);
   assert.equal(main.scrollTop, 0, 'scrollToEdge top reaches zero');
+
+  // Non-conversation pages retain native scrolling. No offset persistence or
+  // programmatic restoration is allowed there, even if legacy data exists.
+  for(const path of ['/gpts','/apps','/images','/settings','/g/g-p/project']){
+    sandbox.location.pathname=path;
+    main.scrollTop=133;
+    bridge.restore(path,650);
+    emit('scroll',main);
+    assert.equal(main.scrollTop,133,'non-chat scrolling is untouched: '+path);
+    assert.equal(bridge.position(),null);
+    assert.equal(scrollTimers.length,0,'no scroll-save timers on non-chat routes');
+  }
+  // Explicit edge navigation still works without enabling restoration.
+  assert.equal(bridge.scrollToEdge('bottom'),true);
+  assert.equal(main.scrollTop,800);
+  assert.equal(bridge.scrollToEdge('top'),true);
+  assert.equal(main.scrollTop,0);
+  sandbox.location.pathname='/g/g-p/c/project-chat';
+  main.scrollTop=80;
+  emit('scroll',main);
+  clock+=500;
+  scrollTimers.shift().fn();
+  assert.equal(messages.at(-1).path,'/g/g-p/c/project-chat');
+  assert.equal(messages.at(-1).y,80);
 
   // Response navigation: separate panes, semantic turns and immediate jumps.
   const roleSelector='[data-message-author-role="user"]';

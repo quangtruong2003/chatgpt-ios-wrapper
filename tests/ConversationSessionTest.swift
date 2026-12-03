@@ -42,6 +42,13 @@ struct ConversationSessionTest {
         bounded.record(0, for: "/c/12")
         precondition(ConversationSession(defaults: defaults).offset(for: "/c/12") == 0)
 
+        for path in ["/", "/gpts", "/apps", "/images", "/settings", "/g/g-project/project"] {
+            precondition(!ConversationSession.isConversationPath(path))
+            bounded.record(100, for: path)
+            precondition(bounded.offset(for: path) == nil)
+        }
+        precondition(ConversationSession.isConversationPath("/c/chat"))
+        precondition(ConversationSession.isConversationPath("/g/g-project/c/chat"))
         let auth = URL(string: "https://chatgpt.com/auth/callback?code=redacted")!
         precondition(ConversationSession.route(auth) == nil)
         precondition(ConversationSession.route(URL(string: "https://example.org/c/earlier")) == nil)

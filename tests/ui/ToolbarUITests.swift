@@ -26,6 +26,27 @@ final class ToolbarUITests: XCTestCase {
         XCTFail("Fixture did not become ready: \(text)", file: file, line: line)
     }
 
+    func testNonConversationNestedPagesAndSettingsScrollWithNativeGestures() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--toolbar-ui-test", "--nonchat-scroll-ui-test", "-AppleLanguages", "(en)"]
+        app.launch()
+        requireFixture("Directory at top", in: app, timeout: 90)
+        let web = app.webViews.firstMatch
+        XCTAssertTrue(web.exists)
+        web.swipeUp()
+        XCTAssertTrue(web.staticTexts["Directory scrolled"].waitForExistence(timeout: 5))
+        web.buttons["Open settings"].tap()
+        XCTAssertTrue(web.staticTexts["Settings at top"].waitForExistence(timeout: 5))
+        web.swipeUp()
+        XCTAssertTrue(web.staticTexts["Settings scrolled"].waitForExistence(timeout: 5))
+        web.swipeDown()
+        // A second upward swipe must still work; no root refresh/reload.
+        web.swipeUp()
+        XCTAssertTrue(web.staticTexts["Settings scrolled"].waitForExistence(timeout: 5))
+        XCTAssertTrue(web.buttons["Open settings"].exists)
+    }
+
     func testDockedToolbarComposerVisibilityAndLayoutPersistence() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

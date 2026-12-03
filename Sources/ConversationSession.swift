@@ -36,6 +36,12 @@ final class ConversationSession {
         return parts.url
     }
 
+    static func isConversationPath(_ path: String) -> Bool {
+        let parts = path.split(separator: "/")
+        return (parts.count == 2 && parts[0] == "c") ||
+            (parts.count == 4 && parts[0] == "g" && parts[2] == "c")
+    }
+
     var lastRoute: URL? {
         Self.route(defaults.string(forKey: Self.routeKey).flatMap(URL.init(string:)))
     }
@@ -52,7 +58,7 @@ final class ConversationSession {
     }
 
     func record(_ y: Double, for path: String, sampledAt: Double = 0) {
-        guard y.isFinite, y >= 0, y <= 10_000_000, !path.isEmpty,
+        guard Self.isConversationPath(path), y.isFinite, y >= 0, y <= 10_000_000,
               sampledAt.isFinite, sampledAt >= 0 else { return }
         if let index = offsets.firstIndex(where: { $0.path == path }) {
             guard sampledAt >= offsets[index].sampledAt else { return }

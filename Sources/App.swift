@@ -699,11 +699,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.keyboardDismissMode = .interactive
         webView.scrollView.decelerationRate = .normal
-        webView.scrollView.alwaysBounceVertical = true
-        let refreshControl = UIRefreshControl()
-        refreshControl.tintColor = .secondaryLabel
-        refreshControl.addTarget(self, action: #selector(refreshPage), for: .valueChanged)
-        webView.scrollView.refreshControl = refreshControl
+        // ChatGPT is a SPA with nested scroll containers. A root refresh
+        // control and forced bounce compete with WebKit's inner pan gestures.
+        // Keep WebKit's normal scroll arbitration; reload remains in the toolbar.
+        webView.scrollView.alwaysBounceVertical = false
+        webView.scrollView.refreshControl = nil
         webView.allowsBackForwardNavigationGestures = true
         observation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async {
@@ -2032,20 +2032,6 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         quickCamera = nil
     }
 
-    @objc private func refreshPage() {
-        guard !status.isOffline else {
-            webView.scrollView.refreshControl?.endRefreshing()
-            showNotice("You're offline. Check your connection and try again.", kind: .warning)
-            return
-        }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        webView.reload()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
-            guard let self, !self.webView.isLoading else { return }
-            self.webView.scrollView.refreshControl?.endRefreshing()
-        }
-    }
-
     #if DEBUG
     private nonisolated static func fixtureDataProvider(name: String, typeIdentifier: String, data: Data) -> NSItemProvider {
         let provider = NSItemProvider()
@@ -2062,6 +2048,37 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         #if DEBUG
         guard !started else { return }
         started = true
+        if ProcessInfo.processInfo.arguments.contains("--nonchat-scroll-ui-test") {
+            // Model a non-chat SPA route with a non-scrolling root and an
+            // independently scrolling page/dialog, as used by app directories.
+            let fixture = """
+            <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+            <style>
+            html,body{height:100%;margin:0;overflow:hidden;font:18px -apple-system;background:white;color:black}
+            header{position:absolute;top:0;left:0;right:0;height:86px;text-align:center}
+            button{font:16px -apple-system;padding:8px}
+            main{position:absolute;inset:86px 0 0;overflow-y:auto;overscroll-behavior:contain}
+            .item{height:110px;padding:12px;border-bottom:1px solid #ddd;box-sizing:border-box}
+            #dialog{position:absolute;inset:86px 0 0;background:white;overflow-y:auto;overscroll-behavior:contain;z-index:2}
+            </style></head><body>
+            <header><div id="status">Directory at top</div><button id="open">Open settings</button></header>
+            <main id="directory"></main>
+            <div id="dialog" role="dialog" aria-label="Settings" hidden></div>
+            <script>
+            const directory=document.getElementById('directory'),dialog=document.getElementById('dialog'),status=document.getElementById('status');
+            for(let i=0;i<24;i++){
+              for(const panel of [directory,dialog]){
+                const row=document.createElement('div');row.className='item';row.textContent=(panel===directory?'App ':'Setting ')+(i+1);panel.append(row);
+              }
+            }
+            directory.addEventListener('scroll',()=>{status.textContent=directory.scrollTop>80?'Directory scrolled':'Directory at top'},{passive:true});
+            dialog.addEventListener('scroll',()=>{status.textContent=dialog.scrollTop>80?'Settings scrolled':'Settings at top'},{passive:true});
+            document.getElementById('open').onclick=()=>{directory.hidden=true;dialog.hidden=false;status.textContent='Settings at top'};
+            </script></body></html>
+            """
+            webView.loadHTMLString(fixture, baseURL: URL(string: "https://chatgpt.com/apps")!)
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--response-navigation-ui-test") {
             let modern = ProcessInfo.processInfo.arguments.contains("--response-navigation-modern")
             let turns = modern ? """
@@ -2380,7 +2397,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     private func recordScrollSnapshot(_ snapshot: [String: Any], for url: URL) {
-        guard let path = snapshot["path"] as? String,
+        guard ConversationSession.isConversationPath(url.path),
+              let path = snapshot["path"] as? String,
               URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath == path,
               let y = snapshot["y"] as? NSNumber, let sampledAt = snapshot["sampledAt"] as? NSNumber else { return }
         session.record(y.doubleValue, for: url.path, sampledAt: sampledAt.doubleValue)
@@ -2394,6 +2412,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return
         }
         remember()
+        guard ConversationSession.isConversationPath(url.path) else { completion?(); return }
         let revision = navigationRevision
         webView.evaluateJavaScript("window.__chatWrapper?.scrollSnapshot()") { [weak self] value, _ in
             defer { completion?() }
@@ -2476,14 +2495,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         toolbarSurface?.syncDockGeometry()
         guard activeNavigation === navigation else { return }
         stopProgress()
-        webView.scrollView.refreshControl?.endRefreshing()
         remember()
         guard let url = restoring, ConversationSession.route(webView.url) == url else {
             restoring = nil
             return
         }
         restoring = nil
-        guard let y = session.offset(for: url.path), y.isFinite, y > 0,
+        guard ConversationSession.isConversationPath(url.path),
+              let y = session.offset(for: url.path), y.isFinite, y > 0,
               let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath else { return }
         webView.callAsyncJavaScript("window.__chatWrapper?.restore(path, y)",
                                     arguments: ["path": path, "y": y], in: nil, in: .page, completionHandler: nil)
@@ -2498,7 +2517,6 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private func handleFailure(_ navigation: WKNavigation?, _ error: Error) {
         guard activeNavigation === navigation else { return }
         stopProgress()
-        webView.scrollView.refreshControl?.endRefreshing()
         let err = error as NSError
         // User navigation and WebKit's handoff to a download are not page failures.
         if (err.domain == NSURLErrorDomain && err.code == NSURLErrorCancelled)
@@ -3282,12 +3300,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         const node = event.target;
         return node && typeof node.closest === 'function' ? node : node?.parentElement;
       };
+      const composerPromptSelector = '#prompt-textarea,textarea[name="prompt"],[data-testid="composer"] [contenteditable="true"],[data-testid="composer"] textarea';
       const composerEditorForControl = control => {
         // Resolve the local editor once; never search the entire document
         // or interfere with another textbox, modal, or inline message editor.
         for (let parent=control.parentElement, i=0; parent && i<6; i++, parent=parent.parentElement) {
           if (parent.matches('main,body,html,[role="main"]')) break;
-          const editor=parent.querySelector(promptSelector);
+          const editor=parent.querySelector(composerPromptSelector);
           if (editor) return editor;
         }
         return null;
@@ -3652,6 +3671,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         try { navigator.canShare = canShareNative; } catch (_) {}
       }
 
+      // Only actual conversations own a persisted transcript offset.
+      // Settings, app directories, project lists and other SPA pages retain
+      // their own native/WebKit scrolling and history restoration.
+      const isConversationPath = path => {
+        const parts=path.split('/').filter(Boolean);
+        return (parts.length===2 && parts[0]==='c') ||
+          (parts.length===4 && parts[0]==='g' && parts[2]==='c');
+      };
       let scroller = null, touchedPath = null, scrollPath = location.pathname, pendingScrollRestore = null;
       let responseJump = null;
       const touch = () => {
@@ -3666,8 +3693,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       // One passive listener, one pending timer. Avoid cancel/recreate and
       // repeated ancestor walks on every frame during a long scroll.
       let scrollSaveTimer = null, lastScrollAt = 0, lastSavedPath = '', lastSavedY = -1;
-      let lastScrollTarget = null;
-      const scrollPosition = () => pendingScrollRestore?.path === location.pathname ? null : (find()?.scrollTop ?? window.scrollY);
+      let lastScrollTarget = null, pageScrollTarget = null;
+      let persistScroll = isConversationPath(scrollPath);
+      const scrollPosition = () => !isConversationPath(location.pathname) ||
+        pendingScrollRestore?.path === location.pathname ? null : (find()?.scrollTop ?? window.scrollY);
       const scrollSnapshot = () => ({
         path: location.pathname, y: scrollPosition(), sampledAt: performance.timeOrigin + performance.now()
       });
@@ -3678,7 +3707,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           return;
         }
         scrollSaveTimer = null;
-        if (scrollPath !== location.pathname || pendingScrollRestore?.path === scrollPath) return;
+        if (!isConversationPath(location.pathname) || scrollPath !== location.pathname || pendingScrollRestore?.path === scrollPath) return;
         const snapshot = scrollSnapshot();
         const y = snapshot.y;
         if (lastSavedPath === scrollPath && lastSavedY === y) return;
@@ -3689,21 +3718,31 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       addEventListener('scroll', e => {
         const t = e.target;
         if (scrollPath !== location.pathname) {
-          scroller = null; lastScrollTarget = null; scrollPath = location.pathname;
+          scroller = null; lastScrollTarget = null; pageScrollTarget = null; scrollPath = location.pathname;
+          persistScroll = isConversationPath(scrollPath);
           lastSavedPath = ''; lastSavedY = -1;
+          if (pendingScrollRestore?.path !== location.pathname) pendingScrollRestore = null;
+        }
+        lastScrollAt = performance.now();
+        if (!persistScroll) {
+          // Only remember the target; never measure or mutate it while panning.
+          if (t instanceof Element) pageScrollTarget = t;
+          return;
         }
         if (t !== lastScrollTarget) {
           lastScrollTarget = t;
-          if (t instanceof Element && t.closest('main,[role=main]')) scroller = t;
+          if (t instanceof Element && t.closest('main,[role=main]') &&
+              !t.closest('[hidden],[inert],[aria-hidden="true"],[role="dialog"],[role="menu"],textarea,[contenteditable="true"]')) scroller = t;
         }
-        lastScrollAt = performance.now();
         if (scrollSaveTimer === null) scrollSaveTimer = setTimeout(saveScrollWhenIdle,500);
       }, {passive:true, capture:true});
       const find = () => {
-        if (scrollPath === location.pathname && scroller?.isConnected && scroller.scrollHeight > scroller.clientHeight + 1) return scroller;
+        if (scrollPath === location.pathname && scroller?.isConnected &&
+            !scroller.closest?.('[hidden],[inert],[aria-hidden="true"],[role="dialog"],[role="menu"]') &&
+            scroller.scrollHeight > scroller.clientHeight + 1) return scroller;
         const timeline = Array.from(document.querySelectorAll('[data-app-action-timeline-scroll],[data-swipable-detail-body]')).find(n =>
           n.clientHeight > 80 && n.scrollHeight > n.clientHeight+1 &&
-          !n.closest('[hidden],[inert],[aria-hidden="true"]') &&
+          !n.closest('[hidden],[inert],[aria-hidden="true"],[role="dialog"],[role="menu"]') &&
           /^(auto|scroll|overlay)$/.test(getComputedStyle(n).overflowY));
         if (timeline) { scroller=timeline; scrollPath=location.pathname; return timeline; }
         const root = document.querySelector('main,[role=main]');
@@ -3713,6 +3752,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         let best = null;
         for (const n of nodes) {
           if (n.clientHeight > 100 && n.scrollHeight > n.clientHeight + 1 &&
+              !n.closest('[hidden],[inert],[aria-hidden="true"],[role="dialog"],[role="menu"],textarea,[contenteditable="true"]') &&
               /auto|scroll/.test(getComputedStyle(n).overflowY) &&
               (!best || n.clientHeight > best.clientHeight)) best = n;
         }
@@ -4230,7 +4270,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         scrollSnapshot,
         scrollToEdge: edge => {
           responseJump = null;
-          const el = find();
+          pendingScrollRestore = null;
+          // Explicit edge commands may target the most recently scrolled
+          // pane outside a chat, including a settings dialog.
+          const pageTarget = !isConversationPath(location.pathname) &&
+            scrollPath === location.pathname && pageScrollTarget?.isConnected &&
+            !pageScrollTarget.closest?.('[hidden],[inert],[aria-hidden="true"]') &&
+            pageScrollTarget.scrollHeight > pageScrollTarget.clientHeight + 1 ? pageScrollTarget : null;
+          const el = pageTarget || find();
           if (!el) return false;
           const bounds = responseScrollBounds(el);
           const top = edge === 'top' ? bounds.min : bounds.max;
@@ -4241,7 +4288,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           return true;
         },
         restore: (path, y) => {
-          if (path !== location.pathname || path === touchedPath || !Number.isFinite(y) || y <= 0) return;
+          if (!isConversationPath(path) || path !== location.pathname || path === touchedPath || !Number.isFinite(y) || y <= 0) return;
           const restore = {path};
           pendingScrollRestore = restore;
           let attempts = 0;
@@ -4252,7 +4299,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
               return;
             }
             const el = find();
-            if (el && el.scrollHeight - el.clientHeight >= y - 2) {
+            if (el && !el.closest?.('[hidden],[inert],[aria-hidden="true"],[role="dialog"],[role="menu"]') &&
+                el.scrollHeight - el.clientHeight >= y - 2) {
               el.scrollTop = y;
               pendingScrollRestore = null;
               return;

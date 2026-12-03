@@ -35,7 +35,7 @@ The IPA must be signed with a compatible installation tool before use. No jailbr
 - **Native image preview:** eligible conversation images (including inline `data:` images) open in Apple's Quick Look viewer, preserving available image bytes and native zoom/share UI. Images that cannot be fetched safely fall back to the site's preview when available.
 - **Native sharing and rich clipboard:** the ChatGPT Web Share API (text, URLs, and user-initiated files) is bridged to `UIActivityViewController` with source-anchored popovers on iPad and `Save Image` support (`NSPhotoLibraryAddUsageDescription`). Clipboard writes preserve both rich HTML and plain text when available, and validate copied images off the main thread.
 - **External navigation & hardened JS dialogs:** `mailto:` and `tel:` links use their native iOS handlers; JavaScript `alert`, `confirm`, and `prompt` panels verify trusted origins and guarantee completion safety.
-- **Pull to refresh:** native refresh control with light haptic feedback.
+- **Reload:** explicit toolbar action; native root pull-to-refresh is disabled to avoid competing with nested WebKit scrolling.
 - **Network awareness:** a compact offline banner with a retry action.
 - **Non-modal status banners:** operational warnings and errors appear in an auto-dismissing top banner with VoiceOver announcements, never stealing editor focus or dismissing the keyboard with modal alerts.
 - **Voice permissions:** reuse iOS authorization for trusted HTTPS ChatGPT/OpenAI media capture, with microphone and camera access requested on demand and preserved across system permission sheets. File/photo pickers stay under iOS control.
@@ -130,3 +130,7 @@ The dock bridge reuses a connected composer owner and only rediscovers it after 
 ### Composer interaction performance (v1.10.10)
 
 The dock observer distinguishes editor identity changes from text/formatting edits; ordinary editing does not trigger a document-wide rediscovery. Geometry corrections wait for a 100 ms quiet viewport after genuine keyboard/resize changes, while WebKit's normal keyboard animation and typing remain immediate. Intermediate viewport measurements are not sent to native, preventing extra reserve-driven resize cycles. The focus guard is scoped to the editor of a specific composer-control tap, reuses the pointer decision for a following mouse event, and clears on unrelated or intentional editor touches. Other editors retain normal focus. No global CSS animation disabling, input throttling, keyboard replacement or forced refresh-rate limit. Actual input frame timing and energy gains need profiling on a physical iPhone.
+
+### Scroll isolation (v1.10.11)
+
+Restore and save transcript offsets only on /c/<id> and /g/<id>/c/<id> conversation routes. Other pages retain WebKit's scrolling and do not create session scroll-save timers. Removed the root UIRefreshControl and forced vertical bounce, retaining explicit toolbar reload, native keyboard scrolling and navigation gestures. Scoped focus interception to known composer selectors. Regression coverage includes non-chat route restoration, project chat persistence and actual simulator swipes in a nested directory/settings fixture. Physical-device testing of the live ChatGPT SPA remains necessary.
