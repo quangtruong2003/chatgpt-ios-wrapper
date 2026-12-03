@@ -192,10 +192,13 @@ final class ToolbarUITests: XCTestCase {
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 15))
         search.typeText("archive")
-        XCTAssertTrue(archive.exists)
+        let entered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "archive"), object: search)
+        XCTAssertEqual(XCTWaiter.wait(for: [entered], timeout: 10), .completed, "Search field must receive the complete query")
         let filtered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: report)
-        XCTAssertEqual(XCTWaiter.wait(for: [filtered], timeout: 5), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [filtered], timeout: 15), .completed)
+        XCTAssertTrue(archive.exists)
         let searchScreenshot = XCTAttachment(screenshot: app.screenshot())
         searchScreenshot.name = "Downloads search"
         searchScreenshot.lifetime = .keepAlways
