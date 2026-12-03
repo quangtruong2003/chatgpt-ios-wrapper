@@ -3093,6 +3093,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       const query = selector + ',' + fallback;
       let active = false, frame = 0, last = '', owner = null, editorNode = null, mutations = null, sizes = null;
       let needsDiscovery = true;
+      // A viewport transition owns its own timing. Never feed intermediate
+      // keyboard geometry back to UIKit and cause another WebKit resize.
+      let viewportTimer = null, viewportChangedAt = -Infinity, viewportKey = '';
+      const viewportSettleMs = 100;
       const transcriptSelector = '[data-message-author-role],[data-testid^="conversation-turn-"],[data-message-role],[data-message-author],[data-turn],[data-turn-key],[data-content-search-turn-key],[data-content-search-unit-key],[data-chatgpt-search-unit-key],[data-conversation-transcript]';
       const findOwner = editor => {
         const form = editor.closest('form,[data-testid="composer"]');
@@ -3107,10 +3111,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
       };
       const emit = () => {
         frame = 0;
-        if (!active) return;
+        if (!active || viewportTimer !== null) return;
         const viewport = window.visualViewport;
         if (viewport && (Math.abs(viewport.scale - 1) > 0.02 ||
-            Math.abs(viewport.offsetTop) > 1 || Math.abs(viewport.offsetLeft) > 1)) return;
+            Math.abs(viewport.offsetTop) > 1 || Math.abs(viewport.offsetLeft) > 1)) { last = ''; return; }
         const vw = viewport?.width || innerWidth, vh = viewport?.height || innerHeight;
         const measure = candidate => {
           if (!candidate || !candidate.isConnected) return null;
@@ -3125,6 +3129,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if (!needsDiscovery && editorNode?.isConnected && owner?.contains(editorNode) &&
             !editorNode.closest('[hidden],[inert],[aria-hidden="true"],[data-native-composer-hidden]')) {
           rect = measure(owner);
+        }
+        if (!rect && !needsDiscovery && editorNode?.isConnected && owner?.contains(editorNode) &&
+            !editorNode.closest('[hidden],[inert],[aria-hidden="true"],[data-native-composer-hidden]')) {
+          // A known owner may be temporarily offscreen during a transition.
+          // Wait for its next resize/viewport event instead of scanning.
+          last = '';
+          return;
         }
         if (!rect) {
           next = null; nextEditor = null;
@@ -3158,7 +3169,26 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           last = key;
         } catch (_) {}
       };
-      const schedule = () => { if (active && !frame) frame = requestAnimationFrame(emit); };
+      const schedule = () => { if (active && !frame && viewportTimer === null) frame = requestAnimationFrame(emit); };
+      const readViewportKey = () => {
+        const v = window.visualViewport;
+        return [innerWidth,innerHeight,v?.width,v?.height,v?.offsetTop,v?.offsetLeft,v?.scale].join('|');
+      };
+      const settled = () => {
+        const remaining = viewportSettleMs - (performance.now()-viewportChangedAt);
+        if (remaining > 0) { viewportTimer = setTimeout(settled,remaining); return; }
+        viewportTimer = null;
+        schedule();
+      };
+      const viewportEvent = () => {
+        if (!active) return;
+        const key = readViewportKey();
+        if (key === viewportKey) { schedule(); return; }
+        viewportKey = key;
+        viewportChangedAt = performance.now();
+        if (frame) { cancelAnimationFrame(frame); frame = 0; }
+        if (viewportTimer === null) viewportTimer = setTimeout(settled,viewportSettleMs);
+      };
       const matches = n => n?.nodeType === 1 && (n.matches(query) || !!n.querySelector(query));
       const relevant = records => {
         if (owner && (!owner.isConnected || !editorNode?.isConnected)) return true;
@@ -3170,7 +3200,21 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
               !Array.prototype.some.call(r.addedNodes, n => n.nodeType === 1) &&
               !Array.prototype.some.call(r.removedNodes, n => n.nodeType === 1)) continue;
           if (t.closest?.(transcriptSelector)) continue;
-          if (owner && (owner.contains(t) || t.contains(owner) && r.type === 'attributes')) return true;
+          if (owner && owner.contains(t)) {
+            // Text editing, formatting, send-button state and attachment chips
+            // do not change editor identity. ResizeObserver measures growth.
+            // Only changes to the editor/owner or a newly inserted editor
+            // invalidate the cache (including a replaced editor in same form).
+            if (r.type === 'attributes') {
+              if (t === owner || t === editorNode || t.contains(editorNode)) return true;
+              if (t.matches?.(query)) return true;
+              continue;
+            }
+            if (editorNode.contains(t)) continue;
+            for (const n of r.addedNodes) if (matches(n)) return true;
+            continue;
+          }
+          if (owner && t.contains(owner) && r.type === 'attributes') return true;
           if (r.type === 'attributes') {
             // An ancestor attribute change can affect visibility, but never
             // search its entire subtree while a valid composer is known.
@@ -3194,18 +3238,21 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
           });
           mutations.observe(document, {childList:true,subtree:true,attributes:true,
             attributeFilter:['id','hidden','inert','aria-hidden','data-testid','data-native-composer-hidden']});
-          addEventListener('resize', schedule, {passive:true});
-          window.visualViewport?.addEventListener('resize', schedule, {passive:true});
-          window.visualViewport?.addEventListener('scroll', schedule, {passive:true});
+          viewportKey = readViewportKey();
+          addEventListener('resize', viewportEvent, {passive:true});
+          window.visualViewport?.addEventListener('resize', viewportEvent, {passive:true});
+          window.visualViewport?.addEventListener('scroll', viewportEvent, {passive:true});
           schedule();
         } else {
           if (frame) cancelAnimationFrame(frame);
+          if (viewportTimer !== null) clearTimeout(viewportTimer);
+          viewportTimer = null; viewportKey = ''; viewportChangedAt = -Infinity;
           frame = 0; last = ''; owner = null; editorNode = null; needsDiscovery = true;
           sizes?.disconnect(); sizes = null;
           mutations?.disconnect(); mutations = null;
-          removeEventListener('resize', schedule);
-          window.visualViewport?.removeEventListener('resize', schedule);
-          window.visualViewport?.removeEventListener('scroll', schedule);
+          removeEventListener('resize', viewportEvent);
+          window.visualViewport?.removeEventListener('resize', viewportEvent);
+          window.visualViewport?.removeEventListener('scroll', viewportEvent);
         }
       };
     })();
@@ -3235,52 +3282,61 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         const node = event.target;
         return node && typeof node.closest === 'function' ? node : node?.parentElement;
       };
-      const composerControl = node => {
-        if (!node || node.closest(promptSelector) || node.closest('input,textarea,select,[contenteditable="true"]')) return false;
-        const control = node.closest(actionSelector);
-        if (!control) return false;
-        let parent = control.parentElement;
-        // Search only the nearby composer/form, not the entire page.
-        for (let i = 0; parent && i < 6; i++, parent = parent.parentElement) {
+      const composerEditorForControl = control => {
+        // Resolve the local editor once; never search the entire document
+        // or interfere with another textbox, modal, or inline message editor.
+        for (let parent=control.parentElement, i=0; parent && i<6; i++, parent=parent.parentElement) {
           if (parent.matches('main,body,html,[role="main"]')) break;
-          if (parent.querySelector(promptSelector)) return true;
+          const editor=parent.querySelector(promptSelector);
+          if (editor) return editor;
         }
-        return false;
+        return null;
       };
-      let suppressFocusUntil = 0;
+      let guardedEditor = null, suppressFocusUntil = 0, pointerDecision = null;
+      const clearFocusGuard = () => { guardedEditor=null; suppressFocusUntil=0; pointerDecision=null; };
       const focusGesture = event => {
         if (!event.isTrusted) return;
         const node = targetElement(event);
         if (!node) return;
-        if (!node.closest(actionSelector) && !node.closest('input,textarea,select,[contenteditable="true"],'+promptSelector)) return;
         if (node.closest(promptSelector) || node.closest('input,textarea,select,[contenteditable="true"]')) {
-          suppressFocusUntil = 0;
+          clearFocusGuard();
           return;
         }
-        if (composerControl(node)) {
-          const editor = document.querySelector(promptSelector);
-          // Don't disturb an editor that is already focused.
-          if (editor && (document.activeElement === editor || editor.contains(document.activeElement))) return;
-          suppressFocusUntil = performance.now() + 1000;
-          if (event.type === 'mousedown' && event.cancelable) event.preventDefault();
+        const control=node.closest(actionSelector);
+        if (!control) { clearFocusGuard(); return; }
+        const now=performance.now();
+        let editor;
+        if (event.type==='mousedown' && pointerDecision?.control===control &&
+            now-pointerDecision.at<600) {
+          editor=pointerDecision.editor;
+          pointerDecision=null;
+        } else {
+          editor=composerEditorForControl(control);
+          pointerDecision=event.type==='mousedown'?null:{control,editor,at:now};
         }
+        if (!editor || document.activeElement===editor || editor.contains(document.activeElement)) {
+          guardedEditor=null; suppressFocusUntil=0;
+          return;
+        }
+        guardedEditor=editor;
+        suppressFocusUntil=now+1000;
+        if (event.type==='mousedown' && event.cancelable) event.preventDefault();
       };
       addEventListener('pointerdown', focusGesture, {capture:true, passive:true});
-      // Modern iOS delivers pointer events for touch too. Avoid running the
-      // same ancestor queries twice; retain touch fallback for older engines.
       if (!('PointerEvent' in window)) addEventListener('touchstart', focusGesture, {capture:true, passive:true});
       addEventListener('mousedown', focusGesture, {capture:true, passive:false});
+      // WebKit itself keeps deliberate typing/selection and IME composition.
+      // The guard applies only to the specific editor of a recent control tap.
+      const blocksFocus = node => node===guardedEditor && performance.now()<suppressFocusUntil;
       try {
         const nativeFocus = HTMLElement.prototype.focus;
         HTMLElement.prototype.focus = function(...args) {
-          if (performance.now() < suppressFocusUntil && this.matches(promptSelector)) return;
+          if (blocksFocus(this)) return;
           return nativeFocus.apply(this,args);
         };
       } catch (_) {}
       addEventListener('focusin', event => {
-        if (performance.now() < suppressFocusUntil && targetElement(event)?.matches(promptSelector)) {
-          event.target.blur();
-        }
+        if (blocksFocus(targetElement(event))) event.target.blur();
       }, {capture:true});
       addEventListener('click', event => {
         if (!event.isTrusted) return;

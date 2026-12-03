@@ -71,6 +71,72 @@ const sandbox = {
 vm.runInNewContext(source, sandbox);
 const open = url => sandbox.window.open(url, '_blank');
 const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
+// Deterministic viewport timing test against the production dock bridge.
+function checkComposerViewportCoalescing() {
+  const code=swift.match(/private static let dockGeometryScript = """\r?\n([\s\S]*?)\r?\n\s*"""/)[1].replace(/\\\\/g,'\\');
+  let now=0, id=0, scans=0, measureCount=0, mutationCallback, resizeCallback;
+  const timers=new Map(), frames=new Map(), events={}, viewportEvents={}, reports=[];
+  const viewport={width:390,height:680,scale:1,offsetTop:0,offsetLeft:0,
+    addEventListener:(name,fn)=>{viewportEvents[name]=fn;},
+    removeEventListener:name=>{delete viewportEvents[name];}};
+  const editor={
+    isConnected:true,parentElement:null,nodeType:1,contains:n=>n===editor,
+    closest:()=>null,getClientRects:()=>[{}],
+    getBoundingClientRect:()=>{measureCount++;return {left:20,right:370,width:350,height:60,bottom:viewport.height-20};}
+  };
+  const c={
+    location:{hostname:'chatgpt.com'},innerWidth:390,innerHeight:680,
+    performance:{now:()=>now},
+    document:{querySelectorAll:()=>{scans++;return [editor];}},
+    window:{visualViewport:viewport,webkit:{messageHandlers:{chatWrapper:{postMessage:p=>reports.push(p)}}}},
+    MutationObserver:class{constructor(fn){mutationCallback=fn;}observe(){}disconnect(){}},
+    ResizeObserver:class{constructor(fn){resizeCallback=fn;}observe(){}unobserve(){}disconnect(){}},
+    addEventListener:(name,fn)=>{events[name]=fn;},removeEventListener:name=>{delete events[name];},
+    requestAnimationFrame:fn=>{frames.set(++id,fn);return id;},cancelAnimationFrame:key=>frames.delete(key),
+    setTimeout:(fn,ms)=>{timers.set(++id,{fn,at:now+ms});return id;},clearTimeout:key=>timers.delete(key)
+  };
+  const frame=()=>{const batch=Array.from(frames.values());frames.clear();batch.forEach(fn=>fn());};
+  const advance=ms=>{
+    const end=now+ms;
+    for(;;){
+      const next=Array.from(timers).filter(([,v])=>v.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];
+      if(!next)break;
+      now=next[1].at;timers.delete(next[0]);next[1].fn();
+    }
+    now=end;
+  };
+  vm.runInNewContext(code,c);
+  c.window.__nativeDockGeometry(true);
+  frame();
+  assert.equal(reports.length,1);
+  assert.equal(scans,1);
+  const paragraph={nodeType:1,matches:()=>false,querySelector:()=>null};
+  for(let i=0;i<20;i++){
+    mutationCallback([{type:'childList',target:editor,addedNodes:[paragraph],removedNodes:[]}]);
+    resizeCallback();frame();
+  }
+  assert.equal(scans,1,'formatting and typing do not rediscover composer');
+  assert.equal(reports.length,1,'typing sends no unchanged geometry');
+  const initialMeasurements=measureCount;
+  for(const height of [650,610,570,530,490,450]){
+    viewport.height=height;c.innerHeight=height;
+    viewportEvents.resize();events.resize();resizeCallback();
+    advance(16);frame();
+    assert.equal(reports.length,1,'no intermediate keyboard geometry');
+  }
+  assert.equal(measureCount,initialMeasurements,'no layout reads during viewport transition');
+  advance(84);frame();
+  assert.equal(reports.length,2,'one settled geometry correction');
+  assert.equal(reports.at(-1).viewportHeight,450);
+  assert.equal(scans,1,'viewport changes keep the cached editor');
+  viewport.height=680;c.innerHeight=680;events.resize();
+  c.window.__nativeDockGeometry(false);
+  advance(1000);frame();
+  assert.equal(reports.length,2,'disable cancels pending work');
+  assert.equal(timers.size,0);
+  assert.equal(frames.size,0);
+}
+checkComposerViewportCoalescing();
 (async () => {
   const asset = 'https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases/latest/download/ChatGPTWeb-unsigned.ipa';
   assert.equal(open(asset),'original', 'unrequested popup must use original behavior');
@@ -128,6 +194,18 @@ const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
   emit('pointerdown',button);
   editor.focus();
   assert.equal(editor.focusCount,4,'existing editing session should remain intact');
+  sandbox.document.activeElement=null;
+  emit('pointerdown',button);
+  const otherEditor=new MockHTMLElement('prompt',main);
+  otherEditor.focus();
+  assert.equal(otherEditor.focusCount,1,'guard never blocks another editor');
+  emit('pointerdown',outsideButton);
+  editor.focus();
+  assert.equal(editor.focusCount,5,'unrelated gesture clears a pending guard');
+  emit('pointerdown',button);
+  emit('pointerdown',main);
+  editor.focus();
+  assert.equal(editor.focusCount,6,'plain transcript tap clears a pending guard');
   const count=messages.length;
   emit('click',button,{isTrusted:false});
   assert.equal(messages.length,count,'synthetic taps should not create haptics');

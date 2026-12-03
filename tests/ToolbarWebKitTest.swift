@@ -145,6 +145,28 @@ struct ToolbarWebKitTest {
             """) as? Bool) == true,"Composer height changes with identical bottom geometry do not resend")
         try require((try js(web,"""
             const e=document.querySelector('#prompt-textarea');
+            const count=window.geometryEvents.length;
+            const original=document.querySelectorAll;
+            let scans=0;
+            document.querySelectorAll=function(...args){scans++;return original.apply(this,args);};
+            const originalText=e.textContent;
+            // Isolate editor mutations from unrelated viewport overflow.
+            e.style.overflow='hidden';
+            for(let i=0;i<12;i++){
+              const p=document.createElement('p');
+              p.textContent='typing '+i;
+              e.append(p);
+              e.dispatchEvent(new Event('input',{bubbles:true}));
+              await new Promise(r=>requestAnimationFrame(r));
+            }
+            e.textContent=originalText;
+            e.style.overflow='';
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            document.querySelectorAll=original;
+            return scans===0 && window.geometryEvents.length===count;
+            """) as? Bool) == true,"Composer edits do not rediscover the editor or resend unchanged geometry")
+        try require((try js(web,"""
+            const e=document.querySelector('#prompt-textarea');
             const replacement=e.cloneNode(true);
             replacement.style.left='30px';
             e.replaceWith(replacement);
