@@ -6,24 +6,30 @@ final class ToolbarUITests: XCTestCase {
     private func requireFixture(_ text: String, in app: XCUIApplication,
                                 timeout: TimeInterval = 60,
                                 file: StaticString = #filePath, line: UInt = #line) {
-        let marker = app.webViews.staticTexts[text]
-        // The first WebContent process on a clean CI simulator can take over
-        // 20 seconds to launch, before loading the fixture or publishing AX.
-        // Wait for the real expected page; this exits immediately on success.
+        // Retry only initial fixture startup, never assertions after user interaction.
+        // A wedged WebContent/AX process may not recover by waiting longer.
         let started = ProcessInfo.processInfo.systemUptime
-        if marker.waitForExistence(timeout: timeout) {
-            print("Fixture ready: \(text), \(Int((ProcessInfo.processInfo.systemUptime - started) * 1000)) ms")
-            return
+        for attempt in 1...2 {
+            let marker = app.webViews.staticTexts[text]
+            if marker.waitForExistence(timeout: timeout) {
+                print("Fixture ready: \(text), attempt \(attempt), \(Int((ProcessInfo.processInfo.systemUptime - started) * 1000)) ms")
+                return
+            }
+            let screenshot = XCTAttachment(screenshot: app.screenshot())
+            screenshot.name = "Fixture startup failure (attempt \(attempt))"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+            let hierarchy = XCTAttachment(string: app.debugDescription)
+            hierarchy.name = "Fixture UI hierarchy (attempt \(attempt))"
+            hierarchy.lifetime = .keepAlways
+            add(hierarchy)
+            if attempt == 1 {
+                print("Fixture not ready: \(text); relaunching once")
+                app.terminate()
+                app.launch()
+            }
         }
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "Fixture startup failure"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
-        let hierarchy = XCTAttachment(string: app.debugDescription)
-        hierarchy.name = "Fixture UI hierarchy"
-        hierarchy.lifetime = .keepAlways
-        add(hierarchy)
-        XCTFail("Fixture did not become ready: \(text)", file: file, line: line)
+        XCTFail("Fixture did not become ready after two launches: \(text)", file: file, line: line)
     }
 
     func testNonConversationNestedPagesAndSettingsScrollWithNativeGestures() throws {
