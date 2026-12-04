@@ -31,8 +31,13 @@ struct ChatGPTWrapperApp: App {
             BrowserScreen(browser: browser, status: browser.status)
                 .preferredColorScheme(.dark)
                 .onAppear {
-                    if Self.toolbarUITest { browser.loadToolbarUITestFixture() }
-                    else { browser.start() }
+                    #if DEBUG
+                    if Self.toolbarUITest {
+                        browser.loadToolbarUITestFixture()
+                        return
+                    }
+                    #endif
+                    browser.start()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                     browser.releaseIdleResources()
