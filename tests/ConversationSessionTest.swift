@@ -62,6 +62,33 @@ struct ConversationSessionTest {
         let auth = URL(string: "https://chatgpt.com/auth/callback?code=redacted")!
         precondition(ConversationSession.route(auth) == nil)
         precondition(ConversationSession.route(URL(string: "https://example.org/c/earlier")) == nil)
+
+        // History menu labels stay readable and never expose query tokens.
+        let homeLabel = ConversationSession.historyLabel(title: "ChatGPT", url: home)
+        precondition(homeLabel.title == NSLocalizedString("New chat", comment: "") && homeLabel.subtitle == nil)
+        let tempLabel = ConversationSession.historyLabel(title: "ChatGPT", url: URL(string: "https://chatgpt.com/?temporary-chat=true&token=secret")!)
+        precondition(tempLabel.title == NSLocalizedString("Temporary chat", comment: "") && tempLabel.subtitle == nil)
+        let tempNamed = ConversationSession.historyLabel(title: "Quick draft", url: URL(string: "https://chatgpt.com/?temporary-chat=true")!)
+        precondition(tempNamed.title == "Quick draft" && tempNamed.subtitle == NSLocalizedString("Temporary chat", comment: ""))
+        let chatLabel = ConversationSession.historyLabel(title: "Swift Concurrency", url: URL(string: "https://chatgpt.com/c/abc?model=gpt")!)
+        precondition(chatLabel.title == "Swift Concurrency" && chatLabel.subtitle == nil)
+        let untitledChat = ConversationSession.historyLabel(title: "  ", url: URL(string: "https://chatgpt.com/c/abc?token=secret")!)
+        precondition(untitledChat.title == "ChatGPT" && untitledChat.subtitle == "/c/abc")
+        let gptsLabel = ConversationSession.historyLabel(title: "ChatGPT", url: URL(string: "https://chatgpt.com/gpts?q=secret")!)
+        precondition(gptsLabel.title == "ChatGPT" && gptsLabel.subtitle == "/gpts")
+        let longPath = "/" + String(repeating: "segment/", count: 14)
+        let longPathLabel = ConversationSession.historyLabel(title: "", url: URL(string: "https://chatgpt.com" + longPath)!)
+        precondition(longPathLabel.title.count == 80 && longPathLabel.subtitle == nil)
+        let authLabel = ConversationSession.historyLabel(title: "Sign in", url: auth)
+        precondition(authLabel.title == "Sign in" && authLabel.subtitle == "/auth/callback")
+        let oauthLabel = ConversationSession.historyLabel(title: "Sign in", url: URL(string: "https://auth.openai.com/login?state=secret")!)
+        precondition(oauthLabel.title == "Sign in" && oauthLabel.subtitle == "auth.openai.com")
+        let tempDisabled = ConversationSession.historyLabel(title: "ChatGPT", url: URL(string: "https://chatgpt.com/?temporary-chat=0")!)
+        precondition(tempDisabled.title == NSLocalizedString("New chat", comment: "") && tempDisabled.subtitle == nil)
+        let hostlessLabel = ConversationSession.historyLabel(title: "", url: URL(string: "about:blank?token=secret#frag")!)
+        precondition(hostlessLabel.title == "about:blank" && hostlessLabel.subtitle == nil)
+        let multilineLabel = ConversationSession.historyLabel(title: "  Swift\n\tGuide  ", url: URL(string: "https://chatgpt.com/c/multi")!)
+        precondition(multilineLabel.title == "Swift Guide" && multilineLabel.subtitle == nil)
         print("Conversation route, legacy migration, bounded offsets and restart: PASS")
     }
 }

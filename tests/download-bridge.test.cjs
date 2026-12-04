@@ -136,10 +136,26 @@ function checkComposerViewportCoalescing() {
   assert.equal(reports.length,2,'one settled geometry correction');
   assert.equal(reports.at(-1).viewportHeight,450);
   assert.equal(scans,1,'viewport changes keep the cached editor');
+  // Re-syncing while already active (e.g. after resetComposerGeometry on zoom or page finish)
+  // must clear deduplication state and re-emit unchanged geometry, then resume deduping.
+  c.window.__nativeDockGeometry(true);
+  frame();
+  assert.equal(reports.length,3,'re-sync while active re-emits unchanged geometry');
+  assert.equal(reports.at(-1).viewportHeight,450);
+  assert.equal(scans,2,'re-sync triggers composer rediscovery');
+  resizeCallback();frame();
+  assert.equal(reports.length,3,'steady-state deduplication resumes after re-sync');
+  viewport.height=500;c.innerHeight=500;viewportEvents.resize();
+  viewport.height=450;c.innerHeight=450;viewportEvents.resize();
+  c.window.__nativeDockGeometry(true);
+  frame();
+  assert.equal(reports.length,3,'re-sync during viewport settle still defers emission');
+  advance(100);frame();
+  assert.equal(reports.length,4,'deferred re-sync still re-emits after settling to prior geometry');
   viewport.height=680;c.innerHeight=680;events.resize();
   c.window.__nativeDockGeometry(false);
   advance(1000);frame();
-  assert.equal(reports.length,2,'disable cancels pending work');
+  assert.equal(reports.length,4,'disable cancels pending work');
   assert.equal(timers.size,0);
   assert.equal(frames.size,0);
 }
@@ -505,20 +521,460 @@ checkComposerViewportCoalescing();
   modernOld.textContent='Old prompt';
   modernMiddle.textContent='Middle prompt';
   modernLatest.textContent='Latest prompt';
+  reverse.scrollTop=0;
   const list=bridge.responseList();
   assert.deepEqual(Array.from(list.items,x=>x.index),[2,1,0]);
   assert.deepEqual(Array.from(list.items,x=>x.preview),['Latest prompt','Middle prompt','Old prompt']);
+  assert.equal(list.activeIndex,2,'activeIndex points to latest sent message at bottom of reversed timeline');
+  assert.equal(bridge.responseText(list.ticket,1).text,'Middle prompt','responseText reads prompt without consuming ticket');
+  assert.equal(bridge.responseText(list.ticket,99).status,'not-found');
+  assert.equal(bridge.responseText('bad-ticket',1).status,'not-found');
   reverse.scrollTop=0;
   assert.equal(bridge.selectResponse(list.ticket,1),'jumped');
-  assert.equal(reverse.scrollTop,-1412,'list selection jumps straight to middle');
+  assert.equal(reverse.scrollTop,-1412,'list selection jumps straight to middle even after responseText');
   assert.equal(bridge.selectResponse(list.ticket,0),'not-found','ticket is one-shot');
+  const afterJumpList=bridge.responseList();
+  assert.equal(afterJumpList.activeIndex,1,'activeIndex tracks jumped-to sent message');
+  reverse.scrollTop=-2600;
+  emit('pointerdown',main);
+  assert.equal(bridge.responseList().activeIndex,0,'activeIndex clamps to first sent message above start');
+  // Full multi-line >240-char prompt is truncated in preview but preserved verbatim in responseText.
+  const longLine='A'.repeat(140)+'\n'+'B'.repeat(140);
+  const preWrapChild={nodeType:3,nodeValue:longLine};
+  modernMiddle.matches=sel=>sel.includes('.whitespace-pre-wrap');
+  modernMiddle.childNodes=[preWrapChild];
+  const longList=bridge.responseList();
+  assert.equal(longList.items[1].preview.length,241,'preview truncates to 240 chars + ellipsis');
+  assert.ok(longList.items[1].preview.endsWith('…'));
+  const fullCopy=bridge.responseText(longList.ticket,1);
+  assert.equal(fullCopy.status,'ok');
+  assert.equal(fullCopy.text,longLine,'responseText preserves full length and newlines');
+  // Reusing a sent prompt in composer via responseText + pasteText leaves ticket intact until cleared.
+  editor.value='Draft: '; editor.isContentEditable=false; editor.tagName='TEXTAREA';
+  editor.selectionStart=editor.value.length; editor.selectionEnd=editor.value.length;
+  const savedQSA=sandbox.document.querySelectorAll;
+  sandbox.document.querySelectorAll=()=>[editor];
+  sandbox.document.activeElement=editor;
+  assert.equal(bridge.pasteText(fullCopy.text),true,'reused sent prompt pastes cleanly into composer');
+  assert.equal(editor.value,'Draft: '+longLine,'existing draft is preserved when inserting sent prompt');
+  assert.equal(bridge.responseText(longList.ticket,1).status,'ok','ticket remains valid until dismissed/cleared');
+  sandbox.document.querySelectorAll=savedQSA;
+  delete modernMiddle.matches;
+  delete modernMiddle.childNodes;
+  // Attachment-only sent message reports empty text.
+  const attachImg={nodeType:1,matches:sel=>sel.includes('img')};
+  modernOld.childNodes=[attachImg];
+  const attachList=bridge.responseList();
+  assert.equal(bridge.responseText(attachList.ticket,0).status,'empty');
+  delete modernOld.childNodes;
   const stale=bridge.responseList();
   sandbox.location.pathname='/c/different-chat';
   assert.equal(bridge.selectResponse(stale.ticket,0),'not-found','stale selection cannot scroll another chat');
+  assert.equal(bridge.responseText(stale.ticket,0).status,'not-found','stale responseText rejects after route change');
   replies=[assistant];
   assert.equal(bridge.previousResponse(),'not-found','assistant-only chat has no sent messages');
   assert.equal(bridge.responseList().items.length,0);
+  assert.equal(bridge.responseList().activeIndex,-1);
+
+  // copyLatestResponse: extracts latest visible assistant reply cleanly, strips code headers/chrome
+  // (including inside detached cloneNode subtrees and sibling headers before <pre>), preserves code
+  // indentation, collapses prose formatting whitespace, formats tables with tabs, and cleans KaTeX.
+  {
+    const makeEl = (tag, {attrs={}, classes=[], children=[], parent=null, y=0, hidden=false, text='', isConnected=true} = {}) => {
+      const el = {
+        nodeType: 1, tagName: tag.toUpperCase(), parentElement: parent, childNodes: [], isConnected,
+        get textContent() {
+          return this.childNodes.map(c => c.nodeType === 3 ? (c.nodeValue || '') : c.textContent).join('');
+        },
+        set textContent(value) {
+          const str = value == null ? '' : String(value);
+          this.childNodes = str ? [{nodeType: 3, nodeValue: str}] : [];
+        },
+        get innerHTML() {
+          const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          return this.childNodes.map(c => c.nodeType === 3 ? esc(c.nodeValue) : `<${c.tagName.toLowerCase()}>${c.innerHTML}</${c.tagName.toLowerCase()}>`).join('');
+        },
+        get nextElementSibling() {
+          if (!this.parentElement?.childNodes) return null;
+          const siblings = this.parentElement.childNodes;
+          for (let i = siblings.indexOf(this) + 1; i < siblings.length; i++) {
+            if (siblings[i].nodeType === 1) return siblings[i];
+          }
+          return null;
+        },
+        get previousElementSibling() {
+          if (!this.parentElement?.childNodes) return null;
+          const siblings = this.parentElement.childNodes;
+          for (let i = siblings.indexOf(this) - 1; i >= 0; i--) {
+            if (siblings[i].nodeType === 1) return siblings[i];
+          }
+          return null;
+        },
+        getAttribute: k => Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null,
+        matches(sel) {
+          return sel.split(',').some(part => {
+            const s = part.trim();
+            if (!s) return false;
+            if (s === tag) return true;
+            if (s.startsWith('.') && classes.includes(s.slice(1))) return true;
+            const eq = s.match(/^([a-z0-9]*)?\[([^=\]]+)="([^"]+)"\]$/);
+            if (eq) return (!eq[1] || eq[1] === tag) && attrs[eq[2]] === eq[3];
+            const ends = s.match(/^\[([^=\]]+)\$="([^"]+)"\]$/);
+            if (ends) return typeof attrs[ends[1]] === 'string' && attrs[ends[1]].endsWith(ends[2]);
+            const contains = s.match(/^\[([^=\]]+)\*="([^"]+)"\]$/);
+            if (contains) return typeof attrs[contains[1]] === 'string' && attrs[contains[1]].includes(contains[2]);
+            const bare = s.match(/^\[([^\]]+)\]$/);
+            if (bare) return Object.prototype.hasOwnProperty.call(attrs, bare[1]) || (bare[1] === 'hidden' && hidden);
+            return false;
+          });
+        },
+        closest(sel) {
+          for (let cur = this; cur; cur = cur.parentElement) {
+            if (cur.matches?.(sel)) return cur;
+          }
+          return null;
+        },
+        querySelectorAll(sel) {
+          const out = [];
+          const walk = node => {
+            for (const child of node.childNodes || []) {
+              if (child.nodeType !== 1) continue;
+              if (child.matches(sel)) out.push(child);
+              walk(child);
+            }
+          };
+          walk(this);
+          return out;
+        },
+        querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+        contains(target) {
+          for (let cur = target; cur; cur = cur.parentElement) if (cur === this) return true;
+          return false;
+        },
+        getClientRects: () => hidden ? [] : [{width: 300, height: 100}],
+        getBoundingClientRect: () => ({top: y - (parent?.scrollTop || 0) + 40}),
+        remove() {
+          if (this.parentElement?.childNodes) {
+            const idx = this.parentElement.childNodes.indexOf(this);
+            if (idx >= 0) this.parentElement.childNodes.splice(idx, 1);
+            this.parentElement = null;
+            this.isConnected = false;
+          }
+        },
+        cloneNode() {
+          // Real DOM cloneNode returns a detached subtree where isConnected is false.
+          const copy = makeEl(tag, {attrs: {...attrs}, classes: [...classes], y, hidden, isConnected: false});
+          copy.childNodes = this.childNodes.map(c => {
+            if (c.nodeType === 3) return {nodeType: 3, nodeValue: c.nodeValue};
+            const cc = c.cloneNode(true);
+            cc.parentElement = copy;
+            return cc;
+          });
+          return copy;
+        }
+      };
+      if (text) el.childNodes.push({nodeType: 3, nodeValue: text});
+      for (const c of children) {
+        if (c.nodeType === 1) c.parentElement = el;
+        el.childNodes.push(c);
+      }
+      return el;
+    };
+    const txt = s => ({nodeType: 3, nodeValue: s});
+    const chatPane = scrollerFor(2000, 400);
+    chatPane.matches = sel => sel.includes('main');
+    const olderReply = makeEl('div', {
+      attrs: {'data-message-author-role': 'assistant'}, parent: chatPane, y: 200,
+      children: [makeEl('p', {text: 'First answer'})]
+    });
+    const katex = makeEl('span', {
+      classes: ['katex'],
+      children: [
+        makeEl('span', {
+          classes: ['katex-mathml'],
+          children: [makeEl('math', {
+            children: [
+              makeEl('mrow', {text: 'E=mc2'}),
+              makeEl('annotation', {attrs: {encoding: 'application/x-tex'}, text: 'E = mc^2'})
+            ]
+          })]
+        }),
+        makeEl('span', {classes: ['katex-html'], attrs: {'aria-hidden': 'true'}, text: 'E = mc2'})
+      ]
+    });
+    const table = makeEl('table', {
+      children: [
+        makeEl('tr', {children: [makeEl('th', {text: 'Model'}), makeEl('th', {text: 'Speed'})]}),
+        makeEl('tr', {children: [makeEl('td', {text: 'GPT'}), makeEl('td', {text: 'Fast'})]})
+      ]
+    });
+    const latestMarkdown = makeEl('div', {
+      attrs: {'data-assistant-markdown': ''},
+      children: [
+        txt('\n  '),
+        makeEl('p', {children: [txt('\n    Summary   line '), katex, txt('\n  ')]}),
+        txt('\n  '),
+        table,
+        txt('\n  '),
+        makeEl('pre', {
+          children: [
+            txt('\n    '),
+            makeEl('div', {children: [makeEl('span', {text: 'swift'}), makeEl('button', {text: 'Copy code'})]}),
+            txt('\n    '),
+            makeEl('div', {children: [makeEl('code', {children: [txt('func hi() {\n    return 1\n}')]})]}),
+            txt('\n  ')
+          ]
+        }),
+        makeEl('div', {
+          children: [
+            makeEl('div', {children: [makeEl('span', {text: 'python'}), makeEl('button', {text: 'Copy'})]}),
+            makeEl('div', {children: [makeEl('pre', {children: [makeEl('code', {children: [txt('print(42)')]})]})]})
+          ]
+        }),
+        makeEl('p', {text: 'Closing note'})
+      ]
+    });
+    const latestTurn = makeEl('div', {
+      attrs: {'data-turn-key': 'a2'}, parent: chatPane, y: 900,
+      children: [
+        makeEl('h4', {attrs: {'data-conversation-role': 'assistant'}, classes: ['sr-only'], text: 'ChatGPT said'}),
+        latestMarkdown,
+        makeEl('div', {attrs: {'data-testid': 'processing-duration'}, text: 'Thought for 4s'}),
+        makeEl('button', {text: 'Copy'})
+      ]
+    });
+    const emptyTrailing = makeEl('div', {
+      attrs: {'data-message-author-role': 'assistant'}, parent: chatPane, y: 1400,
+      children: [makeEl('button', {text: 'Regenerate'})]
+    });
+    const hiddenAssistant = makeEl('div', {
+      attrs: {'data-message-author-role': 'assistant'}, parent: chatPane, y: 1600, hidden: true,
+      children: [makeEl('p', {text: 'Hidden answer'})]
+    });
+    sandbox.getComputedStyle = el => ({
+      overflowY: 'auto', visibility: 'visible', scrollPaddingTop: '12px',
+      // Simulate CSS inheritance of white-space: pre inside <pre> descendants
+      // and WebKit's MathML Core UA rule (`semantics > :not(:first-child) { display: none }`).
+      display: el?.tagName === 'ANNOTATION' ? 'none' : 'block',
+      whiteSpace: el?.closest?.('pre') ? 'pre' : 'normal'
+    });
+    const allAssistants = [olderReply, latestTurn.childNodes[0], latestMarkdown, emptyTrailing, hiddenAssistant];
+    sandbox.document.querySelectorAll = sel => sel.includes('[data-message-author-role="assistant"]') ? allAssistants : [];
+    const copied = bridge.copyLatestResponse();
+    assert.equal(copied.status, 'ok');
+    assert.equal(copied.text, 'Summary line E = mc^2\nModel\tSpeed\nGPT\tFast\nfunc hi() {\n    return 1\n}\nprint(42)\nClosing note');
+    assert.ok(!copied.text.includes('ChatGPT said'), 'attribution heading stripped');
+    assert.ok(!copied.text.includes('Copy code'), 'code header button stripped');
+    assert.ok(!copied.text.includes('swift'), 'in-pre code header language label stripped');
+    assert.ok(!copied.text.includes('python'), 'sibling code header language label stripped');
+    assert.ok(!copied.text.includes('Thought for 4s'), 'processing status stripped');
+    assert.ok(!copied.text.includes('E=mc2'), 'KaTeX mathml fallback not duplicated');
+    assert.ok(copied.html.includes('<code>func hi() {\n    return 1\n}</code>'), 'rich HTML preserves code block');
+    assert.ok(copied.html.includes('E = mc^2'), 'rich HTML preserves clean KaTeX TeX text');
+    assert.ok(!copied.html.includes('E=mc2'), 'rich HTML strips duplicated KaTeX mathml fallback');
+    assert.ok(!copied.html.includes('E = mc2'), 'rich HTML strips aria-hidden katex-html');
+    assert.ok(!copied.html.includes('Copy code'), 'rich HTML strips code header button');
+    assert.ok(!copied.html.includes('swift'), 'rich HTML strips in-pre language label even on detached cloneNode');
+    assert.ok(!copied.html.includes('python'), 'rich HTML strips sibling code header language label');
+    assert.equal(latestTurn.querySelectorAll('button').length, 3, 'live DOM buttons remain untouched');
+    assert.ok(latestTurn.querySelector('.katex-html'), 'live DOM KaTeX markup remains untouched');
+    // KaTeX TeX containing HTML special characters (<, >, &) is escaped safely in rich HTML.
+    const katexInequality = makeEl('span', {
+      classes: ['katex'],
+      children: [
+        makeEl('span', {
+          classes: ['katex-mathml'],
+          children: [makeEl('math', {
+            children: [
+              makeEl('mrow', {text: 'a<b'}),
+              makeEl('annotation', {attrs: {encoding: 'application/x-tex'}, text: ' a < b & c > 0 '})
+            ]
+          })]
+        }),
+        makeEl('span', {classes: ['katex-html'], attrs: {'aria-hidden': 'true'}, text: 'a < b'})
+      ]
+    });
+    const mathTurn = makeEl('div', {
+      attrs: {'data-message-author-role': 'assistant'}, parent: chatPane, y: 1200,
+      children: [makeEl('p', {children: [txt('Check '), katexInequality]})]
+    });
+    sandbox.document.querySelectorAll = sel => sel.includes('[data-message-author-role="assistant"]') ? [mathTurn] : [];
+    const mathCopy = bridge.copyLatestResponse();
+    assert.equal(mathCopy.status, 'ok');
+    assert.equal(mathCopy.text, 'Check a < b & c > 0');
+    assert.ok(mathCopy.html.includes('a &lt; b &amp; c &gt; 0'), 'rich HTML safely escapes KaTeX TeX text');
+    assert.ok(!mathCopy.html.includes('a&lt;b'), 'rich HTML strips mathml fallback for inequality');
+    // KaTeX without annotation keeps mathml while stripping aria-hidden katex-html.
+    const katexNoAnnotation = makeEl('span', {
+      classes: ['katex'],
+      children: [
+        makeEl('span', {classes: ['katex-mathml'], children: [makeEl('math', {text: 'x+y'})]}),
+        makeEl('span', {classes: ['katex-html'], attrs: {'aria-hidden': 'true'}, text: 'x + y'})
+      ]
+    });
+    const fallbackMathTurn = makeEl('div', {
+      attrs: {'data-message-author-role': 'assistant'}, parent: chatPane, y: 1200,
+      children: [makeEl('p', {children: [katexNoAnnotation]})]
+    });
+    sandbox.document.querySelectorAll = sel => sel.includes('[data-message-author-role="assistant"]') ? [fallbackMathTurn] : [];
+    const fallbackMathCopy = bridge.copyLatestResponse();
+    assert.equal(fallbackMathCopy.status, 'ok');
+    assert.equal(fallbackMathCopy.text, 'x+y');
+    assert.ok(fallbackMathCopy.html.includes('x+y') && !fallbackMathCopy.html.includes('x + y'), 'fallback KaTeX keeps mathml without duplicating aria-hidden katex-html');
+    // Lists (unordered, ordered with start, loose <p> items, nested indentation, empty chrome-only <li>) and <hr>.
+    const listTurn = makeEl('div', {
+      attrs: {'data-message-author-role': 'assistant'}, parent: chatPane, y: 1200,
+      children: [
+        makeEl('div', {
+          attrs: {'data-assistant-markdown': ''},
+          children: [
+            makeEl('ul', {
+              children: [
+                makeEl('li', {children: [txt('\n  '), makeEl('p', {text: 'First point'}), makeEl('p', {text: 'More detail'})]}),
+                makeEl('li', {children: [
+                  txt('Parent'),
+                  makeEl('ul', {children: [makeEl('li', {text: 'Child A'}), makeEl('li', {text: 'Child B'})]})
+                ]}),
+                makeEl('li', {children: [makeEl('button', {text: 'Copy'})]})
+              ]
+            }),
+            makeEl('hr'),
+            makeEl('ol', {
+              attrs: {start: '3'},
+              children: [
+                makeEl('li', {children: [makeEl('button', {text: 'Hidden action'})]}),
+                makeEl('li', {text: 'Third step'}),
+                makeEl('li', {text: 'Fourth step'})
+              ]
+            })
+          ]
+        })
+      ]
+    });
+    sandbox.document.querySelectorAll = sel => sel.includes('[data-message-author-role="assistant"]') ? [listTurn] : [];
+    const listCopy = bridge.copyLatestResponse();
+    assert.equal(listCopy.status, 'ok');
+    assert.equal(listCopy.text, '- First point\nMore detail\n- Parent\n  - Child A\n  - Child B\n---\n3. Third step\n4. Fourth step');
+    // Edge cases: chrome-only nested block inside <li>, nested list as first child of <li>, <li value="N">, chrome-only <p> before real <p>.
+    const edgeListTurn = makeEl('div', {
+      attrs: {'data-message-author-role': 'assistant'}, parent: chatPane, y: 1200,
+      children: [
+        makeEl('div', {
+          attrs: {'data-assistant-markdown': ''},
+          children: [
+            makeEl('ol', {
+              children: [
+                makeEl('li', {children: [makeEl('div', {children: [makeEl('button', {text: 'Copy'})]})]}),
+                makeEl('li', {text: 'One'}),
+                makeEl('li', {attrs: {value: '5'}, text: 'Five'}),
+                makeEl('li', {text: 'Six'})
+              ]
+            }),
+            makeEl('ul', {
+              children: [
+                makeEl('li', {children: [makeEl('ul', {children: [makeEl('li', {text: 'Sub A'}), makeEl('li', {text: 'Sub B'})]})]}),
+                makeEl('li', {children: [makeEl('p', {children: [makeEl('button', {text: 'Action'})]}), makeEl('p', {text: 'Clean'})]})
+              ]
+            })
+          ]
+        })
+      ]
+    });
+    sandbox.document.querySelectorAll = sel => sel.includes('[data-message-author-role="assistant"]') ? [edgeListTurn] : [];
+    const edgeListCopy = bridge.copyLatestResponse();
+    assert.equal(edgeListCopy.status, 'ok');
+    assert.equal(edgeListCopy.text, '1. One\n5. Five\n6. Six\n  - Sub A\n  - Sub B\n- Clean');
+    // Regression: empty leading/middle table cells preserve column alignment, hidden ancestor markdown
+    // and CSS display:none elements are excluded from both plain text and rich HTML, prose callouts
+    // before mixed prose+<pre> sections are preserved, long (>48-char) code headers are stripped,
+    // and multibyte UTF-8 text is truncated strictly within the 1,000,000-byte Swift boundary.
+    const emptyCellTable = makeEl('table', {
+      children: [
+        makeEl('tr', {children: [makeEl('th', {text: 'A'}), makeEl('th', {text: 'B'}), makeEl('th', {text: 'C'})]}),
+        makeEl('tr', {children: [makeEl('td', {text: '1'}), makeEl('td'), makeEl('td', {text: '3'})]}),
+        makeEl('tr', {children: [makeEl('td'), makeEl('td', {text: '2'}), makeEl('td')]})
+      ]
+    });
+    const cssHiddenNote = makeEl('p', {classes: ['collapsed-thought'], text: 'CSS hidden reasoning'});
+    const cssHiddenKatex = makeEl('span', {
+      classes: ['katex', 'collapsed-thought'],
+      children: [makeEl('annotation', {attrs: {encoding: 'application/x-tex'}, text: 'hidden_math = 1'})]
+    });
+    const calloutBeforeSection = makeEl('div', {
+      children: [
+        makeEl('div', {children: [makeEl('span', {text: 'Tip'}), makeEl('button', {text: 'Info'})]}),
+        makeEl('div', {children: [makeEl('p', {text: 'Explanation'}), makeEl('pre', {children: [makeEl('code', {text: 'x = 1'})]})]})
+      ]
+    });
+    const longHeaderCodeBlock = makeEl('div', {
+      children: [
+        makeEl('div', {children: [makeEl('span', {text: 'Sources/ToolbarSettingsScreen.swift'}), makeEl('button', {text: 'Copy code'}), makeEl('button', {text: 'Edit in Canvas'})]}),
+        makeEl('div', {children: [makeEl('pre', {children: [makeEl('code', {text: 'let ok = true'})]})]})
+      ]
+    });
+    const regressionTurn = makeEl('div', {
+      attrs: {'data-message-author-role': 'assistant'}, parent: chatPane, y: 1200,
+      children: [
+        makeEl('div', {hidden: true, children: [makeEl('div', {classes: ['markdown'], children: [makeEl('p', {text: 'Hidden ancestor thought'})]})]}),
+        makeEl('div', {classes: ['markdown'], children: [emptyCellTable, cssHiddenNote, cssHiddenKatex, calloutBeforeSection, longHeaderCodeBlock]})
+      ]
+    });
+    const prevComputedStyle = sandbox.getComputedStyle;
+    sandbox.getComputedStyle = el => ({
+      ...prevComputedStyle(el),
+      display: (el?.matches?.('.collapsed-thought') || el?.tagName === 'ANNOTATION') ? 'none' : 'block'
+    });
+    sandbox.document.querySelectorAll = sel => sel.includes('[data-message-author-role="assistant"]') ? [regressionTurn] : [];
+    const regCopy = bridge.copyLatestResponse();
+    assert.equal(regCopy.status, 'ok');
+    assert.equal(regCopy.text, 'A\tB\tC\n1\t\t3\n\t2\nTip\nExplanation\nx = 1\nlet ok = true');
+    assert.ok(!regCopy.text.includes('Hidden ancestor thought'), 'hidden ancestor markdown excluded from text');
+    assert.ok(!regCopy.html.includes('Hidden ancestor thought'), 'hidden ancestor markdown excluded from HTML');
+    assert.ok(!regCopy.text.includes('CSS hidden reasoning'), 'CSS display:none excluded from text');
+    assert.ok(!regCopy.html.includes('CSS hidden reasoning'), 'CSS display:none excluded from HTML');
+    assert.ok(!regCopy.text.includes('hidden_math'), 'CSS display:none KaTeX excluded from text');
+    assert.ok(!regCopy.html.includes('hidden_math'), 'CSS display:none KaTeX excluded from HTML');
+    assert.ok(regCopy.html.includes('Tip'), 'prose callout before mixed prose+<pre> preserved in HTML');
+    assert.ok(!regCopy.text.includes('ToolbarSettingsScreen.swift'), 'long sibling code header stripped from text');
+    assert.ok(!regCopy.html.includes('ToolbarSettingsScreen.swift'), 'long sibling code header stripped from HTML');
+    assert.ok(regressionTurn.querySelector('.collapsed-thought'), 'live DOM untouched by HTML pruning');
+    sandbox.getComputedStyle = prevComputedStyle;
+    // Multibyte Vietnamese + emoji response strictly respects Swift's 1,000,000-byte UTF-8 budget.
+    const hugeVN = 'ệ'.repeat(350000) + '🚀'.repeat(2000);
+    const hugeTurn = makeEl('div', {
+      attrs: {'data-message-author-role': 'assistant'}, parent: chatPane, y: 1200,
+      children: [makeEl('div', {classes: ['markdown'], children: [makeEl('p', {text: hugeVN})]})]
+    });
+    sandbox.document.querySelectorAll = sel => sel.includes('[data-message-author-role="assistant"]') ? [hugeTurn] : [];
+    const hugeCopy = bridge.copyLatestResponse();
+    assert.equal(hugeCopy.status, 'ok');
+    assert.ok(Buffer.byteLength(hugeCopy.text, 'utf8') <= 1000000, 'multibyte response stays within 1,000,000 UTF-8 bytes');
+    assert.ok(Buffer.byteLength(hugeCopy.text, 'utf8') >= 999997, 'multibyte truncation preserves maximal prefix');
+    assert.equal(hugeCopy.html, '', 'truncated response drops partial/mismatched HTML');
+    // User-only chat returns not-found.
+    sandbox.document.querySelectorAll = () => [];
+    assert.equal(bridge.copyLatestResponse().status, 'not-found');
+  }
   delete sandbox.document.querySelectorAll;
+
+  // Validate Swift-unescaped JavaScript syntax inside tests/ToolbarWebKitTest.swift so
+  // unescaped \n inside non-raw Swift """ strings cannot break macOS WebKit CI.
+  {
+    const wkSwift = fs.readFileSync('tests/ToolbarWebKitTest.swift', 'utf8');
+    const unescapeSwiftString = raw => raw.replace(/\\(["'\\ntr0])/g, (_, ch) => {
+      if (ch === 'n') return '\n';
+      if (ch === 't') return '\t';
+      if (ch === 'r') return '\r';
+      if (ch === '0') return '\0';
+      return ch;
+    });
+    let checked = 0;
+    for (const m of wkSwift.matchAll(/js\(web,\s*"""\r?\n([\s\S]*?)\r?\n\s*"""/g)) {
+      const jsBody = unescapeSwiftString(m[1]);
+      new vm.Script(`(async () => {\n${jsBody}\n})`, { filename: `ToolbarWebKitTest-block-${++checked}.js` });
+    }
+    assert.ok(checked >= 10, `expected to syntax-check >=10 embedded JS blocks in ToolbarWebKitTest.swift, got ${checked}`);
+  }
 
   // OAuth / SSO authorize endpoints must stay inside WKWebView, while non-auth pages on the same domains open externally.
   tap();

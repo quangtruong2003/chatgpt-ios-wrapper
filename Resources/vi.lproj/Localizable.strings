@@ -163,3 +163,39 @@
 "No matching messages" = "Không có tin nhắn phù hợp";
 "Message with attachments" = "Tin nhắn có tệp đính kèm";
 "Jump to sent message" = "Đi đến tin nhắn";
+"Copy" = "Sao chép";
+"Current" = "Hiện tại";
+"Sent message copied." = "Đã sao chép tin nhắn đã gửi.";
+"This message has no text to copy." = "Tin nhắn này không có văn bản để sao chép.";
+
+"Copy latest response" = "Sao chép phản hồi mới nhất";
+"Copies the latest ChatGPT response" = "Sao chép câu trả lời mới nhất của ChatGPT";
+"Latest response copied." = "Đã sao chép phản hồi mới nhất.";
+"No response available to copy." = "Chưa có phản hồi để sao chép.";
+
+"Text size" = "Cỡ chữ trang";
+"Reset text size" = "Đặt lại cỡ chữ";
+"Text size: %d%%" = "Cỡ chữ trang: %d%%";
+"Undo reset" = "Hoàn tác đặt lại";
+"Release notes" = "Ghi chú phát hành";
+
+"Downloading %d files…" = "Đang tải %d tệp…";
+"In progress" = "Đang tải";
+"Sort by" = "Sắp xếp theo";
+"Newest" = "Mới nhất";
+"Name" = "Tên tệp";
+"Largest" = "Dung lượng lớn nhất";
+"More options" = "Tùy chọn khác";
+"Clear all downloads" = "Xóa tất cả tệp đã tải";
+"Clear all downloads?" = "Xóa tất cả tệp đã tải?";
+"1 file · %@" = "1 tệp · %@";
+"%d files · %@" = "%d tệp · %@";
+
+"Settings" = "Cài đặt";
+"Microphone access is unavailable. Check Settings to use voice." = "Không có quyền truy cập micro. Kiểm tra Cài đặt để dùng giọng nói.";
+"Attach to chat" = "Đính kèm vào chat";
+"File exceeds the attachment limit (16 MB)." = "Tệp vượt giới hạn đính kèm (16 MB).";
+"Could not attach this file." = "Không thể đính kèm tệp này.";
+"Insert" = "Chèn";
+"Insert in composer" = "Chèn vào ô nhập";
+"Already at your first sent message." = "Bạn đang ở tin nhắn đầu tiên.";

@@ -163,3 +163,39 @@
 "No matching messages" = "No matching messages";
 "Message with attachments" = "Message with attachments";
 "Jump to sent message" = "Jump to sent message";
+"Copy" = "Copy";
+"Current" = "Current";
+"Sent message copied." = "Sent message copied.";
+"This message has no text to copy." = "This message has no text to copy.";
+
+"Copy latest response" = "Copy latest response";
+"Copies the latest ChatGPT response" = "Copies the latest ChatGPT response";
+"Latest response copied." = "Latest response copied.";
+"No response available to copy." = "No response available to copy.";
+
+"Text size" = "Text size";
+"Reset text size" = "Reset text size";
+"Text size: %d%%" = "Text size: %d%%";
+"Undo reset" = "Undo reset";
+"Release notes" = "Release notes";
+
+"Downloading %d files…" = "Downloading %d files…";
+"In progress" = "In progress";
+"Sort by" = "Sort by";
+"Newest" = "Newest";
+"Name" = "Name";
+"Largest" = "Largest";
+"More options" = "More options";
+"Clear all downloads" = "Clear all downloads";
+"Clear all downloads?" = "Clear all downloads?";
+"1 file · %@" = "1 file · %@";
+"%d files · %@" = "%d files · %@";
+
+"Settings" = "Settings";
+"Microphone access is unavailable. Check Settings to use voice." = "Microphone access is unavailable. Check Settings to use voice.";
+"Attach to chat" = "Attach to chat";
+"File exceeds the attachment limit (16 MB)." = "File exceeds the attachment limit (16 MB).";
+"Could not attach this file." = "Could not attach this file.";
+"Insert" = "Insert";
+"Insert in composer" = "Insert in composer";
+"Already at your first sent message." = "Already at your first sent message.";

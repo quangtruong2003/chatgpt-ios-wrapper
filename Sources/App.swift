@@ -70,6 +70,19 @@ struct BrowserNotice: Identifiable, Equatable {
     let id = UUID()
     let text: String
     let kind: Kind
+    let actionTitle: String?
+    let action: (() -> Void)?
+
+    init(text: String, kind: Kind, actionTitle: String? = nil, action: (() -> Void)? = nil) {
+        self.text = text
+        self.kind = kind
+        self.actionTitle = actionTitle
+        self.action = action
+    }
+
+    static func == (lhs: BrowserNotice, rhs: BrowserNotice) -> Bool {
+        lhs.id == rhs.id && lhs.text == rhs.text && lhs.kind == rhs.kind && lhs.actionTitle == rhs.actionTitle
+    }
 }
 
 @MainActor
@@ -83,6 +96,7 @@ final class BrowserStatus: ObservableObject {
     @Published var checkingForUpdates = false
     @Published var downloadCount = 0
     @Published var downloadProgress: Double?
+    @Published var activeDownloadName: String?
     @Published var imageLoading = false
     @Published var canGoBack = false
     @Published var canGoForward = false
@@ -102,6 +116,26 @@ struct BrowserScreen: View {
     let browser: Browser
     @ObservedObject var status: BrowserStatus
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private func noticeActionButton(title: String, action: @escaping () -> Void) -> some View {
+        Button {
+            browser.dismissNotice()
+            action()
+        } label: {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.14), in: Capsule())
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+    }
 
     private func noticeSymbol(_ kind: BrowserNotice.Kind) -> String {
         switch kind {
@@ -195,32 +229,52 @@ struct BrowserScreen: View {
                     .padding(.vertical, 10)
                     .background(.ultraThinMaterial, in: Capsule())
                     .shadow(color: .black.opacity(0.26), radius: 10, y: 4)
+                    .frame(maxWidth: 560)
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
                     .transition(bannerTransition)
                 }
                 if let notice = status.notice {
-                    HStack(spacing: 10) {
+                    HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: 10) {
                         Image(systemName: noticeSymbol(notice.kind))
                             .foregroundStyle(noticeTint(notice.kind))
-                        Text(notice.text)
-                            .font(.footnote.weight(.medium))
-                            .lineLimit(3)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, dynamicTypeSize.isAccessibilitySize ? 2 : 0)
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(notice.text)
+                                    .font(.footnote.weight(.medium))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if let actionTitle = notice.actionTitle, let action = notice.action {
+                                    noticeActionButton(title: actionTitle, action: action)
+                                }
+                            }
+                        } else {
+                            Text(notice.text)
+                                .font(.footnote.weight(.medium))
+                                .lineLimit(4)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         Spacer(minLength: 4)
+                        if !dynamicTypeSize.isAccessibilitySize,
+                           let actionTitle = notice.actionTitle, let action = notice.action {
+                            noticeActionButton(title: actionTitle, action: action)
+                        }
                         Button { browser.dismissNotice() } label: {
                             Image(systemName: "xmark")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
-                                .padding(6)
+                                .frame(minWidth: 36, minHeight: 36)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(Text(NSLocalizedString("Dismiss", comment: "")))
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                    .padding(.leading, 14)
+                    .padding(.trailing, 4)
+                    .padding(.vertical, 6)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
+                    .frame(maxWidth: 560)
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
                     .gesture(
@@ -247,38 +301,56 @@ struct BrowserScreen: View {
                 }
                 if status.downloadCount > 0 {
                     HStack(spacing: 10) {
-                        if let fraction = status.downloadProgress {
-                            ProgressView(value: fraction)
-                                .frame(width: 72)
-                        } else {
-                            ProgressView()
+                        Button { browser.openDownloadsHub() } label: {
+                            HStack(spacing: 10) {
+                                if let fraction = status.downloadProgress {
+                                    ProgressView(value: fraction)
+                                        .frame(width: 64)
+                                } else {
+                                    ProgressView()
+                                }
+                                Text(status.downloadCount > 1
+                                     ? String(format: NSLocalizedString("Downloading %d files…", comment: ""), status.downloadCount)
+                                     : (status.activeDownloadName ?? NSLocalizedString("Downloading file…", comment: "")))
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 4)
+                                if let fraction = status.downloadProgress {
+                                    Text(fraction, format: .percent.precision(.fractionLength(0)))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(minHeight: 32)
+                            .contentShape(Rectangle())
                         }
-                        Text(NSLocalizedString("Downloading file…", comment: ""))
-                            .font(.footnote.weight(.medium))
-                        Spacer(minLength: 4)
-                        if let fraction = status.downloadProgress {
-                            Text(fraction, format: .percent.precision(.fractionLength(0)))
-                                .font(.caption.monospacedDigit())
-                        }
+                        .buttonStyle(.plain)
                         if status.canCancelDownloads {
                             Button { browser.cancelActiveDownloads() } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.system(size: 21))
                                     .foregroundStyle(.secondary)
+                                    .frame(minWidth: 36, minHeight: 36)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(Text(NSLocalizedString("Cancel downloads", comment: "")))
                         }
                     }
-                    .padding(12)
+                    .padding(.leading, 12)
+                    .padding(.trailing, status.canCancelDownloads ? 4 : 12)
+                    .padding(.vertical, 6)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
+                    .frame(maxWidth: 560)
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
                     .transition(bannerTransition)
                 }
                 if let file = status.download {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(.green)
                         VStack(alignment: .leading, spacing: 2) {
@@ -288,32 +360,40 @@ struct BrowserScreen: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .truncationMode(.middle)
                         }
                         Spacer(minLength: 4)
                         Button(NSLocalizedString("Open", comment: "")) {
                             browser.openDownloadedFile(file)
                         }
                         .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 8)
                         Button {
                             browser.shareDownloadedFile(file)
                         } label: {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.footnote.weight(.semibold))
-                                .padding(6)
+                                .frame(minWidth: 36, minHeight: 36)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(Text(NSLocalizedString("Share", comment: "")))
                         Button { status.download = nil } label: {
                             Image(systemName: "xmark")
                                 .font(.caption.weight(.semibold))
-                                .padding(6)
+                                .frame(minWidth: 36, minHeight: 36)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(Text(NSLocalizedString("Dismiss", comment: "")))
                     }
-                    .padding(12)
+                    .padding(.leading, 12)
+                    .padding(.trailing, 4)
+                    .padding(.vertical, 6)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
+                    .frame(maxWidth: 560)
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
                     .gesture(
@@ -333,11 +413,11 @@ struct BrowserScreen: View {
             .animation(bannerAnimation, value: status.downloadCount > 0)
             .animation(bannerAnimation, value: status.download?.id)
             .animation(.linear(duration: 0.12), value: status.progress)
-            .allowsHitTesting(status.isOffline || status.download != nil || status.canCancelDownloads || status.notice != nil)
+            .allowsHitTesting(status.isOffline || status.download != nil || status.downloadCount > 0 || status.canCancelDownloads || status.notice != nil)
             }
         }
         .sheet(isPresented: $status.showDownloads) {
-            DownloadsScreen(browser: browser, latestDownload: status.download?.id)
+            DownloadsScreen(browser: browser, status: status)
         }
         .sheet(isPresented: $status.showSettings) {
             ToolbarSettingsScreen(browser: browser, status: status)
@@ -395,6 +475,9 @@ struct WebContainer: UIViewRepresentable {
         surface.reload = { [weak browser] in browser?.reloadFromControl() }
         surface.back = { [weak browser] in browser?.goBackFromControl() }
         surface.forward = { [weak browser] in browser?.goForwardFromControl() }
+        surface.historyItems = { [weak browser] forward in
+            browser?.historyMenuEntries(forward: forward) ?? []
+        }
         surface.screenshot = { [weak browser, weak surface] in
             browser?.captureFromControl(sourceRect: surface?.screenshotAnchorRect)
         }
@@ -407,7 +490,9 @@ struct WebContainer: UIViewRepresentable {
         surface.openTemporaryChat = { [weak browser] in browser?.openTemporaryChat() }
         surface.scrollToEdge = { [weak browser] edge in browser?.scrollConversation(to: edge) }
         surface.openResponseList = { [weak browser] in browser?.openResponseList() }
+        surface.copyLastResponse = { [weak browser] in browser?.copyLatestResponse() }
         surface.copyChatLink = { [weak browser] in browser?.copyCurrentChatLink() }
+        surface.adjustPageZoom = { [weak browser] delta in browser?.adjustPageZoom(delta) }
         surface.openSettings = { [weak browser] in browser?.openSettings() }
         surface.dockedModeChanged = { [weak browser] docked in browser?.syncDockedModeFromControl(docked) }
         surface.paste = { [weak browser, weak surface] in
@@ -466,6 +551,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var terminated = false
     private var restoring: URL?
     private var navigationRevision = 0
+    private var openingResponseList = false
     private var pendingHomeRequest: UUID?
     private var observation: NSKeyValueObservation?
     private var progressObservation: NSKeyValueObservation?
@@ -485,32 +571,47 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var downloadProgressUpdatePending = false
     private var startingDownloads = 0
     private var cancellingDownloads: Set<ObjectIdentifier> = []
+    private var rejectedDownloads: Set<ObjectIdentifier> = []
     private var recentDownloadRequests: [URL: Date] = [:]
     private var lastExternalURL: URL?
     private var pendingImageID: String?
     private var lastExternalOpenAt = Date.distantPast
     private var noticeDismissTask: Task<Void, Never>?
     private let tapFeedback = UIImpactFeedbackGenerator(style: .light)
+    private let notificationFeedback = UINotificationFeedbackGenerator()
     private let performanceLogger = Logger(subsystem: "com.quangtruong.chatgptweb", category: "Performance")
     private var lastHapticAt = Date.distantPast
     private var pendingMediaRequests: [AVMediaType: Task<Bool, Never>] = [:]
     private var isAwaitingMediaPermission: Bool { !pendingMediaRequests.isEmpty }
 
-    func showNotice(_ key: String, kind: BrowserNotice.Kind = .error) {
-        let text = NSLocalizedString(key, comment: "")
+    func showNotice(_ key: String, kind: BrowserNotice.Kind = .error,
+                    actionTitle: String? = nil, action: (() -> Void)? = nil) {
+        showFormattedNotice(NSLocalizedString(key, comment: ""), kind: kind, actionTitle: actionTitle, action: action)
+    }
+
+    private func showFormattedNotice(_ text: String, kind: BrowserNotice.Kind = .info,
+                                     actionTitle: String? = nil, action: (() -> Void)? = nil) {
         noticeDismissTask?.cancel()
-        let notice = BrowserNotice(text: text, kind: kind)
+        let notice = BrowserNotice(text: text, kind: kind, actionTitle: actionTitle, action: action)
         status.notice = notice
         if UIAccessibility.isVoiceOverRunning {
             UIAccessibility.post(notification: .announcement, argument: text)
         }
-        let duration: UInt64 = UIAccessibility.isVoiceOverRunning ? 5_500_000_000 : 3_600_000_000
+        let hasAction = actionTitle != nil && action != nil
+        let duration: UInt64 = UIAccessibility.isVoiceOverRunning
+            ? (hasAction ? 6_500_000_000 : 5_500_000_000)
+            : (hasAction ? 4_800_000_000 : 3_600_000_000)
         let id = notice.id
         noticeDismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: duration)
             guard !Task.isCancelled, let self, self.status.notice?.id == id else { return }
             self.status.notice = nil
         }
+    }
+
+    private func openAppSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
     }
 
     func dismissNotice() {
@@ -573,6 +674,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         #endif
         status.toolbarSettings = initialSettings
+        webView.pageZoom = CGFloat(initialSettings.webPageZoom)
         scriptBridge.target = self
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -876,13 +978,21 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         tapFeedback.prepare()
     }
 
+    private func playNotificationFeedback(_ type: UINotificationFeedbackGenerator.FeedbackType) {
+        guard status.toolbarSettings.hapticsEnabled else { return }
+        notificationFeedback.notificationOccurred(type)
+        notificationFeedback.prepare()
+    }
+
     var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
     }
 
     func openSettings() {
-        guard !status.pasting, !status.capturingScreenshot,
-              cameraToken == nil, clipboardToken == nil, photoPickerToken == nil else { return }
+        guard !status.showSettings, !status.showDownloads, interaction.isIdle,
+              !status.pasting, !status.capturingScreenshot,
+              cameraToken == nil, clipboardToken == nil, photoPickerToken == nil,
+              webView.window?.rootViewController?.presentedViewController == nil else { return }
         status.showSettings = true
     }
 
@@ -895,12 +1005,36 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             dockedComposerGap: next.dockedComposerGap,
             panelOpacity: next.panelOpacity,
             hapticsEnabled: next.hapticsEnabled,
-            fastCameraCapture: next.fastCameraCapture
+            fastCameraCapture: next.fastCameraCapture,
+            webPageZoom: next.webPageZoom
         )
         guard next != status.toolbarSettings else { return }
+        let zoomChanged = abs(next.webPageZoom - status.toolbarSettings.webPageZoom) >= 0.005
+        let fastCameraChanged = next.fastCameraCapture != status.toolbarSettings.fastCameraCapture
         status.toolbarSettings = next
         toolbarSettingsStore.save(next)
-        if cameraToken == nil { releaseIdleResources() }
+        if zoomChanged {
+            webView.pageZoom = CGFloat(next.webPageZoom)
+            if next.docked {
+                toolbarSurface?.resetComposerGeometry()
+                toolbarSurface?.syncDockGeometry()
+            }
+        }
+        if fastCameraChanged && cameraToken == nil { releaseIdleResources() }
+    }
+
+    func adjustPageZoom(_ delta: Int) {
+        let current = status.toolbarSettings.webPageZoom
+        let next = delta == 0
+            ? ToolbarConfiguration.defaultPageZoom
+            : ToolbarConfiguration.clampPageZoom(current + Double(delta) * ToolbarConfiguration.pageZoomStep)
+        guard abs(next - current) >= 0.005 else {
+            showFormattedNotice(String(format: NSLocalizedString("Text size: %d%%", comment: ""), Int((next * 100).rounded())), kind: .info)
+            return
+        }
+        updateToolbarSettings { $0.webPageZoom = next }
+        playTapFeedback()
+        showFormattedNotice(String(format: NSLocalizedString("Text size: %d%%", comment: ""), Int((next * 100).rounded())), kind: .info)
     }
 
     func syncDockedModeFromControl(_ docked: Bool) {
@@ -912,11 +1046,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func openTemporaryChat() {
-        recentTerminations.removeAll()
-        terminated = false
-        restoring = nil
-        webView.endEditing(true)
-        load(temporaryChatHome)
+        navigateToFreshChat(temporaryChatHome)
     }
 
     func scrollConversation(to edge: String) {
@@ -933,6 +1063,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                     self.performanceLogger.info("Sent message result: \(result, privacy: .public)")
                     if result == "not-found" || result == "blocked" {
                         self.showNotice("Unable to locate a sent message. Please try again.", kind: .warning)
+                    } else if result == "at-start" {
+                        self.playTapFeedback()
+                        self.showNotice("Already at your first sent message.", kind: .info)
                     }
                 } else {
                     self.showNotice("Unable to locate a sent message. Please try again.", kind: .warning)
@@ -944,13 +1077,20 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func openResponseList() {
-        guard status.failure == nil, !terminated, interaction.isIdle,
+        guard !openingResponseList, !status.showSettings, !status.showDownloads,
+              status.failure == nil, !terminated, interaction.isIdle,
               let route = webView.url, Self.internalURL(route),
+              webView.window?.rootViewController?.presentedViewController == nil,
               let root = presenter(), root.presentedViewController == nil else { return }
+        openingResponseList = true
         let revision = navigationRevision
         webView.evaluateJavaScript("window.__chatWrapper?.responseList?.()") { [weak self, weak root] result, error in
-            guard let self, let root, self.navigationRevision == revision,
+            guard let self else { return }
+            self.openingResponseList = false
+            guard let root, self.navigationRevision == revision,
                   self.webView.url == route, self.interaction.isIdle,
+                  !self.status.showSettings, !self.status.showDownloads,
+                  self.webView.window?.rootViewController?.presentedViewController == nil,
                   root.viewIfLoaded?.window != nil, root.presentedViewController == nil,
                   !root.isBeingDismissed else { return }
             guard error == nil, let payload = result as? [String: Any],
@@ -965,7 +1105,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                                          hasAttachment: item["hasAttachment"] as? Bool ?? false)
             }
             guard !entries.isEmpty else { return }
-            let picker = ResponseListController(entries: entries, choose: { [weak self] index in
+            let activeIndex = (payload["activeIndex"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+            let picker = ResponseListController(entries: entries, activeIndex: activeIndex, choose: { [weak self] index in
                 guard let self, self.navigationRevision == revision, self.webView.url == route else { return }
                 self.webView.callAsyncJavaScript(
                     "return window.__chatWrapper?.selectResponse?.(ticket,index)",
@@ -974,6 +1115,98 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                     guard let self, self.navigationRevision == revision else { return }
                     if case .success(let value) = result, value as? String == "jumped" { return }
                     self.showNotice("Unable to locate a sent message. Please try again.", kind: .warning)
+                }
+            }, copy: { [weak self] index, completion in
+                guard let self else {
+                    completion(false, NSLocalizedString("Unable to locate a sent message. Please try again.", comment: ""))
+                    return
+                }
+                guard self.navigationRevision == revision, self.webView.url == route else {
+                    self.playNotificationFeedback(.warning)
+                    completion(false, NSLocalizedString("Unable to locate a sent message. Please try again.", comment: ""))
+                    return
+                }
+                self.webView.callAsyncJavaScript(
+                    "return window.__chatWrapper?.responseText?.(ticket,index)",
+                    arguments: ["ticket": ticket, "index": index], in: nil, in: .page
+                ) { [weak self] result in
+                    guard let self else {
+                        completion(false, NSLocalizedString("Unable to locate a sent message. Please try again.", comment: ""))
+                        return
+                    }
+                    guard self.navigationRevision == revision, self.webView.url == route else {
+                        self.playNotificationFeedback(.warning)
+                        completion(false, NSLocalizedString("Unable to locate a sent message. Please try again.", comment: ""))
+                        return
+                    }
+                    if case .success(let value) = result,
+                       let response = value as? [String: Any] {
+                        let status = response["status"] as? String
+                        if status == "ok",
+                           let text = response["text"] as? String,
+                           !text.isEmpty, text.utf8.count <= 1_000_000 {
+                            UIPasteboard.general.string = text
+                            self.playNotificationFeedback(.success)
+                            completion(true, NSLocalizedString("Sent message copied.", comment: ""))
+                        } else if status == "empty" {
+                            self.playNotificationFeedback(.warning)
+                            completion(false, NSLocalizedString("This message has no text to copy.", comment: ""))
+                        } else {
+                            self.playNotificationFeedback(.warning)
+                            completion(false, NSLocalizedString("Unable to locate a sent message. Please try again.", comment: ""))
+                        }
+                    } else {
+                        self.playNotificationFeedback(.warning)
+                        completion(false, NSLocalizedString("Unable to locate a sent message. Please try again.", comment: ""))
+                    }
+                }
+            }, insert: { [weak self] index, completion in
+                guard let self else {
+                    completion(false, NSLocalizedString("Unable to paste into the message field.", comment: ""), nil)
+                    return
+                }
+                guard self.navigationRevision == revision, self.webView.url == route,
+                      let attachRoute = Self.attachmentRoute(route),
+                      self.interaction.isIdle, !self.status.pasting,
+                      !self.terminated, self.status.failure == nil else {
+                    self.playNotificationFeedback(.warning)
+                    completion(false, NSLocalizedString("Unable to locate a sent message. Please try again.", comment: ""), nil)
+                    return
+                }
+                self.webView.callAsyncJavaScript(
+                    "return window.__chatWrapper?.responseText?.(ticket,index)",
+                    arguments: ["ticket": ticket, "index": index], in: nil, in: .page
+                ) { [weak self] result in
+                    guard let self else {
+                        completion(false, NSLocalizedString("Unable to paste into the message field.", comment: ""), nil)
+                        return
+                    }
+                    guard self.navigationRevision == revision, self.webView.url == route,
+                          !self.terminated, self.status.failure == nil else {
+                        self.playNotificationFeedback(.warning)
+                        completion(false, NSLocalizedString("Unable to locate a sent message. Please try again.", comment: ""), nil)
+                        return
+                    }
+                    guard case .success(let value) = result,
+                          let response = value as? [String: Any] else {
+                        self.playNotificationFeedback(.warning)
+                        completion(false, NSLocalizedString("Unable to locate a sent message. Please try again.", comment: ""), nil)
+                        return
+                    }
+                    let responseStatus = response["status"] as? String
+                    guard responseStatus == "ok",
+                          let text = response["text"] as? String,
+                          !text.isEmpty, text.utf8.count <= 1_000_000 else {
+                        self.playNotificationFeedback(.warning)
+                        let message = responseStatus == "empty"
+                            ? NSLocalizedString("This message has no text to copy.", comment: "")
+                            : NSLocalizedString("Unable to locate a sent message. Please try again.", comment: "")
+                        completion(false, message, nil)
+                        return
+                    }
+                    completion(true, "", { [weak self] in
+                        self?.deliverInsertedPrompt(text, route: attachRoute, revision: revision)
+                    })
                 }
             }, clear: { [weak self] in
                 guard let self, self.navigationRevision == revision, self.webView.url == route else { return }
@@ -1000,16 +1233,85 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
     }
 
+    private func deliverInsertedPrompt(_ text: String, route: URL, revision: Int) {
+        guard UIApplication.shared.applicationState == .active,
+              interaction.isIdle, !status.pasting,
+              cameraToken == nil, clipboardToken == nil, photoPickerToken == nil,
+              !terminated, status.failure == nil else { return }
+        guard navigationRevision == revision, Self.attachmentRoute(webView.url) == route else {
+            playNotificationFeedback(.warning)
+            showNotice("Page changed. Paste again in the intended chat.", kind: .warning)
+            return
+        }
+        let token = UUID()
+        guard interaction.beginPaste(token: token) else { return }
+        toolbarSurface?.revealComposerForAttachment()
+        pasteToken = token
+        status.pasting = true
+        pasteTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.pasteToken == token {
+                    self.pasteToken = nil
+                    self.pasteTask = nil
+                    self.status.pasting = false
+                    self.interaction.finish(token: token)
+                }
+            }
+            do {
+                try await self.deliverClipboardPayload(ClipboardPayload.Payload(text: text, files: []), route: route)
+            } catch {
+                guard self.pasteToken == token, !Task.isCancelled else { return }
+                self.playNotificationFeedback(.error)
+                self.showNotice("Unable to paste into the message field.", kind: .error)
+            }
+        }
+    }
+
+    func copyLatestResponse() {
+        guard status.failure == nil, !terminated,
+              let route = webView.url, Self.internalURL(route) else {
+            playNotificationFeedback(.warning)
+            showNotice("No response available to copy.", kind: .warning)
+            return
+        }
+        let revision = navigationRevision
+        webView.evaluateJavaScript("window.__chatWrapper?.copyLatestResponse?.()") { [weak self] result, error in
+            guard let self, self.navigationRevision == revision, self.webView.url == route else { return }
+            guard error == nil, let payload = result as? [String: Any],
+                  payload["status"] as? String == "ok",
+                  let text = payload["text"] as? String,
+                  !text.isEmpty, text.utf8.count <= 1_000_000 else {
+                self.playNotificationFeedback(.warning)
+                self.showNotice("No response available to copy.", kind: .warning)
+                return
+            }
+            if let html = payload["html"] as? String,
+               !html.isEmpty, html.utf8.count <= 1_000_000 {
+                UIPasteboard.general.setItems([[
+                    UTType.utf8PlainText.identifier: Data(text.utf8),
+                    UTType.html.identifier: Data(html.utf8)
+                ]])
+            } else {
+                UIPasteboard.general.string = text
+            }
+            self.playNotificationFeedback(.success)
+            self.showNotice("Latest response copied.", kind: .info, actionTitle: NSLocalizedString("Share", comment: "")) { [weak self] in
+                self?.presentShareSheet(items: [text])
+            }
+        }
+    }
+
     func copyCurrentChatLink() {
         guard let url = webView.url, ["https", "http"].contains(url.scheme?.lowercased() ?? "") else {
             showNotice("Unable to copy chat link.", kind: .warning)
             return
         }
         UIPasteboard.general.string = url.absoluteString
-        if status.toolbarSettings.hapticsEnabled {
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        playNotificationFeedback(.success)
+        showNotice("Chat link copied.", kind: .info, actionTitle: NSLocalizedString("Share", comment: "")) { [weak self] in
+            self?.presentShareSheet(items: [url])
         }
-        showNotice("Chat link copied.", kind: .info)
     }
 
     func checkForUpdates() async {
@@ -1061,6 +1363,15 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 preferredStyle: .alert
             )
             alert.addAction(UIAlertAction(title: NSLocalizedString("Later", comment: ""), style: .cancel))
+            if update.ipaDownloadURL != nil {
+                alert.addAction(UIAlertAction(title: NSLocalizedString("Release notes", comment: ""), style: .default) { [weak self] _ in
+                    guard let self else { return }
+                    self.status.showSettings = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                        self?.openExternal(update.releasePageURL)
+                    }
+                })
+            }
             let downloadAction = UIAlertAction(title: NSLocalizedString("Download", comment: ""), style: .default) { [weak self] _ in
                 guard let self else { return }
                 self.status.showSettings = false
@@ -1094,7 +1405,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             message: NSLocalizedString("Could not check for updates. Check your connection and try again.", comment: ""),
             preferredStyle: .alert
         )
-        alert.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: ""), style: .default))
+        alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel))
+        let retryAction = UIAlertAction(title: NSLocalizedString("Try again", comment: ""), style: .default) { [weak self] _ in
+            Task { await self?.checkForUpdates() }
+        }
+        alert.addAction(retryAction)
+        alert.preferredAction = retryAction
         root.present(alert, animated: true)
     }
 
@@ -1115,6 +1431,22 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard webView.canGoForward else { return }
         webView.endEditing(true)
         _ = webView.goForward()
+    }
+
+    func historyMenuEntries(forward: Bool) -> [BrowserSurfaceView.HistoryMenuItem] {
+        let rawItems = forward
+            ? Array(webView.backForwardList.forwardList.prefix(12))
+            : Array(webView.backForwardList.backList.reversed().prefix(12))
+        return rawItems.map { item in
+            let label = ConversationSession.historyLabel(title: item.title, url: item.url)
+            return BrowserSurfaceView.HistoryMenuItem(title: label.title, subtitle: label.subtitle) { [weak self, weak item] in
+                guard let self, let item else { return }
+                let liveList = forward ? self.webView.backForwardList.forwardList : self.webView.backForwardList.backList
+                guard liveList.contains(where: { $0 === item }) else { return }
+                self.webView.endEditing(true)
+                _ = self.webView.go(to: item)
+            }
+        }
     }
 
     func findOnPageFromControl() {
@@ -1167,7 +1499,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard interaction.isIdle, !status.pasting, cameraToken == nil, clipboardToken == nil,
               photoPickerToken == nil else { return }
         guard let route = Self.attachmentRoute(webView.url), status.failure == nil, !terminated else {
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            playNotificationFeedback(.error)
             showNotice("Unable to attach photos right now.")
             return
         }
@@ -1211,7 +1543,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         guard Self.attachmentRoute(webView.url) == route, !terminated, status.failure == nil else {
             interaction.finish(token: token)
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            playNotificationFeedback(.warning)
             showNotice("Page changed. Paste again in the intended chat.", kind: .warning)
             return
         }
@@ -1329,7 +1661,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func pasteFromControl() {
         guard interaction.isIdle, !status.pasting, cameraToken == nil, clipboardToken == nil else { return }
         guard let route = Self.attachmentRoute(webView.url), status.failure == nil, !terminated else {
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            playNotificationFeedback(.error)
             showNotice("Unable to paste into the message field.")
             return
         }
@@ -1366,7 +1698,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 try await self.deliverClipboardPayload(payload, route: route)
             } catch let failure as ClipboardPayload.Failure {
                 guard self.pasteToken == token, !Task.isCancelled else { return }
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                self.playNotificationFeedback(.error)
                 switch (source, failure) {
                 case (.clipboard, .unavailable):
                     self.showNotice("Clipboard is empty or paste access was denied.", kind: .warning)
@@ -1381,7 +1713,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 }
             } catch {
                 guard self.pasteToken == token, !Task.isCancelled else { return }
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                self.playNotificationFeedback(.error)
                 if source == .photos {
                     self.showNotice("Could not attach the selected photos.", kind: .error)
                 } else {
@@ -1434,20 +1766,20 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         // explain actionable failures while keeping successful/forwarded handoffs silent.
         switch result as? String {
         case "ok":
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            playNotificationFeedback(.success)
         case "files-forwarded":
             break
         case "partial":
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            playNotificationFeedback(.warning)
             showNotice("Some clipboard content could not be pasted.", kind: .warning)
         case "files-rejected":
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            playNotificationFeedback(.error)
             showNotice("ChatGPT did not accept these attachments. Use the attachment menu.", kind: .error)
         case "page-changed":
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            playNotificationFeedback(.warning)
             showNotice("Page changed. Paste again in the intended chat.", kind: .warning)
         default:
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            playNotificationFeedback(.error)
             showNotice("Unable to paste into the message field.", kind: .error)
         }
     }
@@ -1533,8 +1865,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             Task { @MainActor [weak self] in
                 guard let self, self.cameraToken == token else { return }
                 self.cancelQuickCamera()
-                self.showNotice("Camera access is unavailable. Check Settings to use Quick Camera.", kind: .warning)
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                self.showCameraUnavailableNotice()
+                self.playNotificationFeedback(.error)
             }
             return true
         }
@@ -1554,8 +1886,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return true
         case .denied, .restricted:
             cancelQuickCamera()
-            showNotice("Camera access is unavailable. Check Settings to use Quick Camera.", kind: .warning)
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            showCameraUnavailableNotice()
+            playNotificationFeedback(.error)
             return false
         case .notDetermined:
             surface.showCameraPreview(session: nil, orientation: cameraOrientation, ready: false, awaitingHardware: true)
@@ -1565,8 +1897,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 guard self.cameraToken == token else { return }
                 guard granted else {
                     self.cancelQuickCamera()
-                    self.showNotice("Camera access is unavailable. Check Settings to use Quick Camera.", kind: .warning)
-                    UINotificationFeedbackGenerator().notificationOccurred(.error)
+                    self.showCameraUnavailableNotice()
+                    self.playNotificationFeedback(.error)
                     return
                 }
                 guard UIApplication.shared.applicationState == .active,
@@ -1582,6 +1914,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         @unknown default:
             cancelQuickCamera()
             return false
+        }
+    }
+
+    private func showCameraUnavailableNotice() {
+        showNotice("Camera access is unavailable. Check Settings to use Quick Camera.", kind: .warning,
+                   actionTitle: NSLocalizedString("Settings", comment: "")) { [weak self] in
+            self?.openAppSettings()
         }
     }
 
@@ -1605,7 +1944,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                   !self.cameraReady, !self.cameraCapturing else { return }
             self.cancelQuickCamera()
             self.showNotice("Could not start the camera. Try again.")
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            self.playNotificationFeedback(.error)
         }
         camera.start(
             token: token,
@@ -1665,9 +2004,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         let elapsed = Int((ProcessInfo.processInfo.systemUptime - cameraStartedAt) * 1000)
         cameraLogger.info("Camera hold-to-preview=\(elapsed, privacy: .public) ms")
         cameraSurface?.showCameraPreview(session: nil, orientation: cameraOrientation, ready: true)
-        if status.toolbarSettings.hapticsEnabled {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        }
+        playTapFeedback()
     }
 
     func zoomQuickCamera(_ factor: CGFloat) {
@@ -1734,14 +2071,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
               !status.pasting else { cancelQuickCamera(); return }
         guard let data, !data.isEmpty, data.count <= ClipboardPayload.maxBytes else {
             cancelQuickCamera()
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            playNotificationFeedback(.error)
             showNotice("Camera is still switching or no frame is available. Hold briefly and try again.", kind: .warning)
             return
         }
         let pasteToken = UUID()
         guard interaction.transitionCameraCaptureToPaste(cameraToken: token, pasteToken: pasteToken) else {
             cancelQuickCamera()
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            playNotificationFeedback(.error)
             return
         }
         cameraSurface?.revealComposerForAttachment()
@@ -1780,7 +2117,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             do { try await self.deliverClipboardPayload(payload, route: route) }
             catch {
                 guard self.pasteToken == pasteToken, !Task.isCancelled else { return }
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                self.playNotificationFeedback(.error)
                 self.showNotice("Unable to paste into the message field.", kind: .error)
             }
         }
@@ -1840,7 +2177,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 self.showNotice("Unable to capture screenshot.")
                 return
             }
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            self.playNotificationFeedback(.success)
             self.presentShareSheet(items: [image], sourceRect: sourceRect)
         }
     }
@@ -1957,6 +2294,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func openHome() {
+        navigateToFreshChat(home)
+    }
+
+    private func navigateToFreshChat(_ destination: URL) {
         let token = UUID()
         let source = webView.url
         pendingHomeRequest = token
@@ -1968,10 +2309,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             self.terminated = false
             self.restoring = nil
             self.webView.endEditing(true)
-            self.load(self.home)
+            self.load(destination)
         }
         save(preservePreviousRoute: true, completion: finish)
-        // Keep New Chat responsive if WebKit cannot answer the final scroll read.
+        // Keep fresh-chat navigation responsive if WebKit cannot answer the final scroll read.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: finish)
     }
 
@@ -2028,6 +2369,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return
         }
         recentTerminations.append(now)
+        webView.pageZoom = CGFloat(status.toolbarSettings.webPageZoom)
         let url = ConversationSession.route(webView.url) ?? session.lastRoute ?? home
         restoring = url
         load(url)
@@ -2074,6 +2416,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         refreshHistoryAvailability()
+        let targetZoom = CGFloat(status.toolbarSettings.webPageZoom)
+        if abs(webView.pageZoom - targetZoom) >= 0.005 {
+            webView.pageZoom = targetZoom
+        }
         if composerHidden { setComposerHidden(true) }
         toolbarSurface?.syncDockGeometry()
         guard activeNavigation === navigation else { return }
@@ -2117,11 +2463,19 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             || host == "openai.com" || host.hasSuffix(".openai.com")
     }
 
+    private static func isOAuthHost(_ host: String) -> Bool {
+        host == "appleid.apple.com" ||
+            host == "login.microsoftonline.com" ||
+            host == "login.live.com" ||
+            host.hasSuffix(".microsoftonline.com") ||
+            host == "accounts.google.com"
+    }
+
     private static func isAuthenticationPage(_ url: URL?) -> Bool {
         guard let url, url.scheme?.lowercased() == "https",
               let host = url.host?.lowercased() else { return false }
         let path = url.path.lowercased()
-        if host == "auth.openai.com" || host == "auth0.openai.com" { return true }
+        if host == "auth.openai.com" || host == "auth0.openai.com" || isOAuthHost(host) { return true }
         return (host == "chatgpt.com" || host.hasSuffix(".chatgpt.com")) &&
             (path.hasPrefix("/auth") || path.hasPrefix("/login"))
     }
@@ -2194,6 +2548,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private func trackDownload(_ download: WKDownload) {
         let id = ObjectIdentifier(download)
         guard activeDownloads[id] == nil else { return }
+        rejectedDownloads.remove(id)
         download.delegate = self
         activeDownloads[id] = download
         downloadObservers[id] = download.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] _, _ in
@@ -2220,6 +2575,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         let canCancel = activeDownloads.keys.contains { !cancellingDownloads.contains($0) }
         if status.downloadCount != count { status.downloadCount = count }
         if status.canCancelDownloads != canCancel { status.canCancelDownloads = canCancel }
+        let activeName: String?
+        if startingDownloads == 0 && activeDownloads.count == 1, let id = activeDownloads.keys.first {
+            activeName = downloads[id]?.lastPathComponent
+        } else {
+            activeName = nil
+        }
+        if status.activeDownloadName != activeName { status.activeDownloadName = activeName }
         let fraction: Double?
         if startingDownloads == 0 && activeDownloads.count == 1,
            let progress = activeDownloads.values.first?.progress, progress.totalUnitCount > 0,
@@ -2250,21 +2612,32 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 }
                 self.untrackDownload(download)
                 self.cancellingDownloads.remove(id)
+                self.rejectedDownloads.remove(id)
             }
         }
         updateDownloadStatus()
     }
 
-    func openDownloadedFile(_ file: DownloadedFile, browsing: [URL] = []) {
-        guard FileManager.default.fileExists(atPath: file.url.path) else {
+    private static func isRegularFileAvailable(at url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && !isDirectory.boolValue
+    }
+
+    @discardableResult
+    func openDownloadedFile(_ file: DownloadedFile, browsing: [URL] = []) -> Bool {
+        guard Self.isRegularFileAvailable(at: file.url) else {
             if status.download?.url == file.url { status.download = nil }
-            showNotice("Downloaded file is no longer available.", kind: .warning)
-            return
+            if !status.showDownloads {
+                showNotice("Downloaded file is no longer available.", kind: .warning)
+            }
+            return false
         }
         if QLPreviewController.canPreview(file.url as NSURL),
            let root = presenter(), root.viewIfLoaded?.window != nil,
            !(root is QLPreviewController), !root.isBeingDismissed {
-            let previewable = browsing.filter { QLPreviewController.canPreview($0 as NSURL) }
+            let previewable = browsing.filter {
+                Self.isRegularFileAvailable(at: $0) && QLPreviewController.canPreview($0 as NSURL)
+            }
             let index = previewable.firstIndex(of: file.url)
             let preview = NativeImagePreviewController(
                 files: index == nil ? [file.url] : previewable, initialIndex: index ?? 0
@@ -2272,29 +2645,151 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             preview.modalPresentationStyle = .fullScreen
             root.present(preview, animated: true)
             playTapFeedback()
-            return
+            return true
         }
         presentShareSheet(items: [file.url])
+        return true
     }
 
-    func shareDownloadedFile(_ file: DownloadedFile) {
-        guard FileManager.default.fileExists(atPath: file.url.path) else {
-            status.download = nil
-            showNotice("Downloaded file is no longer available.", kind: .warning)
+    var canAttachToActiveChat: Bool {
+        interaction.isIdle && !status.pasting &&
+            Self.attachmentRoute(webView.url) != nil && !terminated && status.failure == nil
+    }
+
+    private func waitForPresentedSheetDismissal(token: UUID? = nil, maxAttempts: Int = 35,
+                                                intervalNanoseconds: UInt64 = 40_000_000) async -> Bool {
+        for _ in 0..<maxAttempts {
+            guard !Task.isCancelled else { return false }
+            if let token, pasteToken != token || !interaction.owns(token) { return false }
+            guard let root = webView.window?.rootViewController else { return false }
+            if root.presentedViewController == nil {
+                return true
+            }
+            try? await Task.sleep(nanoseconds: intervalNanoseconds)
+        }
+        guard !Task.isCancelled, webView.window?.rootViewController != nil else { return false }
+        if let token, pasteToken != token || !interaction.owns(token) { return false }
+        return true
+    }
+
+    func attachDownloadedFile(_ url: URL) {
+        guard interaction.isIdle, !status.pasting, cameraToken == nil, clipboardToken == nil,
+              photoPickerToken == nil else { return }
+        status.showDownloads = false
+        guard let route = Self.attachmentRoute(webView.url), !terminated, status.failure == nil else {
+            Task { @MainActor [weak self] in
+                guard let self, await self.waitForPresentedSheetDismissal() else { return }
+                self.playNotificationFeedback(.error)
+                self.showNotice("Unable to paste into the message field.")
+            }
             return
         }
+        let token = UUID()
+        guard interaction.beginPaste(token: token) else { return }
+        toolbarSurface?.revealComposerForAttachment()
+        pasteToken = token
+        status.pasting = true
+        pasteTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.pasteToken == token {
+                    self.pasteToken = nil
+                    self.pasteTask = nil
+                    self.status.pasting = false
+                    self.interaction.finish(token: token)
+                }
+            }
+            do {
+                let prepared = try await Task.detached(priority: .userInitiated) { () throws -> (name: String, mime: String, base64: String) in
+                    let attachment = try ImagePreviewFile.prepareAttachmentFile(at: url)
+                    return (attachment.name, attachment.mime, attachment.data.base64EncodedString())
+                }.value
+                guard await self.waitForPresentedSheetDismissal(token: token),
+                      UIApplication.shared.applicationState == .active,
+                      Self.attachmentRoute(self.webView.url) == route,
+                      !self.terminated, self.status.failure == nil else { return }
+                let payload = ClipboardPayload.Payload(text: "", files: [[
+                    "name": prepared.name,
+                    "mime": prepared.mime,
+                    "base64": prepared.base64
+                ]])
+                try await self.deliverClipboardPayload(payload, route: route)
+            } catch let error as ImagePreviewFile.AttachmentError {
+                guard await self.waitForPresentedSheetDismissal(token: token) else { return }
+                if error == .unavailable, self.status.download?.url == url {
+                    self.status.download = nil
+                }
+                self.playNotificationFeedback(.error)
+                switch error {
+                case .unavailable:
+                    self.showNotice("Downloaded file is no longer available.", kind: .warning)
+                case .tooLarge:
+                    self.showNotice("File exceeds the attachment limit (16 MB).", kind: .warning)
+                case .unsupported:
+                    self.showNotice("Could not attach this file.", kind: .error)
+                }
+            } catch {
+                guard await self.waitForPresentedSheetDismissal(token: token) else { return }
+                self.playNotificationFeedback(.error)
+                self.showNotice("Could not attach this file.", kind: .error)
+            }
+        }
+    }
+
+    @discardableResult
+    func shareDownloadedFile(_ file: DownloadedFile) -> Bool {
+        guard Self.isRegularFileAvailable(at: file.url) else {
+            if status.download?.url == file.url { status.download = nil }
+            if !status.showDownloads {
+                showNotice("Downloaded file is no longer available.", kind: .warning)
+            }
+            return false
+        }
         presentShareSheet(items: [file.url])
+        return true
     }
 
     func deleteDownloadedFile(_ url: URL) throws {
-        try FileManager.default.removeItem(at: url)
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            // File was already removed externally (e.g., via Files app).
+        }
         if status.download?.url == url {
             status.download = nil
         }
         playTapFeedback()
     }
 
+    func deleteAllDownloadedFiles() throws {
+        let folder = try downloadsDirectory()
+        let entries = try DownloadLibrary.entries(in: folder)
+        var firstError: Error?
+        var removedAny = false
+        for entry in entries {
+            do {
+                try FileManager.default.removeItem(at: entry.url)
+                removedAny = true
+                if status.download?.url == entry.url {
+                    status.download = nil
+                }
+            } catch let error as CocoaError where error.code == .fileNoSuchFile {
+                if status.download?.url == entry.url {
+                    status.download = nil
+                }
+            } catch {
+                if firstError == nil { firstError = error }
+            }
+        }
+        if removedAny { playTapFeedback() }
+        if let firstError { throw firstError }
+    }
+
     func openDownloadsHub() {
+        guard !status.showDownloads, !status.showSettings, interaction.isIdle,
+              !status.pasting, !status.capturingScreenshot,
+              cameraToken == nil, clipboardToken == nil, photoPickerToken == nil,
+              webView.window?.rootViewController?.presentedViewController == nil else { return }
         status.showDownloads = true
     }
 
@@ -2307,12 +2802,22 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         return documents.appendingPathComponent("Downloads", isDirectory: true)
     }
 
-    private func openSafariSheet(_ url: URL) {
+    private func openSafariSheet(_ url: URL, remainingRetries: Int = 4) {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             guard let root = self.presenter(), root.viewIfLoaded?.window != nil else {
                 self.showNotice("Unable to open this link. Please try again.")
+                return
+            }
+            if root.presentedViewController?.isBeingDismissed == true {
+                if remainingRetries > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                        self?.openSafariSheet(url, remainingRetries: remainingRetries - 1)
+                    }
+                } else {
+                    self.showNotice("Unable to open this link. Please try again.")
+                }
                 return
             }
 
@@ -2445,32 +2950,63 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         trackDownload(download)
     }
 
+    private func showDownloadFailureNotice(request: URLRequest?) {
+        let retryableRequest: URLRequest? = request.flatMap { req in
+            guard let url = req.url,
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  (req.httpMethod ?? "GET").uppercased() == "GET" else { return nil }
+            return req
+        }
+        guard let retryableRequest else {
+            showNotice("Download failed. Please try again.")
+            return
+        }
+        showNotice("Download failed. Please try again.", kind: .error,
+                   actionTitle: NSLocalizedString("Retry", comment: "")) { [weak self] in
+            self?.retryDownload(request: retryableRequest)
+        }
+    }
+
+    private func retryDownload(request: URLRequest) {
+        guard !status.isOffline else {
+            showNotice("You're offline. Check your connection and try again.", kind: .warning)
+            return
+        }
+        if let url = request.url {
+            recentDownloadRequests.removeValue(forKey: url)
+        }
+        startFileDownload(request)
+    }
+
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
                   suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        let id = ObjectIdentifier(download)
         // Never report an HTTP error page as a successful file download.
         let originalIsFile = download.originalRequest?.url.map { Self.directDownloadURL($0) } ?? false
         if let http = response as? HTTPURLResponse,
            !(200...299).contains(http.statusCode) || (http.mimeType?.lowercased() == "text/html" &&
             originalIsFile && !(http.value(forHTTPHeaderField: "Content-Disposition")?.lowercased().hasPrefix("attachment") ?? false)) {
+            rejectedDownloads.insert(id)
             untrackDownload(download)
-            showNotice("Download failed. Please try again.")
+            showDownloadFailureNotice(request: download.originalRequest)
             completionHandler(nil)
             return
         }
-        if cancellingDownloads.contains(ObjectIdentifier(download)) {
+        if cancellingDownloads.contains(id) {
             completionHandler(nil)
             return
         }
         // A unique temporary directory avoids collisions and untrusted path traversal.
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ChatGPTDownload-" + UUID().uuidString, isDirectory: true)
-        let name = (suggestedFilename as NSString).lastPathComponent
-        let safeName = name.isEmpty || name == "." || name == ".." ? "Download" : name
+        let safeName = DownloadLibrary.sanitizedFilename(suggestedFilename)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let url = folder.appendingPathComponent(safeName)
-            downloads[ObjectIdentifier(download)] = url
+            downloads[id] = url
+            updateDownloadStatus()
             completionHandler(url)
         } catch {
+            rejectedDownloads.insert(id)
             untrackDownload(download)
             showNotice("Could not prepare the download.")
             completionHandler(nil)
@@ -2478,9 +3014,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func downloadDidFinish(_ download: WKDownload) {
-        if cancellingDownloads.contains(ObjectIdentifier(download)) { return }
+        let id = ObjectIdentifier(download)
+        rejectedDownloads.remove(id)
+        if cancellingDownloads.contains(id) { return }
         untrackDownload(download)
-        guard let url = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        guard let url = downloads.removeValue(forKey: id) else { return }
         let manager = FileManager.default
         do {
             let folder = try downloadsDirectory()
@@ -2497,7 +3035,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             try manager.moveItem(at: url, to: destination)
             try? manager.removeItem(at: url.deletingLastPathComponent())
             status.download = DownloadedFile(url: destination)
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            playNotificationFeedback(.success)
         } catch {
             // Keep the staged file available even if moving to Documents fails.
             status.download = DownloadedFile(url: url)
@@ -2505,12 +3043,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
     }
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        if cancellingDownloads.contains(ObjectIdentifier(download)) { return }
+        let id = ObjectIdentifier(download)
+        if rejectedDownloads.remove(id) != nil { return }
+        if cancellingDownloads.contains(id) { return }
         untrackDownload(download)
-        if let url = downloads.removeValue(forKey: ObjectIdentifier(download)) {
+        if let url = downloads.removeValue(forKey: id) {
             try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
         }
-        showNotice("Download failed. Please try again.")
+        showDownloadFailureNotice(request: download.originalRequest)
     }
 
     private func presenter() -> UIViewController? {
@@ -2560,6 +3100,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         Task { @MainActor in
             for media in required {
                 guard await permission(for: media) else {
+                    if media == .audio {
+                        showNotice("Microphone access is unavailable. Check Settings to use voice.", kind: .warning,
+                                   actionTitle: NSLocalizedString("Settings", comment: "")) { [weak self] in
+                            self?.openAppSettings()
+                        }
+                    } else if media == .video {
+                        showCameraUnavailableNotice()
+                    }
                     decisionHandler(.deny)
                     return
                 }

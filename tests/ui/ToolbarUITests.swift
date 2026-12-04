@@ -184,6 +184,10 @@ final class ToolbarUITests: XCTestCase {
         let archive = app.buttons["downloads.file.Archive.ipa"]
         XCTAssertTrue(report.waitForExistence(timeout: 8))
         XCTAssertTrue(archive.exists)
+        XCTAssertTrue(app.buttons["downloads.more"].exists ||
+                      app.navigationBars["Downloads"].buttons["More options"].waitForExistence(timeout: 3) ||
+                      app.buttons["More options"].exists)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "2 files")).firstMatch.exists)
         let listScreenshot = XCTAttachment(screenshot: app.screenshot())
         listScreenshot.name = "Downloads list"
         listScreenshot.lifetime = .keepAlways
@@ -230,6 +234,7 @@ final class ToolbarUITests: XCTestCase {
         }
         jump.tap()
         XCTAssertTrue(app.webViews.staticTexts["First sent message start"].exists)
+        XCTAssertTrue(app.staticTexts["Already at your first sent message."].waitForExistence(timeout: 3))
         app.buttons["toolbar.scrollBottom"].tap()
         XCTAssertTrue(app.webViews.staticTexts["At bottom"].waitForExistence(timeout: 5))
         jump.tap()
@@ -240,6 +245,9 @@ final class ToolbarUITests: XCTestCase {
         let second = app.cells["responses.item.1"]
         XCTAssertTrue(second.waitForExistence(timeout: 5))
         XCTAssertTrue(second.staticTexts["Question two"].exists)
+        let third = app.cells["responses.item.2"]
+        XCTAssertTrue(third.exists)
+        XCTAssertEqual(third.staticTexts["Question three"].value as? String, "Current")
         let table = app.tables["responses.list"]
         XCTAssertEqual(table.cells.count, 3, "Only sent messages belong in the picker")
         XCTAssertFalse(table.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Processed in")).firstMatch.exists)
@@ -284,6 +292,17 @@ final class ToolbarUITests: XCTestCase {
             }
         }
 
+        let zoomIn = app.buttons["settings.zoomIn"]
+        reveal(zoomIn)
+        XCTAssertTrue(zoomIn.waitForExistence(timeout: 5))
+        zoomIn.tap()
+        let zoomReset = app.buttons["settings.zoomReset"]
+        let zoomed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "105%"), object: zoomReset)
+        XCTAssertEqual(XCTWaiter.wait(for: [zoomed], timeout: 5), .completed)
+        zoomReset.tap()
+        let zoomRestored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "100%"), object: zoomReset)
+        XCTAssertEqual(XCTWaiter.wait(for: [zoomRestored], timeout: 5), .completed)
+
         let removeScreenshot = app.buttons["settings.remove.screenshot"]
         reveal(removeScreenshot)
         XCTAssertTrue(removeScreenshot.waitForExistence(timeout: 5))
@@ -302,6 +321,7 @@ final class ToolbarUITests: XCTestCase {
         let updateAlert = app.alerts["Update Available"]
         XCTAssertTrue(updateAlert.waitForExistence(timeout: 5))
         XCTAssertTrue(updateAlert.buttons["Download"].exists)
+        XCTAssertTrue(updateAlert.buttons["Release notes"].exists)
         XCTAssertTrue(updateAlert.buttons["Later"].exists)
         updateAlert.buttons["Later"].tap()
 
@@ -319,6 +339,7 @@ final class ToolbarUITests: XCTestCase {
         reveal(reset, maxDrags: 16)
         XCTAssertTrue(reset.waitForExistence(timeout: 5))
         reset.tap()
+        XCTAssertTrue(app.buttons["settings.undoReset"].waitForExistence(timeout: 5))
         app.buttons["settings.done"].tap()
         if toggle.value as? String == "Collapsed" { toggle.tap() }
         XCTAssertTrue(app.buttons["toolbar.screenshot"].waitForExistence(timeout: 5))
@@ -524,6 +545,7 @@ final class ToolbarUITests: XCTestCase {
         camera.press(forDuration: 0.7)
         let notice = app.staticTexts["Camera access is unavailable. Check Settings to use Quick Camera."]
         XCTAssertTrue(notice.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Settings"].exists)
         XCTAssertTrue(app.webViews.staticTexts["Waiting for camera"].exists)
         XCTAssertFalse(app.alerts["ChatGPT Web"].exists)
     }

@@ -113,6 +113,57 @@ struct ImagePreviewFileTest {
                 // Expected rejection.
             }
         }
+
+        // Local file attachment preparation: passthrough, image transcode + extension rewrite, symlink & limit rejection.
+        let attachDir = manager.temporaryDirectory.appendingPathComponent("AttachTest-\(UUID().uuidString)", isDirectory: true)
+        try manager.createDirectory(at: attachDir, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: attachDir) }
+
+        let txtURL = attachDir.appendingPathComponent("notes.txt")
+        try Data("hello attachment".utf8).write(to: txtURL)
+        let preparedTxt = try ImagePreviewFile.prepareAttachmentFile(at: txtURL)
+        precondition(preparedTxt.name == "notes.txt" && preparedTxt.mime == "text/plain" && preparedTxt.data == Data("hello attachment".utf8))
+
+        let svgURL = attachDir.appendingPathComponent("diagram.svg")
+        let svgBytes = Data("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".utf8)
+        try svgBytes.write(to: svgURL)
+        let preparedSVG = try ImagePreviewFile.prepareAttachmentFile(at: svgURL)
+        precondition(preparedSVG.name == "diagram.svg" && preparedSVG.mime == "image/svg+xml" && preparedSVG.data == svgBytes)
+        do {
+            _ = try ImagePreviewFile.prepareAttachmentFile(at: svgURL, maxOutputBytes: 8)
+            fatalError("Oversized SVG must be rejected")
+        } catch ImagePreviewFile.AttachmentError.tooLarge {}
+
+        let tiffURL = attachDir.appendingPathComponent("scan.tiff")
+        try translucentTIFF.write(to: tiffURL)
+        let preparedTiff = try ImagePreviewFile.prepareAttachmentFile(at: tiffURL)
+        precondition(preparedTiff.name == "scan.png" && preparedTiff.mime == "image/png")
+        precondition(ImagePreviewFile.validatedType(for: preparedTiff.data) == .png)
+
+        let emptyURL = attachDir.appendingPathComponent("empty.txt")
+        try Data().write(to: emptyURL)
+        do {
+            _ = try ImagePreviewFile.prepareAttachmentFile(at: emptyURL)
+            fatalError("Empty file must be rejected")
+        } catch ImagePreviewFile.AttachmentError.unsupported {}
+
+        let linkURL = attachDir.appendingPathComponent("link.txt")
+        try manager.createSymbolicLink(at: linkURL, withDestinationURL: txtURL)
+        do {
+            _ = try ImagePreviewFile.prepareAttachmentFile(at: linkURL)
+            fatalError("Symlink must be rejected")
+        } catch ImagePreviewFile.AttachmentError.unsupported {}
+
+        do {
+            _ = try ImagePreviewFile.prepareAttachmentFile(at: txtURL, maxOutputBytes: 4)
+            fatalError("Oversized file must be rejected")
+        } catch ImagePreviewFile.AttachmentError.tooLarge {}
+
+        do {
+            _ = try ImagePreviewFile.prepareAttachmentFile(at: attachDir.appendingPathComponent("missing.txt"))
+            fatalError("Missing file must throw unavailable")
+        } catch ImagePreviewFile.AttachmentError.unavailable {}
+
         print("Native ImageIO validation, attachment normalization, temp sweep and invalid-input rejection: PASS")
     }
 }

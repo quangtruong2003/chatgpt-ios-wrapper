@@ -9,6 +9,9 @@ struct ToolbarSettingsTest {
         precondition(config.dockedComposerGap == 5.0)
         precondition(config.fastCameraCapture == true)
         precondition(config.hapticsEnabled == true)
+        precondition(config.webPageZoom == 1.0)
+        precondition(config.availableToAdd.contains(.copyLastResponse))
+        precondition(ToolbarAction.copyLastResponse.accessibilityIdentifier == "toolbar.copyLastResponse")
 
         // Add, deduplicate, reorder, and prevent removing the last remaining button.
         config.add(.scrollBottom)
@@ -41,9 +44,22 @@ struct ToolbarSettingsTest {
         precondition(clamped.dockedComposerGap == ToolbarConfiguration.maxDockedGap)
         precondition(clamped.panelOpacity == ToolbarConfiguration.minOpacity)
 
-        let negativeClamped = ToolbarConfiguration(dockedComposerGap: -10, panelOpacity: .nan)
+        let negativeClamped = ToolbarConfiguration(dockedComposerGap: -10, panelOpacity: .nan, webPageZoom: .nan)
         precondition(negativeClamped.dockedComposerGap == 0)
         precondition(negativeClamped.panelOpacity == ToolbarConfiguration.defaultOpacity)
+        precondition(negativeClamped.webPageZoom == ToolbarConfiguration.defaultPageZoom)
+        precondition(ToolbarConfiguration.clampPageZoom(0.4) == ToolbarConfiguration.minPageZoom)
+        precondition(ToolbarConfiguration.clampPageZoom(3.0) == ToolbarConfiguration.maxPageZoom)
+        precondition(ToolbarConfiguration.clampPageZoom(.greatestFiniteMagnitude) == ToolbarConfiguration.maxPageZoom)
+        precondition(ToolbarConfiguration.clampPageZoom(-.greatestFiniteMagnitude) == ToolbarConfiguration.minPageZoom)
+        precondition(ToolbarConfiguration.clampPageZoom(.infinity) == ToolbarConfiguration.defaultPageZoom)
+        precondition(ToolbarConfiguration.clampPageZoom(1.13) == 1.15)
+        precondition(ToolbarConfiguration.clampPageZoom(0.95 + 0.05) == 1.0)
+        var steppedZoom = ToolbarConfiguration.minPageZoom
+        for expected in stride(from: 80, through: 140, by: 5) {
+            precondition(Int((steppedZoom * 100).rounded()) == expected)
+            steppedZoom = ToolbarConfiguration.clampPageZoom(steppedZoom + ToolbarConfiguration.pageZoomStep)
+        }
 
         // Persistence round-trip on an isolated UserDefaults suite.
         let suiteName = "ToolbarSettingsTest.\(UUID().uuidString)"
@@ -51,16 +67,18 @@ struct ToolbarSettingsTest {
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = ToolbarSettingsPersistence(defaults: defaults)
         var custom = ToolbarConfiguration(
-            actions: [.photoPicker, .camera, .scrollBottom, .previousResponse, .settings],
+            actions: [.photoPicker, .camera, .scrollBottom, .previousResponse, .copyLastResponse, .settings],
             docked: true,
             dockedComposerGap: 14,
             panelOpacity: 0.84,
             hapticsEnabled: false,
-            fastCameraCapture: false
+            fastCameraCapture: false,
+            webPageZoom: 1.15
         )
         store.save(custom)
         precondition(store.load() == custom)
         precondition(defaults.bool(forKey: ToolbarSettingsPersistence.dockedKey) == true)
+        precondition(defaults.double(forKey: ToolbarSettingsPersistence.pageZoomKey) == 1.15)
 
         custom.resetToDefaults(preservingDocked: false)
         precondition(custom == ToolbarConfiguration())

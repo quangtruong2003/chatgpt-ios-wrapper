@@ -11,11 +11,18 @@ private final class ToolbarActionsScrollView: UIScrollView {
 
 /// A single UIKit surface owns BOTH WKWebView and the small floating capsule.
 /// There is no full-screen toolbar overlay or independent SwiftUI hosting view.
-final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
+final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollViewDelegate {
+    struct HistoryMenuItem {
+        let title: String
+        let subtitle: String?
+        let select: () -> Void
+    }
+
     private let webView: WKWebView
     var reload: () -> Void = {}
     var back: () -> Void = {}
     var forward: () -> Void = {}
+    var historyItems: (Bool) -> [HistoryMenuItem] = { _ in [] }
     var screenshot: () -> Void = {}
     var paste: () -> Void = {}
     var pickPhotos: () -> Void = {}
@@ -25,7 +32,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     var openTemporaryChat: () -> Void = {}
     var scrollToEdge: (String) -> Void = { _ in }
     var openResponseList: () -> Void = {}
+    var copyLastResponse: () -> Void = {}
     var copyChatLink: () -> Void = {}
+    var adjustPageZoom: (Int) -> Void = { _ in }
     var openSettings: () -> Void = {}
     var dockedModeChanged: (Bool) -> Void = { _ in }
     var cameraPrewarm: () -> Void = {}
@@ -43,9 +52,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         case floating
         case docked
         case findOnPage
-        case previousResponse
+        case copyLastResponse
+        case responseList
         case downloads
         case home
+        case temporaryChat
         case settings
     }
 
@@ -112,6 +123,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     // compositor frame. A static material keeps contrast without live blur.
     private let panel = UIVisualEffectView(effect: nil)
     private let actionsScrollView = ToolbarActionsScrollView()
+    private var actionsScrollMask: CAGradientLayer?
     private let stack = UIStackView()
     private var accessibilityObservers: [NSObjectProtocol] = []
     private let feedback = UIImpactFeedbackGenerator(style: .light)
@@ -173,6 +185,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         actionsScrollView.canCancelContentTouches = true
         actionsScrollView.clipsToBounds = true
         actionsScrollView.isScrollEnabled = false
+        actionsScrollView.delegate = self
         panel.contentView.addSubview(actionsScrollView)
 
         stack.axis = .vertical
@@ -193,8 +206,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         toggleButton.accessibilityCustomActions = [
             UIAccessibilityCustomAction(name: NSLocalizedString("Toolbar layout", comment: ""), target: self, selector: #selector(openToolbarStyle(_:))),
             UIAccessibilityCustomAction(name: NSLocalizedString("Find on page", comment: ""), target: self, selector: #selector(accessibilityFindOnPage(_:))),
+            UIAccessibilityCustomAction(name: NSLocalizedString("Copy latest response", comment: ""), target: self, selector: #selector(accessibilityCopyLastResponse(_:))),
+            UIAccessibilityCustomAction(name: NSLocalizedString("Sent messages", comment: ""), target: self, selector: #selector(accessibilityResponseList(_:))),
             UIAccessibilityCustomAction(name: NSLocalizedString("Downloads", comment: ""), target: self, selector: #selector(accessibilityOpenDownloads(_:))),
             UIAccessibilityCustomAction(name: NSLocalizedString("New chat", comment: ""), target: self, selector: #selector(accessibilityOpenHome(_:))),
+            UIAccessibilityCustomAction(name: NSLocalizedString("Temporary chat", comment: ""), target: self, selector: #selector(accessibilityOpenTemporaryChat(_:))),
             UIAccessibilityCustomAction(name: NSLocalizedString("Toolbar settings", comment: ""), target: self, selector: #selector(accessibilityOpenSettings(_:)))
         ]
         panel.contentView.addSubview(toggleButton)
@@ -268,18 +284,19 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         panelOpacity = config.panelOpacity
 
         if actionsChanged {
+            let previousAvailability = availability
             rebuildActionButtons(config.actions)
+            if let previousAvailability {
+                availability = nil
+                updateAvailability(canBack: previousAvailability.back, canForward: previousAvailability.forward,
+                                   capturing: previousAvailability.capturing, pasting: previousAvailability.pasting)
+            }
         }
         if docked != config.docked {
             chooseStyle(docked: config.docked, notifyOwner: false, playFeedback: false)
         } else if actionsChanged {
             laidOutPanelSize = nil
             refreshExpandedState()
-            if let current = availability {
-                availability = nil
-                updateAvailability(canBack: current.back, canForward: current.forward,
-                                   capturing: current.capturing, pasting: current.pasting)
-            }
             setNeedsLayout()
         }
         if opacityChanged {
@@ -291,6 +308,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func rebuildActionButtons(_ actions: [ToolbarAction]) {
+        expansionAnimationGeneration &+= 1
         configuredActions = actions
         for old in actionButtons {
             stack.removeArrangedSubview(old)
@@ -346,10 +364,14 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         case .back:
             btn = makeButton(symbol: action.symbolName, label: action.localizedTitle,
                              identifier: action.accessibilityIdentifier) { [weak self] in self?.back() }
+            btn.showsMenuAsPrimaryAction = false
+            btn.menu = makeHistoryMenu(forward: false)
             backButton = btn
         case .forward:
             btn = makeButton(symbol: action.symbolName, label: action.localizedTitle,
                              identifier: action.accessibilityIdentifier) { [weak self] in self?.forward() }
+            btn.showsMenuAsPrimaryAction = false
+            btn.menu = makeHistoryMenu(forward: true)
             forwardButton = btn
         case .camera:
             btn = makeButton(symbol: action.symbolName, label: action.localizedTitle,
@@ -411,6 +433,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
                 self.setComposerHidden(!self.composerHidden)
             }
             toggleComposerButton = btn
+        case .copyLastResponse:
+            btn = makeButton(symbol: action.symbolName, label: action.localizedTitle,
+                             identifier: action.accessibilityIdentifier) { [weak self] in self?.copyLastResponse() }
         case .copyLink:
             btn = makeButton(symbol: action.symbolName, label: action.localizedTitle,
                              identifier: action.accessibilityIdentifier) { [weak self] in self?.copyChatLink() }
@@ -420,6 +445,27 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         }
         btn.accessibilityHint = action.localizedAccessibilityHint
         return btn
+    }
+
+    private func makeHistoryMenu(forward: Bool) -> UIMenu {
+        UIMenu(children: [
+            UIDeferredMenuElement.uncached { [weak self] completion in
+                guard let self,
+                      self.stylePicker == nil, self.dragOrigin == nil, !self.cameraHolding,
+                      self.cameraPreview == nil, !self.clipboardHolding, self.clipboardPicker == nil,
+                      self.availability?.capturing != true, self.availability?.pasting != true else {
+                    completion([])
+                    return
+                }
+                let items = self.historyItems(forward).map { entry in
+                    UIAction(title: entry.title, subtitle: entry.subtitle, image: UIImage(systemName: "clock")) { [weak self] _ in
+                        self?.triggerFeedback()
+                        entry.select()
+                    }
+                }
+                completion(items)
+            }
+        ])
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -437,7 +483,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     override var keyCommands: [UIKeyCommand]? {
         let busy = availability?.capturing == true || availability?.pasting == true
-        guard !busy, stylePicker == nil, cameraPreview == nil, !cameraHolding,
+        guard !busy, window?.rootViewController?.presentedViewController == nil,
+              stylePicker == nil, cameraPreview == nil, !cameraHolding,
               clipboardPicker == nil, !clipboardHolding else { return nil }
         func command(_ input: String, modifiers: UIKeyModifierFlags = .command,
                      titleKey: String, selector: Selector) -> UIKeyCommand {
@@ -451,10 +498,30 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             command("f", titleKey: "Find on page", selector: #selector(handleFindKeyCommand)),
             command("p", modifiers: [.command, .shift], titleKey: "Choose photos", selector: #selector(handlePhotoPickerKeyCommand)),
             command("s", modifiers: [.command, .shift], titleKey: "Capture screenshot", selector: #selector(handleScreenshotKeyCommand)),
+            command("c", modifiers: [.command, .shift], titleKey: "Copy latest response", selector: #selector(handleCopyLastResponseKeyCommand)),
+            command("l", modifiers: [.command, .shift], titleKey: "Copy chat link", selector: #selector(handleCopyLinkKeyCommand)),
+            command("j", modifiers: [.command, .shift], titleKey: "Sent messages", selector: #selector(handleResponseListKeyCommand)),
+            command(UIKeyCommand.inputUpArrow, modifiers: [.command, .alternate], titleKey: "Previous sent message", selector: #selector(handlePreviousResponseKeyCommand)),
             command("d", modifiers: [.command, .shift], titleKey: "Downloads", selector: #selector(handleDownloadsKeyCommand)),
             command("h", modifiers: [.command, .shift], titleKey: "New chat", selector: #selector(handleHomeKeyCommand)),
+            command("t", modifiers: [.command, .shift], titleKey: "Temporary chat", selector: #selector(handleTemporaryChatKeyCommand)),
+            command("=", titleKey: "Zoom in", selector: #selector(handleZoomInKeyCommand)),
+            command("-", titleKey: "Zoom out", selector: #selector(handleZoomOutKeyCommand)),
+            command("0", titleKey: "Reset text size", selector: #selector(handleZoomResetKeyCommand)),
             command(",", titleKey: "Toolbar settings", selector: #selector(handleSettingsKeyCommand))
         ]
+        // Also match ⌘+ (US Shift+= and international unshifted +) without duplicating the ⌘ HUD entry.
+        let zoomInAliases: [(String, UIKeyModifierFlags)] = [
+            ("+", .command),
+            ("+", [.command, .shift]),
+            ("=", [.command, .shift])
+        ]
+        for (input, modifiers) in zoomInAliases {
+            let alias = UIKeyCommand(title: "", action: #selector(handleZoomInKeyCommand),
+                                     input: input, modifierFlags: modifiers)
+            alias.wantsPriorityOverSystemBehavior = true
+            commands.append(alias)
+        }
         if availability?.back == true {
             commands.append(command("[", titleKey: "Go back", selector: #selector(handleBackKeyCommand)))
         }
@@ -475,8 +542,16 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
     @objc private func handleFindKeyCommand() { findOnPage() }
     @objc private func handlePhotoPickerKeyCommand() { pickPhotos() }
     @objc private func handleScreenshotKeyCommand() { screenshot() }
+    @objc private func handleCopyLastResponseKeyCommand() { copyLastResponse() }
+    @objc private func handleCopyLinkKeyCommand() { copyChatLink() }
+    @objc private func handleResponseListKeyCommand() { openResponseList() }
+    @objc private func handlePreviousResponseKeyCommand() { scrollToEdge("previousResponse") }
     @objc private func handleDownloadsKeyCommand() { openDownloads() }
     @objc private func handleHomeKeyCommand() { openHome() }
+    @objc private func handleTemporaryChatKeyCommand() { openTemporaryChat() }
+    @objc private func handleZoomInKeyCommand() { adjustPageZoom(1) }
+    @objc private func handleZoomOutKeyCommand() { adjustPageZoom(-1) }
+    @objc private func handleZoomResetKeyCommand() { adjustPageZoom(0) }
     @objc private func handleSettingsKeyCommand() { openSettings() }
     @objc private func handleToggleComposerKeyCommand() { setComposerHidden(!composerHidden) }
 
@@ -622,6 +697,13 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             forwardButton?.alpha = enabled ? 1 : 0.35
         }
         availability = (canBack, canForward, capturing, pasting)
+        syncHistoryMenuAvailability()
+    }
+
+    private func syncHistoryMenuAvailability() {
+        let allowMenu = cameraPreview == nil && availability?.capturing != true && availability?.pasting != true
+        backButton?.isContextMenuInteractionEnabled = allowMenu && (availability?.back == true)
+        forwardButton?.isContextMenuInteractionEnabled = allowMenu && (availability?.forward == true)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -834,6 +916,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             }
         }
         zoomReady = ready
+        syncHistoryMenuAvailability()
         updateCameraAccessibilityActions(ready: ready)
         updateCameraControls()
         setNeedsLayout()
@@ -990,6 +1073,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         cameraSafeAreaInsets = nil
         cameraInterfaceOrientation = nil
         cameraButton?.tintColor = .white
+        syncHistoryMenuAvailability()
         if let preview {
             preview.isUserInteractionEnabled = false
             if wasReady && window != nil && !UIAccessibility.isReduceMotionEnabled {
@@ -1267,7 +1351,12 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         composerX = nil
         composerWidth = nil
         composerSpacing = DockedComposerSpacing()
-        if docked { setNeedsLayout() }
+        if docked {
+            if bounds.width > 0, bounds.height > 0 {
+                composerSpacing.updateViewport(bounds.inset(by: safeAreaInsets))
+            }
+            setNeedsLayout()
+        }
     }
 
     func syncDockGeometry() {
@@ -1281,9 +1370,10 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
               x + width <= viewportWidth + 1,
               [x, width, viewportWidth, viewportHeight, trailingSpace].allSatisfy({ $0.isFinite }) else { return }
         let scale = Double(webView.bounds.width) / viewportWidth
+        let expectedScale = max(0.5, Double(webView.pageZoom))
         // Reject stale samples from rotation, keyboard transitions or pinch zoom.
-        guard abs(scale - 1) < 0.03,
-              abs(viewportHeight * scale - Double(webView.bounds.height)) < 4 else { return }
+        guard abs(scale - expectedScale) < max(0.03, 0.03 * expectedScale),
+              abs(viewportHeight * scale - Double(webView.bounds.height)) < max(4, 4 * expectedScale) else { return }
         let newX = x * scale, newWidth = width * scale
         let horizontalChanged = abs((composerX ?? -100) - newX) >= 0.75 ||
             abs((composerWidth ?? -100) - newWidth) >= 0.75
@@ -1291,8 +1381,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             composerX = newX
             composerWidth = newWidth
         }
-        let reserveChanged = (0...DockedToolbarLayout.maxTrailingSpace).contains(trailingSpace) &&
-            composerSpacing.record(min(DockedToolbarLayout.maxTrailingSpace, trailingSpace * scale))
+        let scaledTrailingSpace = trailingSpace * scale
+        let reserveChanged = trailingSpace >= 0 &&
+            (trailingSpace <= DockedToolbarLayout.maxTrailingSpace ||
+             scaledTrailingSpace <= DockedToolbarLayout.maxTrailingSpace) &&
+            composerSpacing.record(min(DockedToolbarLayout.maxTrailingSpace, scaledTrailingSpace))
         if horizontalChanged || reserveChanged { setNeedsLayout() }
     }
 
@@ -1392,6 +1485,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
                     actionsScrollView.frame = CGRect(x: 0, y: 0, width: scrollWidth, height: size.height)
                     actionsScrollView.contentSize = CGSize(width: contentWidth, height: size.height)
                     actionsScrollView.isScrollEnabled = contentWidth > scrollWidth + 0.5
+                    let maxOffsetX = max(0, contentWidth - scrollWidth)
+                    let clampedX = actionsScrollView.isScrollEnabled ? min(maxOffsetX, max(0, actionsScrollView.contentOffset.x)) : 0
+                    if actionsScrollView.contentOffset.x != clampedX || actionsScrollView.contentOffset.y != 0 {
+                        actionsScrollView.contentOffset = CGPoint(x: clampedX, y: 0)
+                    }
                     stack.frame = CGRect(x: 0, y: 0, width: contentWidth, height: size.height)
                     stack.layoutIfNeeded()
                     divider.frame = CGRect(x: scrollWidth, y: 10, width: hairline, height: max(0, size.height - 20))
@@ -1401,6 +1499,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
                 actionsScrollView.frame = CGRect(x: 0, y: 0, width: size.width, height: 0)
                 actionsScrollView.contentSize = .zero
                 actionsScrollView.isScrollEnabled = false
+                if actionsScrollView.contentOffset != .zero { actionsScrollView.contentOffset = .zero }
                 divider.frame = CGRect(x: 10, y: 0, width: max(0, size.width - 20), height: hairline)
                 toggleButton.frame = CGRect(origin: .zero, size: size)
             } else {
@@ -1414,6 +1513,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
                 actionsScrollView.frame = CGRect(x: 0, y: insetY, width: size.width, height: scrollHeight)
                 actionsScrollView.contentSize = CGSize(width: size.width, height: contentHeight)
                 actionsScrollView.isScrollEnabled = contentHeight > scrollHeight + 0.5
+                let maxOffsetY = max(0, contentHeight - scrollHeight)
+                let clampedY = actionsScrollView.isScrollEnabled ? min(maxOffsetY, max(0, actionsScrollView.contentOffset.y)) : 0
+                if actionsScrollView.contentOffset.x != 0 || actionsScrollView.contentOffset.y != clampedY {
+                    actionsScrollView.contentOffset = CGPoint(x: 0, y: clampedY)
+                }
                 stack.frame = CGRect(x: 0, y: 0, width: size.width, height: contentHeight)
                 stack.layoutIfNeeded()
                 divider.frame = CGRect(x: 10, y: insetY + scrollHeight, width: max(0, size.width - 20), height: hairline)
@@ -1423,8 +1527,64 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             laidOutExpanded = expanded
             laidOutDocked = docked
             laidOutActionCount = actionButtons.count
+            updateActionsScrollFade()
         }
         updatePanelPosition()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView === actionsScrollView {
+            updateActionsScrollFade()
+        }
+    }
+
+    private func updateActionsScrollFade() {
+        guard actionsScrollView.isScrollEnabled,
+              actionsScrollView.bounds.width > 0, actionsScrollView.bounds.height > 0 else {
+            if actionsScrollView.layer.mask != nil {
+                actionsScrollView.layer.mask = nil
+            }
+            actionsScrollMask = nil
+            return
+        }
+        let fadeLeading: Bool
+        let fadeTrailing: Bool
+        let edge: Double
+        if docked {
+            let maxOffset = max(0, actionsScrollView.contentSize.width - actionsScrollView.bounds.width)
+            fadeLeading = actionsScrollView.contentOffset.x > 2
+            fadeTrailing = actionsScrollView.contentOffset.x < maxOffset - 2
+            edge = min(0.18, Double(14 / max(1, actionsScrollView.bounds.width)))
+        } else {
+            let maxOffset = max(0, actionsScrollView.contentSize.height - actionsScrollView.bounds.height)
+            fadeLeading = actionsScrollView.contentOffset.y > 2
+            fadeTrailing = actionsScrollView.contentOffset.y < maxOffset - 2
+            edge = min(0.18, Double(14 / max(1, actionsScrollView.bounds.height)))
+        }
+        guard fadeLeading || fadeTrailing else {
+            if actionsScrollView.layer.mask != nil {
+                actionsScrollView.layer.mask = nil
+            }
+            return
+        }
+        let mask = actionsScrollMask ?? {
+            let layer = CAGradientLayer()
+            actionsScrollMask = layer
+            return layer
+        }()
+        let opaque = UIColor.black.cgColor
+        let clear = UIColor.clear.cgColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        mask.frame = actionsScrollView.bounds
+        mask.startPoint = docked ? CGPoint(x: 0, y: 0.5) : CGPoint(x: 0.5, y: 0)
+        mask.endPoint = docked ? CGPoint(x: 1, y: 0.5) : CGPoint(x: 0.5, y: 1)
+        mask.colors = [fadeLeading ? clear : opaque, opaque, opaque, fadeTrailing ? clear : opaque]
+        mask.locations = [0, NSNumber(value: edge), NSNumber(value: 1 - edge), 1]
+        if actionsScrollView.layer.mask !== mask {
+            actionsScrollView.layer.mask = mask
+        }
+        CATransaction.commit()
     }
 
     private func updatePanelPosition() {
@@ -1596,6 +1756,18 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         return true
     }
 
+    @objc private func accessibilityCopyLastResponse(_ action: UIAccessibilityCustomAction) -> Bool {
+        guard availability?.capturing != true, availability?.pasting != true else { return false }
+        copyLastResponse()
+        return true
+    }
+
+    @objc private func accessibilityOpenTemporaryChat(_ action: UIAccessibilityCustomAction) -> Bool {
+        guard availability?.capturing != true, availability?.pasting != true else { return false }
+        openTemporaryChat()
+        return true
+    }
+
     @objc private func toolbarStyleHold(_ recognizer: UILongPressGestureRecognizer) {
         switch recognizer.state {
         case .began:
@@ -1633,16 +1805,18 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
         layoutIfNeeded()
         let anchor = toggleButton.convert(toggleButton.bounds, to: self)
         let rowFont = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
-        let rowHeight = max(46, ceil(rowFont.lineHeight + 22))
+        let rowHeight = max(44, ceil(rowFont.lineHeight + 20))
         let separatorBlockHeight: CGFloat = 10
         let actions: [(action: StyleMenuAction, title: String, symbol: String, identifier: String, selected: Bool)] = [
             (.floating, "Floating toolbar", "rectangle.portrait", "toolbar.layout.0", !docked),
             (.docked, "Docked toolbar", "rectangle.bottomthird.inset.filled", "toolbar.layout.1", docked),
             (.findOnPage, "Find on page", "magnifyingglass", "toolbar.action.find", false),
+            (.copyLastResponse, "Copy latest response", ToolbarAction.copyLastResponse.symbolName, "toolbar.action.copyLastResponse", false),
+            (.responseList, "Sent messages", "text.bubble", "toolbar.action.responseList", false),
             (.downloads, "Downloads", "arrow.down.circle", "toolbar.action.downloads", false),
             (.home, "New chat", "square.and.pencil", "toolbar.action.home", false),
-            (.settings, "Toolbar settings", "gearshape", "toolbar.action.settings", false),
-            (.previousResponse, "Previous sent message", ToolbarAction.previousResponse.symbolName, "toolbar.action.previousResponse", false)
+            (.temporaryChat, "Temporary chat", ToolbarAction.temporaryChat.symbolName, "toolbar.action.temporaryChat", false),
+            (.settings, "Toolbar settings", "gearshape", "toolbar.action.settings", false)
         ]
         let contentHeight = CGFloat(actions.count) * rowHeight + separatorBlockHeight + 8
         let popup = ToolbarPopupLayout(
@@ -1766,11 +1940,21 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate {
             guard availability?.capturing != true, availability?.pasting != true else { return }
             triggerFeedback()
             openHome()
-        case .previousResponse:
+        case .copyLastResponse:
             hideStylePicker()
             guard availability?.capturing != true, availability?.pasting != true else { return }
             triggerFeedback()
-            scrollToEdge("previousResponse")
+            copyLastResponse()
+        case .temporaryChat:
+            hideStylePicker()
+            guard availability?.capturing != true, availability?.pasting != true else { return }
+            triggerFeedback()
+            openTemporaryChat()
+        case .responseList:
+            hideStylePicker()
+            guard availability?.capturing != true, availability?.pasting != true else { return }
+            triggerFeedback()
+            openResponseList()
         case .settings:
             hideStylePicker()
             guard availability?.capturing != true, availability?.pasting != true else { return }

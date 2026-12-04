@@ -110,6 +110,77 @@ enum ImagePreviewFile {
         let base64: String
     }
 
+    enum AttachmentError: Error, Equatable {
+        case unavailable
+        case tooLarge
+        case unsupported
+    }
+
+    struct PreparedAttachment: Equatable {
+        let name: String
+        let mime: String
+        let data: Data
+    }
+
+    /// Reads and validates a local file (e.g., from Downloads) for attaching into ChatGPT Web.
+    /// Rejects symlinks, non-regular files, and oversized payloads; normalizes non-web images.
+    static func prepareAttachmentFile(at url: URL, maxOutputBytes: Int = maxBytes) throws -> PreparedAttachment {
+        guard maxOutputBytes > 0 else { throw AttachmentError.tooLarge }
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+        let values: URLResourceValues
+        do {
+            values = try url.resourceValues(forKeys: keys)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            throw AttachmentError.unavailable
+        } catch {
+            throw AttachmentError.unavailable
+        }
+        guard values.isRegularFile == true, values.isSymbolicLink != true,
+              let fileSize = values.fileSize, fileSize > 0 else {
+            throw AttachmentError.unsupported
+        }
+        let declaredType = UTType(filenameExtension: url.pathExtension) ?? .data
+        let isRasterImage = declaredType.conforms(to: .image) && !declaredType.conforms(to: .svg)
+        let sourceLimit = isRasterImage ? maxSourceBytes : maxOutputBytes
+        guard fileSize <= sourceLimit else { throw AttachmentError.tooLarge }
+        let rawData: Data
+        do {
+            rawData = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            throw AttachmentError.unavailable
+        } catch {
+            throw AttachmentError.unsupported
+        }
+        guard !rawData.isEmpty else { throw AttachmentError.unsupported }
+        guard rawData.count <= sourceLimit else { throw AttachmentError.tooLarge }
+
+        var filename = url.lastPathComponent
+        if filename.isEmpty || filename == "/" || filename == "." || filename == ".." {
+            filename = "Attachment"
+        }
+
+        if isRasterImage {
+            guard let normalized = normalizeForWebAttachment(rawData, maxOutputBytes: maxOutputBytes) else {
+                throw rawData.count > maxOutputBytes ? AttachmentError.tooLarge : AttachmentError.unsupported
+            }
+            let ext = url.pathExtension
+            if let preferred = normalized.type.preferredFilenameExtension {
+                if ext.isEmpty {
+                    filename += "." + preferred
+                } else if let existingType = UTType(filenameExtension: ext), existingType != normalized.type {
+                    let stem = url.deletingPathExtension().lastPathComponent
+                    filename = (stem.isEmpty ? "Attachment" : stem) + "." + preferred
+                }
+            }
+            let mime = normalized.type.preferredMIMEType ?? "image/jpeg"
+            return PreparedAttachment(name: filename, mime: mime, data: normalized.data)
+        }
+
+        guard rawData.count <= maxOutputBytes else { throw AttachmentError.tooLarge }
+        let mime = declaredType.preferredMIMEType ?? "application/octet-stream"
+        return PreparedAttachment(name: filename, mime: mime, data: rawData)
+    }
+
     static func stageSharedFiles(_ items: [SharedFilePayload]) -> (urls: [URL], folder: URL)? {
         guard !items.isEmpty, items.count <= 4 else { return nil }
         let manager = FileManager.default

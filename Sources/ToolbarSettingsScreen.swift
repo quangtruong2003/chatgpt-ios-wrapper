@@ -4,9 +4,16 @@ struct ToolbarSettingsScreen: View {
     let browser: Browser
     @ObservedObject var status: BrowserStatus
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var editMode: EditMode = .inactive
+    @State private var undoResetConfig: ToolbarConfiguration?
 
     private var config: ToolbarConfiguration { status.toolbarSettings }
+
+    private func mutateSettings(_ mutate: (inout ToolbarConfiguration) -> Void) {
+        undoResetConfig = nil
+        browser.updateToolbarSettings(mutate)
+    }
 
     var body: some View {
         NavigationStack {
@@ -48,7 +55,11 @@ struct ToolbarSettingsScreen: View {
         Section {
             Picker(NSLocalizedString("Toolbar layout", comment: ""), selection: Binding(
                 get: { config.docked },
-                set: { docked in browser.updateToolbarSettings { $0.docked = docked } }
+                set: { docked in
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        mutateSettings { $0.docked = docked }
+                    }
+                }
             )) {
                 Text(NSLocalizedString("Floating toolbar", comment: "")).tag(false)
                 Text(NSLocalizedString("Docked toolbar", comment: "")).tag(true)
@@ -56,29 +67,31 @@ struct ToolbarSettingsScreen: View {
             .pickerStyle(.segmented)
             .accessibilityIdentifier("settings.layoutPicker")
 
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Label(NSLocalizedString("Input spacing", comment: ""), systemImage: "arrow.up.and.down")
-                    Spacer()
-                    Text("\(Int(config.dockedComposerGap)) pt")
-                        .font(.subheadline.monospacedDigit())
+            if config.docked {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label(NSLocalizedString("Input spacing", comment: ""), systemImage: "arrow.up.and.down")
+                        Spacer()
+                        Text("\(Int(config.dockedComposerGap)) pt")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("settings.gapValue")
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { config.dockedComposerGap },
+                            set: { value in mutateSettings { $0.dockedComposerGap = ToolbarConfiguration.clampGap(value) } }
+                        ),
+                        in: ToolbarConfiguration.minDockedGap...ToolbarConfiguration.maxDockedGap,
+                        step: 1
+                    )
+                    .accessibilityIdentifier("settings.gapSlider")
+                    Text(NSLocalizedString("Distance between the message input and the horizontal docked toolbar.", comment: ""))
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("settings.gapValue")
                 }
-                Slider(
-                    value: Binding(
-                        get: { config.dockedComposerGap },
-                        set: { value in browser.updateToolbarSettings { $0.dockedComposerGap = ToolbarConfiguration.clampGap(value) } }
-                    ),
-                    in: ToolbarConfiguration.minDockedGap...ToolbarConfiguration.maxDockedGap,
-                    step: 1
-                )
-                .accessibilityIdentifier("settings.gapSlider")
-                Text(NSLocalizedString("Distance between the message input and the horizontal docked toolbar.", comment: ""))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .padding(.vertical, 2)
             }
-            .padding(.vertical, 2)
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -91,7 +104,7 @@ struct ToolbarSettingsScreen: View {
                 Slider(
                     value: Binding(
                         get: { config.panelOpacity },
-                        set: { value in browser.updateToolbarSettings { $0.panelOpacity = ToolbarConfiguration.clampOpacity(value) } }
+                        set: { value in mutateSettings { $0.panelOpacity = ToolbarConfiguration.clampOpacity(value) } }
                     ),
                     in: ToolbarConfiguration.minOpacity...ToolbarConfiguration.maxOpacity,
                     step: 0.02
@@ -99,8 +112,78 @@ struct ToolbarSettingsScreen: View {
                 .accessibilityIdentifier("settings.opacitySlider")
             }
             .padding(.vertical, 2)
+
+            Group {
+                if dynamicTypeSize >= .xxLarge {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label(NSLocalizedString("Text size", comment: ""), systemImage: "textformat.size")
+                        zoomControls
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        Label(NSLocalizedString("Text size", comment: ""), systemImage: "textformat.size")
+                        Spacer(minLength: 8)
+                        zoomControls
+                    }
+                }
+            }
+            .padding(.vertical, 2)
         } header: {
             Text(NSLocalizedString("Layout & appearance", comment: ""))
+        }
+    }
+
+    private var zoomControls: some View {
+        let zoomPercent = "\(Int((config.webPageZoom * 100).rounded()))%"
+        return HStack(spacing: 2) {
+            Button {
+                mutateSettings {
+                    $0.webPageZoom = ToolbarConfiguration.clampPageZoom($0.webPageZoom - ToolbarConfiguration.pageZoomStep)
+                }
+            } label: {
+                Image(systemName: "minus")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 38, height: 34)
+                    .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(config.webPageZoom <= ToolbarConfiguration.minPageZoom + 0.001)
+            .accessibilityLabel(Text(NSLocalizedString("Zoom out", comment: "")))
+            .accessibilityIdentifier("settings.zoomOut")
+
+            Button {
+                mutateSettings { $0.webPageZoom = ToolbarConfiguration.defaultPageZoom }
+            } label: {
+                Text(zoomPercent)
+                    .font(.subheadline.monospacedDigit().weight(.medium))
+                    .foregroundStyle(abs(config.webPageZoom - 1.0) > 0.001 ? Color.primary : Color.secondary)
+                    .frame(minWidth: 50, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(abs(config.webPageZoom - 1.0) <= 0.001)
+            .accessibilityLabel(Text(NSLocalizedString("Reset text size", comment: "")))
+            .accessibilityValue(Text(zoomPercent))
+            .accessibilityIdentifier("settings.zoomReset")
+
+            Button {
+                mutateSettings {
+                    $0.webPageZoom = ToolbarConfiguration.clampPageZoom($0.webPageZoom + ToolbarConfiguration.pageZoomStep)
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 38, height: 34)
+                    .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(config.webPageZoom >= ToolbarConfiguration.maxPageZoom - 0.001)
+            .accessibilityLabel(Text(NSLocalizedString("Zoom in", comment: "")))
+            .accessibilityIdentifier("settings.zoomIn")
         }
     }
 
@@ -126,7 +209,7 @@ struct ToolbarSettingsScreen: View {
                     if editMode == .inactive, config.actions.count > 1 {
                         Button {
                             withAnimation(.easeInOut(duration: 0.2)) {
-                                browser.updateToolbarSettings { _ = $0.remove(action) }
+                                mutateSettings { _ = $0.remove(action) }
                             }
                         } label: {
                             Image(systemName: "minus.circle.fill")
@@ -141,11 +224,11 @@ struct ToolbarSettingsScreen: View {
                 .deleteDisabled(config.actions.count <= 1)
             }
             .onMove { source, destination in
-                browser.updateToolbarSettings { $0.move(fromOffsets: source, toOffset: destination) }
+                mutateSettings { $0.move(fromOffsets: source, toOffset: destination) }
             }
             .onDelete { offsets in
                 guard config.actions.count > offsets.count else { return }
-                browser.updateToolbarSettings { settings in
+                mutateSettings { settings in
                     for index in offsets.sorted(by: >) where settings.actions.indices.contains(index) {
                         _ = settings.remove(settings.actions[index])
                     }
@@ -153,7 +236,7 @@ struct ToolbarSettingsScreen: View {
             }
         } header: {
             HStack {
-                Text(NSLocalizedString("Active buttons", comment: ""))
+                Text("\(NSLocalizedString("Active buttons", comment: "")) · \(config.actions.count)")
                 Spacer()
                 Button(editMode == .active
                        ? NSLocalizedString("Done", comment: "")
@@ -176,7 +259,7 @@ struct ToolbarSettingsScreen: View {
             ForEach(config.availableToAdd) { action in
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
-                        browser.updateToolbarSettings { $0.add(action) }
+                        mutateSettings { $0.add(action) }
                     }
                 } label: {
                     HStack(spacing: 12) {
@@ -215,7 +298,7 @@ struct ToolbarSettingsScreen: View {
         Section {
             Toggle(isOn: Binding(
                 get: { config.fastCameraCapture },
-                set: { fast in browser.updateToolbarSettings { $0.fastCameraCapture = fast } }
+                set: { fast in mutateSettings { $0.fastCameraCapture = fast } }
             )) {
                 Label(NSLocalizedString("Fast camera startup (1080p)", comment: ""), systemImage: "bolt.fill")
             }
@@ -223,7 +306,7 @@ struct ToolbarSettingsScreen: View {
 
             Toggle(isOn: Binding(
                 get: { config.hapticsEnabled },
-                set: { enabled in browser.updateToolbarSettings { $0.hapticsEnabled = enabled } }
+                set: { enabled in mutateSettings { $0.hapticsEnabled = enabled } }
             )) {
                 Label(NSLocalizedString("Haptic feedback", comment: ""), systemImage: "iphone.radiowaves.left.and.right")
             }
@@ -256,9 +339,26 @@ struct ToolbarSettingsScreen: View {
             .disabled(status.checkingForUpdates)
             .accessibilityIdentifier("settings.checkUpdates")
 
+            if let previous = undoResetConfig {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        undoResetConfig = nil
+                        browser.updateToolbarSettings { $0 = previous }
+                    }
+                } label: {
+                    Label(NSLocalizedString("Undo reset", comment: ""), systemImage: "arrow.uturn.backward")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("settings.undoReset")
+            }
+
             Button(role: .destructive) {
+                let previous = config
+                let defaults = ToolbarConfiguration(docked: false)
                 withAnimation(.easeInOut(duration: 0.2)) {
                     editMode = .inactive
+                    undoResetConfig = previous != defaults ? previous : nil
                     browser.updateToolbarSettings { $0.resetToDefaults(preservingDocked: false) }
                 }
             } label: {
@@ -331,42 +431,54 @@ private struct ToolbarLivePreviewCard: View {
                 .transition(.opacity)
             } else {
                 HStack(alignment: .center, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color.white.opacity(0.10))
-                            .frame(height: 12)
-                            .frame(maxWidth: 160)
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color.white.opacity(0.07))
-                            .frame(height: 12)
-                            .frame(maxWidth: 120)
+                    VStack(alignment: .leading, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.white.opacity(0.12))
+                            .frame(width: 120, height: 14)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                        VStack(alignment: .leading, spacing: 5) {
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(Color.white.opacity(0.09))
+                                .frame(height: 11)
+                                .frame(maxWidth: 180)
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(Color.white.opacity(0.07))
+                                .frame(height: 11)
+                                .frame(maxWidth: 140)
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(Color.white.opacity(0.06))
+                                .frame(height: 11)
+                                .frame(maxWidth: 96)
+                        }
                     }
-                    Spacer(minLength: 8)
-                    HStack(spacing: 8) {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 10) {
+                    Spacer(minLength: 4)
+                    VStack(spacing: 6) {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(spacing: 4) {
                                 ForEach(config.actions) { action in
                                     Image(systemName: action.symbolName)
-                                        .font(.system(size: 13, weight: .semibold))
+                                        .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(.white)
+                                        .frame(width: 24, height: 20)
                                 }
                             }
                             .padding(.vertical, 2)
                         }
-                        .frame(maxWidth: 184)
+                        .frame(height: min(96, CGFloat(config.actions.count) * 24 + 4))
                         Rectangle()
                             .fill(Color.white.opacity(0.20))
-                            .frame(width: 1, height: 16)
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 16, height: 1)
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white)
+                            .frame(width: 24, height: 18)
                     }
-                    .padding(.horizontal, 12)
-                    .frame(height: 34)
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 5)
                     .background(Color(white: 0.13).opacity(config.panelOpacity), in: Capsule())
                     .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, 4)
                 .transition(.opacity)
             }
         }

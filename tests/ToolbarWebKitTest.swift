@@ -176,6 +176,20 @@ struct ToolbarWebKitTest {
             const g=window.geometryEvents.at(-1);
             return g.x===30 && g.width===g.viewportWidth-50;
             """) as? Bool) == true,"Composer remount updates measured width")
+        web.pageZoom = 1.25
+        try require((try js(web,"""
+            window.__nativeDockGeometry(true);
+            for (let attempt = 0; attempt < 20; attempt++) {
+                await new Promise(r=>setTimeout(r,50));
+                const g=window.geometryEvents.at(-1);
+                if (g && g.viewportWidth > 0) {
+                    const scale = expectedWidth / g.viewportWidth;
+                    if (Math.abs(scale - 1.25) < 0.04 && Math.abs(g.viewportHeight * scale - expectedHeight) < 6) return true;
+                }
+            }
+            return false;
+            """, arguments: ["expectedWidth": Double(web.bounds.width), "expectedHeight": Double(web.bounds.height)]) as? Bool) == true,"Dock bridge scales viewport consistently under pageZoom")
+        web.pageZoom = 1.0
         try require((try js(web,"""
             const count=window.geometryEvents.length;
             window.__nativeDockGeometry(false);
@@ -416,10 +430,22 @@ struct ToolbarWebKitTest {
             question2.innerHTML='<h4 data-message-attribution>Bạn đã nói:</h4><span class="sr-only">Bạn</span><div data-user-message-bubble><span>question2</span></div><div data-testid="processing-duration">Đã xử lý trong 7m 2s</div><button>Copy</button>';
             const list=bridge.responseList();
             if(list.items.length!==4 || list.items.map(x=>x.preview).join(',')!=='question4,question3,question2,question1') return false;
+            if(list.activeIndex!==3) return false;
+            if(bridge.responseText(list.ticket,1).text!=='question2') return false;
             if(bridge.selectResponse(list.ticket,1)!=='jumped' || !at('question2')) return false;
+            if(bridge.responseList().activeIndex!==1) return false;
+            // Verify full untruncated copy of a long multi-line user prompt and clean copyLatestResponse.
+            const longPrompt='Line one ' + 'x'.repeat(250) + '\\nLine two';
+            target('question3').innerHTML='<div data-user-message-bubble class="whitespace-pre-wrap"></div>';
+            target('question3').firstElementChild.textContent=longPrompt;
+            const longList=bridge.responseList();
+            if(longList.items[1].preview.length!==241 || bridge.responseText(longList.ticket,2).text!==longPrompt) return false;
+            target('answer4').innerHTML='<h4 data-conversation-role="assistant" class="sr-only">ChatGPT said</h4><div data-assistant-markdown><p>Final answer <span class="katex"><span class="katex-mathml"><math><semantics><mrow>E=mc2</mrow><annotation encoding="application/x-tex">E = mc^2</annotation></semantics></math></span><span class="katex-html" aria-hidden="true">E = mc2</span></span></p><ul><li><p>Alpha</p><ul><li>Nested</li></ul></li></ul><ol start="2"><li>Step two</li></ol><hr><table><tr><th>Model</th><th>Speed</th></tr><tr><td>GPT</td><td>Fast</td></tr></table><pre><div><span>swift</span><button>Copy code</button></div><div><code>let a = 1\\n    let b = 2</code></div></pre></div><button>Copy</button>';
+            const latestCopy=bridge.copyLatestResponse();
+            if(latestCopy.status!=='ok' || latestCopy.text!=='Final answer E = mc^2\\n- Alpha\\n  - Nested\\n2. Step two\\n---\\nModel\\tSpeed\\nGPT\\tFast\\nlet a = 1\\n    let b = 2' || latestCopy.html.includes('Copy code') || latestCopy.html.includes('swift') || !latestCopy.html.includes('E = mc^2') || latestCopy.html.includes('E=mc2') || target('answer4').querySelectorAll('button').length!==2) return false;
             target('question4').innerHTML='<div data-user-message-bubble><img alt="Photo"></div><button>Edit</button>';
             const attachments=bridge.responseList();
-            return attachments.items[0].preview==='' && attachments.items[0].hasAttachment===true;
+            return attachments.items[0].preview==='' && attachments.items[0].hasAttachment===true && bridge.responseText(attachments.ticket,3).status==='empty';
             """) as? Bool) == true, "Previous sent message jumps to actual user starts, skips assistant messages, stops and resets")
         try require((try js(web, """
             const bridge = window.__chatWrapper;

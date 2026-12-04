@@ -18,6 +18,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
     case findOnPage
     case downloads
     case toggleComposer
+    case copyLastResponse
     case copyLink
     case settings
 
@@ -44,6 +45,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
         case .findOnPage: return "magnifyingglass"
         case .downloads: return "arrow.down.circle"
         case .toggleComposer: return "keyboard.chevron.compact.down"
+        case .copyLastResponse: return "doc.on.doc"
         case .copyLink: return "link"
         case .settings: return "gearshape"
         }
@@ -66,6 +68,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
         case .findOnPage: return "toolbar.find"
         case .downloads: return "toolbar.downloads"
         case .toggleComposer: return "toolbar.composer"
+        case .copyLastResponse: return "toolbar.copyLastResponse"
         case .copyLink: return "toolbar.copyLink"
         case .settings: return "toolbar.settings"
         }
@@ -88,6 +91,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
         case .findOnPage: return NSLocalizedString("Find on page", comment: "")
         case .downloads: return NSLocalizedString("Downloads", comment: "")
         case .toggleComposer: return NSLocalizedString("Toggle composer", comment: "")
+        case .copyLastResponse: return NSLocalizedString("Copy latest response", comment: "")
         case .copyLink: return NSLocalizedString("Copy chat link", comment: "")
         case .settings: return NSLocalizedString("Toolbar settings", comment: "")
         }
@@ -110,6 +114,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
         case .findOnPage: return NSLocalizedString("Searches text inside the current page", comment: "")
         case .downloads: return NSLocalizedString("Views and shares downloaded files", comment: "")
         case .toggleComposer: return NSLocalizedString("Shows or hides the message input box", comment: "")
+        case .copyLastResponse: return NSLocalizedString("Copies the latest ChatGPT response", comment: "")
         case .copyLink: return NSLocalizedString("Copies the current conversation URL", comment: "")
         case .settings: return NSLocalizedString("Customizes toolbar buttons and layout", comment: "")
         }
@@ -137,6 +142,10 @@ struct ToolbarConfiguration: Codable, Equatable {
     static let defaultOpacity: Double = 0.94
     static let minOpacity: Double = 0.72
     static let maxOpacity: Double = 1.0
+    static let defaultPageZoom: Double = 1.0
+    static let minPageZoom: Double = 0.80
+    static let maxPageZoom: Double = 1.40
+    static let pageZoomStep: Double = 0.05
 
     var actions: [ToolbarAction]
     var docked: Bool
@@ -144,19 +153,22 @@ struct ToolbarConfiguration: Codable, Equatable {
     var panelOpacity: Double
     var hapticsEnabled: Bool
     var fastCameraCapture: Bool
+    var webPageZoom: Double
 
     init(actions: [ToolbarAction] = ToolbarAction.defaultActions,
          docked: Bool = false,
          dockedComposerGap: Double = ToolbarConfiguration.defaultDockedGap,
          panelOpacity: Double = ToolbarConfiguration.defaultOpacity,
          hapticsEnabled: Bool = true,
-         fastCameraCapture: Bool = true) {
+         fastCameraCapture: Bool = true,
+         webPageZoom: Double = ToolbarConfiguration.defaultPageZoom) {
         self.actions = Self.sanitizedActions(actions)
         self.docked = docked
         self.dockedComposerGap = Self.clampGap(dockedComposerGap)
         self.panelOpacity = Self.clampOpacity(panelOpacity)
         self.hapticsEnabled = hapticsEnabled
         self.fastCameraCapture = fastCameraCapture
+        self.webPageZoom = Self.clampPageZoom(webPageZoom)
     }
 
     var availableToAdd: [ToolbarAction] {
@@ -181,6 +193,12 @@ struct ToolbarConfiguration: Codable, Equatable {
     static func clampOpacity(_ value: Double) -> Double {
         guard value.isFinite else { return defaultOpacity }
         return min(maxOpacity, max(minOpacity, value))
+    }
+
+    static func clampPageZoom(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultPageZoom }
+        let clamped = min(maxPageZoom, max(minPageZoom, value))
+        return ((clamped * 20).rounded() * 5) / 100
     }
 
     mutating func add(_ action: ToolbarAction) {
@@ -220,6 +238,7 @@ final class ToolbarSettingsPersistence {
     static let opacityKey = "toolbarPanelOpacity"
     static let hapticsKey = "toolbarHapticsEnabled"
     static let fastCameraKey = "toolbarFastCameraCapture"
+    static let pageZoomKey = "toolbarWebPageZoom"
 
     private let defaults: UserDefaults
 
@@ -240,9 +259,10 @@ final class ToolbarSettingsPersistence {
         let opacity = defaults.object(forKey: Self.opacityKey) as? Double ?? ToolbarConfiguration.defaultOpacity
         let haptics = defaults.object(forKey: Self.hapticsKey) as? Bool ?? true
         let fastCamera = defaults.object(forKey: Self.fastCameraKey) as? Bool ?? true
+        let pageZoom = defaults.object(forKey: Self.pageZoomKey) as? Double ?? ToolbarConfiguration.defaultPageZoom
         return ToolbarConfiguration(actions: actions, docked: docked, dockedComposerGap: gap,
                                     panelOpacity: opacity, hapticsEnabled: haptics,
-                                    fastCameraCapture: fastCamera)
+                                    fastCameraCapture: fastCamera, webPageZoom: pageZoom)
     }
 
     func save(_ config: ToolbarConfiguration) {
@@ -251,13 +271,15 @@ final class ToolbarSettingsPersistence {
                                              dockedComposerGap: config.dockedComposerGap,
                                              panelOpacity: config.panelOpacity,
                                              hapticsEnabled: config.hapticsEnabled,
-                                             fastCameraCapture: config.fastCameraCapture)
+                                             fastCameraCapture: config.fastCameraCapture,
+                                             webPageZoom: config.webPageZoom)
         defaults.set(sanitized.actions.map(\.rawValue), forKey: Self.actionsKey)
         defaults.set(sanitized.docked, forKey: Self.dockedKey)
         defaults.set(sanitized.dockedComposerGap, forKey: Self.dockedGapKey)
         defaults.set(sanitized.panelOpacity, forKey: Self.opacityKey)
         defaults.set(sanitized.hapticsEnabled, forKey: Self.hapticsKey)
         defaults.set(sanitized.fastCameraCapture, forKey: Self.fastCameraKey)
+        defaults.set(sanitized.webPageZoom, forKey: Self.pageZoomKey)
     }
 }
 

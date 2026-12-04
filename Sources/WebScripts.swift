@@ -223,7 +223,7 @@ enum WebScripts {
       };
       window.__nativeDockGeometry = enabled => {
         enabled = !!enabled;
-        if (enabled === active) { if (enabled) { needsDiscovery = true; schedule(); } return; }
+        if (enabled === active) { if (enabled) { last = ''; needsDiscovery = true; schedule(); } return; }
         active = enabled;
         if (enabled) {
           sizes = new ResizeObserver(schedule);
@@ -1038,22 +1038,67 @@ enum WebScripts {
         const reversed = getComputedStyle(el).flexDirection === 'column-reverse';
         return {min:reversed ? -extent : 0,max:reversed ? 0 : extent};
       };
+      // On demand only. Shared transcript discovery for user-sent messages and assistant replies.
+      const userMessageSelector = '[data-message-author-role="user"],[data-turn="user"],[data-message-role="user"],[data-message-author="user"],[data-content-search-unit-key$=":user"],[data-chatgpt-search-unit-key$=":user"],[data-conversation-role="user"],[data-user-message-bubble]';
+      const assistantSelector = '[data-message-author-role="assistant"],[data-turn="assistant"],[data-message-role="assistant"],[data-message-author="assistant"],[data-content-search-unit-key$=":assistant"],[data-chatgpt-search-unit-key$=":assistant"],[data-conversation-role="assistant"],[data-assistant-markdown],[data-markdown-text-style="assistant-message"]';
+      const wrapperSelector = '[data-testid="conversation-turn"],[data-testid^="conversation-turn-"],[data-turn-id]';
+      const sentBodySelector = '[data-user-message-bubble],[data-markdown-text-style="user-message"],[data-message-content],.whitespace-pre-wrap';
+      const assistantBodySelector = '[data-assistant-markdown],[data-markdown-text-style="assistant-message"],.markdown,[data-message-content]';
+      const messageChrome = '[hidden],[inert],[aria-hidden="true"],.sr-only,.visually-hidden,[data-message-attribution],h1[data-conversation-role],h2[data-conversation-role],h3[data-conversation-role],h4[data-conversation-role],h5[data-conversation-role],h6[data-conversation-role],button,[role="button"],[role="status"],[role="toolbar"],[data-testid*="duration"],[data-testid*="status"],[data-testid*="action"],[data-testid*="processing"],script,style,svg';
+      const isVisibleMessage = node => node.isConnected !== false &&
+        !node.closest('[hidden],[inert],[aria-hidden="true"]') &&
+        node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
+      const messageScrollParent = (node, root) => {
+        let hiddenFallback = null;
+        for (let parent=node.parentElement; parent && parent!==root; parent=parent.parentElement) {
+          if (parent === document.body || parent.clientHeight <= 80 || parent.scrollHeight <= parent.clientHeight+1) continue;
+          const overflow = getComputedStyle(parent).overflowY;
+          if (/^(auto|scroll|overlay)$/.test(overflow)) return parent;
+          if (!hiddenFallback && overflow === 'hidden') hiddenFallback = parent;
+        }
+        return hiddenFallback || root;
+      };
+      const transcriptGroupScore = ([el,items]) => {
+        // Transcript wins over a sidebar/small panel, including when
+        // content is mounted outside the first main in the document.
+        const primary = items.some(item=>item.node.closest('main,[role="main"]'));
+        const timeline = el.getAttribute?.('data-app-action-timeline-scroll') != null ||
+          el.getAttribute?.('data-swipable-detail-body') != null;
+        return (timeline ? 2000000 : 0) + (primary ? 1000000 : 0) + items.length*1000 + Math.min(el.clientHeight,999);
+      };
+      const resolveTranscriptGroup = anchors => {
+        if (!anchors.length) return {error:'not-found'};
+        const root = document.scrollingElement;
+        // Group by actual scroll ancestor. A secondary pane/hidden duplicate
+        // must not force the entire conversation onto document.scrollingElement.
+        const groups = new Map();
+        for (const item of anchors) {
+          const el=messageScrollParent(item.node,root);
+          if (!el) continue;
+          if (!groups.has(el)) groups.set(el,[]);
+          groups.get(el).push(item);
+        }
+        if (!groups.size) return {error:'not-found'};
+        const [el,items] = Array.from(groups).sort((a,b)=>transcriptGroupScore(b)-transcriptGroupScore(a))[0];
+        const isRoot=el===root;
+        const current=el.scrollTop;
+        const bounds=responseScrollBounds(el);
+        const viewportTop=isRoot ? 0 : el.getBoundingClientRect().top+(el.clientTop||0);
+        const inset=Math.max(12,parseFloat(getComputedStyle(el).scrollPaddingTop)||0);
+        const candidates=items.map(item=>({...item,y:current+item.node.getBoundingClientRect().top-viewportTop-inset}))
+          .filter(item=>Number.isFinite(item.y)).sort((a,b)=>a.y-b.y);
+        if (!candidates.length) return {error:'not-found'};
+        return {route:composerRouteKey(),el,isRoot,current,bounds,inset,candidates};
+      };
       // On demand only. Resolve user-sent messages across supported transcript variants.
       const resolveResponses = () => {
-        const route = composerRouteKey();
         const roleSelector = '[data-message-author-role="user"]';
         const turnSelector = '[data-turn="user"]';
         const unitSelector = '[data-content-search-unit-key$=":user"],[data-chatgpt-search-unit-key$=":user"]';
         const messageSelector = '[data-message-role="user"],[data-message-author="user"]';
         const headingSelector = '[data-conversation-role="user"]';
         const bodySelector = '[data-user-message-bubble]';
-        const wrapperSelector = '[data-testid="conversation-turn"],[data-testid^="conversation-turn-"],[data-turn-id]';
-        const assistantSelector = '[data-message-author-role="assistant"],[data-turn="assistant"],[data-message-role="assistant"],[data-message-author="assistant"],[data-content-search-unit-key$=":assistant"],[data-chatgpt-search-unit-key$=":assistant"],[data-conversation-role="assistant"],[data-assistant-markdown],[data-markdown-text-style="assistant-message"]';
         const markerSelector = [turnSelector,roleSelector,unitSelector,messageSelector,headingSelector,bodySelector].join(',');
-        const root = document.scrollingElement;
-        const isVisible = node => node.isConnected !== false &&
-          !node.closest('[hidden],[inert],[aria-hidden="true"]') &&
-          node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
         const anchors = [];
         const seen = new Set();
         for (const marker of document.querySelectorAll(markerSelector)) {
@@ -1071,7 +1116,7 @@ enum WebScripts {
             (userOnly(modernTurn) ? modernTurn : null) ||
             (userOnly(legacyTurn) ? legacyTurn : null) || unit || role || bubble ||
             (marker.getAttribute('data-conversation-role') === 'user' ? marker.parentElement : marker);
-          if (!anchor || !userOnly(anchor) || seen.has(anchor) || !isVisible(anchor)) continue;
+          if (!anchor || !userOnly(anchor) || seen.has(anchor) || !isVisibleMessage(anchor)) continue;
           // If a message body or heading also matched inside an already
           // recognized sent message, retain only its enclosing message anchor.
           let nested = false;
@@ -1088,84 +1133,313 @@ enum WebScripts {
             (anchor.getAttribute('data-testid') !== 'conversation-turn' ? anchor.getAttribute('data-testid') : null) || null;
           anchors.push({node:anchor,id});
         }
-        if (!anchors.length) return {error:'not-found'};
-
-        // Group by actual scroll ancestor. A secondary pane/hidden duplicate
-        // must not force the entire conversation onto document.scrollingElement.
-        const scrollParent = node => {
-          let hiddenFallback = null;
-          for (let parent=node.parentElement; parent && parent!==root; parent=parent.parentElement) {
-            if (parent === document.body || parent.clientHeight <= 80 || parent.scrollHeight <= parent.clientHeight+1) continue;
-            const overflow = getComputedStyle(parent).overflowY;
-            if (/^(auto|scroll|overlay)$/.test(overflow)) return parent;
-            if (!hiddenFallback && overflow === 'hidden') hiddenFallback = parent;
-          }
-          return hiddenFallback || root;
-        };
-        const groups = new Map();
-        for (const item of anchors) {
-          const el=scrollParent(item.node);
-          if (!el) continue;
-          if (!groups.has(el)) groups.set(el,[]);
-          groups.get(el).push(item);
-        }
-        if (!groups.size) return {error:'not-found'};
-        const groupScore = ([el,items]) => {
-          // Transcript wins over a sidebar/small panel, including when
-          // content is mounted outside the first main in the document.
-          const primary = items.some(item=>item.node.closest('main,[role="main"]'));
-          const timeline = el.getAttribute?.('data-app-action-timeline-scroll') != null ||
-            el.getAttribute?.('data-swipable-detail-body') != null;
-          return (timeline ? 2000000 : 0) + (primary ? 1000000 : 0) + items.length*1000 + Math.min(el.clientHeight,999);
-        };
-        const [el,items] = Array.from(groups).sort((a,b)=>groupScore(b)-groupScore(a))[0];
-        const isRoot=el===root;
-        const current=el.scrollTop;
-        const bounds=responseScrollBounds(el);
-        const viewportTop=isRoot ? 0 : el.getBoundingClientRect().top+(el.clientTop||0);
-        const inset=Math.max(12,parseFloat(getComputedStyle(el).scrollPaddingTop)||0);
-        const candidates=items.map(item=>({...item,y:current+item.node.getBoundingClientRect().top-viewportTop-inset}))
-          .filter(item=>Number.isFinite(item.y)).sort((a,b)=>a.y-b.y);
-        if (!candidates.length) return {error:'not-found'};
-        return {route,el,isRoot,current,bounds,inset,candidates};
+        return resolveTranscriptGroup(anchors);
       };
       const sameResponse=(a,b)=>a&&b&&(a.node===b.node || (a.id&&a.id===b.id));
       let responseListSnapshot=null, responseListGeneration=0;
-      // Keep broad scroll anchors, but read only the prompt body for previews.
-      const sentMessagePreview = node => {
-        const body = '[data-user-message-bubble],[data-markdown-text-style="user-message"],[data-message-content],.whitespace-pre-wrap';
-        const chrome = '[hidden],[inert],[aria-hidden="true"],.sr-only,.visually-hidden,[data-message-attribution],h1[data-conversation-role],h2[data-conversation-role],h3[data-conversation-role],h4[data-conversation-role],h5[data-conversation-role],h6[data-conversation-role],button,[role="button"],[role="status"],[role="toolbar"],[data-testid*="duration"],[data-testid*="status"],[data-testid*="action"],[data-testid*="processing"],script,style,svg';
+      const trimUTF8 = (str, maxBytes) => {
+        if (!str) return '';
+        if (str.length * 3 <= maxBytes) return str;
+        let bytes = 0, end = 0;
+        for (let i = 0; i < str.length; ) {
+          const cp = str.codePointAt(i);
+          const step = cp > 0xFFFF ? 2 : 1;
+          const add = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+          if (bytes + add > maxBytes) break;
+          bytes += add;
+          i += step;
+          end = i;
+        }
+        return str.slice(0, end);
+      };
+      const isCodeBlockHeader = el => el && el.nodeType === 1 && !el.matches?.('code') &&
+        !el.querySelector?.('code') && !!el.querySelector?.('button,[role="button"]');
+      const isSiblingCodeHeader = el => {
+        if (!el || el.nodeType !== 1 || !isCodeBlockHeader(el)) return false;
+        const next = el.nextElementSibling;
+        if (!next) return false;
+        const nextIsCodeContainer = next.matches?.('pre') ||
+          (!!next.querySelector?.('pre') && !next.querySelector?.('p,table,ul,ol,h1,h2,h3,h4,h5,h6,blockquote'));
+        if (!nextIsCodeContainer) return false;
+        if (el.matches?.('p,h1,h2,h3,h4,h5,h6,li,blockquote,table,pre,code')) return false;
+        if (el.querySelector?.('p,pre,code,table,ul,ol,h1,h2,h3,h4,h5,h6,blockquote')) return false;
+        return (el.textContent || '').trim().length <= 80;
+      };
+      // Keep broad scroll anchors, but read only clean message content without UI chrome.
+      const extractMessageContent = (node, bodySelector, preserveBreaks, includeHTML = false) => {
         const attachments = 'img,video,audio,[data-attachment-id],[data-file-id],[data-testid*="attachment"],[data-testid*="file-preview"]';
-        const primary = node.matches?.(body) ? [node] : Array.from(node.querySelectorAll?.(body)||[]);
+        const isVisibleRoot = n => {
+          if (!n || (n.nodeType != null && n.nodeType !== 1)) return false;
+          if (n.closest?.('[hidden],[inert],[aria-hidden="true"]')) return false;
+          if (typeof n.getClientRects === 'function' && n.getClientRects().length === 0) return false;
+          const st = getComputedStyle(n);
+          return st?.display !== 'none' && st?.visibility !== 'hidden';
+        };
+        const rawPrimary = node.matches?.(bodySelector) ? [node] : Array.from(node.querySelectorAll?.(bodySelector)||[]);
+        const primary = rawPrimary.filter(isVisibleRoot);
         const roots = primary.length ? primary.filter(n=>!primary.some(p=>p!==n && p.contains(n))) : [node];
         const parts=[];
         let hasAttachment=false;
-        const visit = n => {
-          if(n.nodeType===3){parts.push(n.nodeValue||'');return;}
+        const listStack=[];
+        const rowCellStack=[];
+        let atListItemStart=false;
+        const blockTag='div,p,li,pre,blockquote,h1,h2,h3,h4,h5,h6,tr,section,article,hr,ul,ol';
+        const visit = (n, inPre, inPreContainer) => {
+          if(n.nodeType===3){
+            let value=n.nodeValue||'';
+            if(!inPre && preserveBreaks){
+              value=value.replace(/\s+/g,' ');
+              const tail=parts.length ? parts[parts.length-1] : '';
+              if(!tail || tail.endsWith('\n') || tail.endsWith('\t') || tail.endsWith(' ')) value=value.replace(/^ +/,'');
+              if(!value)return;
+            }
+            if(value) {
+              atListItemStart=false;
+              if(listStack.length) listStack[listStack.length-1].hasContent=true;
+            }
+            parts.push(value);
+            return;
+          }
           if(n.matches?.(attachments)){hasAttachment=true;return;}
-          if(n.matches?.(chrome))return;
-          if(n.nodeType===1 && getComputedStyle(n).display==='none')return;
+          if(n.matches?.(messageChrome))return;
+          const style=n.nodeType===1 ? getComputedStyle(n) : null;
+          if(style?.display==='none' || style?.visibility==='hidden')return;
+          if((inPreContainer && isCodeBlockHeader(n)) || (!inPreContainer && isSiblingCodeHeader(n)))return;
+          if(n.matches?.('.katex')){
+            const tex=n.querySelector?.('annotation[encoding="application/x-tex"]')?.textContent?.trim();
+            if(tex){
+              atListItemStart=false;
+              if(listStack.length) listStack[listStack.length-1].hasContent=true;
+              parts.push(tex);
+              return;
+            }
+          }
+          if(preserveBreaks && !inPre && n.matches?.('hr')){
+            if(parts.length && !parts[parts.length-1].endsWith('\n')) parts.push('\n');
+            parts.push('---\n');
+            atListItemStart=false;
+            return;
+          }
+          if(preserveBreaks && n.matches?.('br')){
+            atListItemStart=false;
+            if(listStack.length) listStack[listStack.length-1].hasContent=true;
+            parts.push('\n');
+            return;
+          }
+          const isPreEl=!!n.matches?.('pre');
+          const nextPreContainer=inPreContainer || isPreEl;
+          const nextPre=inPre || (isPreEl ? !n.querySelector?.('code') : (inPreContainer && !!n.matches?.('code'))) ||
+            !!n.matches?.('.whitespace-pre-wrap') ||
+            (!isPreEl && !inPreContainer && !!(style?.whiteSpace && style.whiteSpace.startsWith('pre')));
           if(n.childNodes) {
-            for(const child of n.childNodes)visit(child);
-            if(n.matches?.('div,p,li,br,pre,blockquote'))parts.push(' ');
-          } else if(n.textContent) parts.push(n.textContent);
+            const isRow=preserveBreaks && !inPre && !!n.matches?.('tr');
+            const isCell=preserveBreaks && !inPre && !!n.matches?.('td,th');
+            const isList=preserveBreaks && !inPre && !!n.matches?.('ul,ol');
+            const isListItem=preserveBreaks && !inPre && !!n.matches?.('li') && listStack.length>0;
+            const isBlock=preserveBreaks && !inPre && !!n.matches?.(blockTag);
+            if((isListItem || (isBlock && !atListItemStart)) && parts.length && !parts[parts.length-1].endsWith('\n')) parts.push('\n');
+            if(isRow) rowCellStack.push(0);
+            if(isCell) {
+              const depth=rowCellStack.length-1;
+              const count=depth>=0 ? rowCellStack[depth] : 0;
+              if(count>0) {
+                if(parts.length && !parts[parts.length-1].endsWith('\n') && !parts[parts.length-1].endsWith('\t')) {
+                  parts[parts.length-1]=parts[parts.length-1].replace(/ +$/,'');
+                }
+                parts.push('\t');
+                atListItemStart=false;
+              }
+              if(depth>=0) rowCellStack[depth]=count+1;
+            }
+            if(isList) {
+              const ordered=!!n.matches?.('ol');
+              const parsedStart=ordered ? parseInt(n.getAttribute?.('start'),10) : 1;
+              listStack.push({ordered,index:Number.isFinite(parsedStart) ? parsedStart : 1,hasContent:false});
+            }
+            let markerIndex=-1, prevIndex=1;
+            if(isListItem) {
+              const top=listStack[listStack.length-1];
+              prevIndex=top.index;
+              if(top.ordered) {
+                const rawVal=n.getAttribute?.('value');
+                if(rawVal!=null && rawVal!=='') {
+                  const parsedVal=parseInt(rawVal,10);
+                  if(Number.isFinite(parsedVal)) top.index=parsedVal;
+                }
+              }
+              const indent='  '.repeat(Math.max(0,listStack.length-1));
+              markerIndex=parts.length;
+              parts.push(indent+(top.ordered ? (top.index++)+'. ' : '- '));
+              top.hasContent=false;
+              atListItemStart=true;
+            }
+            const contentStart=parts.length;
+            for(const child of n.childNodes)visit(child,nextPre,nextPreContainer);
+            if(isRow) rowCellStack.pop();
+            if(isListItem) {
+              const top=listStack[listStack.length-1];
+              if(!top.hasContent) {
+                if(parts.length===markerIndex+1) {
+                  parts.pop();
+                  if(top.ordered) top.index=prevIndex;
+                } else if(parts[markerIndex+1]==='\n') {
+                  parts.splice(markerIndex,2);
+                  if(top.ordered) top.index=prevIndex;
+                }
+                atListItemStart=false;
+              }
+            }
+            if(isList) listStack.pop();
+            if(preserveBreaks) {
+              if(isBlock && parts.length>contentStart && !parts[parts.length-1].endsWith('\n')) {
+                parts.push('\n');
+                atListItemStart=false;
+              }
+            } else if(n.matches?.('div,p,li,br,pre,blockquote,td,th')) {
+              parts.push(' ');
+            }
+          } else if(n.textContent) {
+            atListItemStart=false;
+            if(listStack.length) listStack[listStack.length-1].hasContent=true;
+            parts.push(n.textContent);
+          }
         };
-        for(const root of roots)visit(root);
+        for(let i=0;i<roots.length;i++){
+          if(preserveBreaks && i>0 && parts.length && !parts[parts.length-1].endsWith('\n')) parts.push('\n\n');
+          visit(roots[i],false,false);
+        }
         hasAttachment=hasAttachment || !!node.querySelector?.(attachments);
-        const text=parts.join('').trim().replace(/\s+/g,' ');
+        const text=preserveBreaks
+          ? parts.join('').replace(/[ \t]+\n/g,'\n').replace(/\n{3,}/g,'\n\n').replace(/^\n+|\n+$/g,'').replace(/[ \t]+$/,'')
+          : parts.join('').trim().replace(/\s+/g,' ');
+        let html='';
+        if(includeHTML && text){
+          const pruneHidden = (live, copy) => {
+            const liveKids = live.childNodes || [], copyKids = copy.childNodes || [];
+            for (let i = Math.min(liveKids.length, copyKids.length) - 1; i >= 0; i--) {
+              const l = liveKids[i], c = copyKids[i];
+              if (l.nodeType !== 1 || c.nodeType !== 1) continue;
+              const st = getComputedStyle(l);
+              if (st?.display === 'none' || st?.visibility === 'hidden') {
+                c.remove();
+              } else if (l.matches?.('.katex')) {
+                const tex = l.querySelector?.('annotation[encoding="application/x-tex"]')?.textContent?.trim();
+                if (tex) c.textContent = tex;
+                else pruneHidden(l, c);
+              } else {
+                pruneHidden(l, c);
+              }
+            }
+          };
+          const htmlParts=[];
+          for(const root of roots){
+            if(typeof root.cloneNode!=='function')continue;
+            const clone=root.cloneNode(true);
+            if(root.matches?.('.katex')){
+              const tex=root.querySelector?.('annotation[encoding="application/x-tex"]')?.textContent?.trim();
+              if(tex) clone.textContent=tex;
+              else pruneHidden(root,clone);
+            } else {
+              pruneHidden(root,clone);
+            }
+            for(const el of Array.from(clone.querySelectorAll?.('div,header')||[])){
+              if(clone.contains(el) && isSiblingCodeHeader(el)) el.remove();
+            }
+            const pres=clone.matches?.('pre') ? [clone] : Array.from(clone.querySelectorAll?.('pre')||[]);
+            for(const pre of pres){
+              for(const el of Array.from(pre.querySelectorAll?.('div,header')||[])){
+                if(pre.contains(el) && isCodeBlockHeader(el)) el.remove();
+              }
+            }
+            clone.querySelectorAll?.(messageChrome).forEach(el=>el.remove());
+            const serialized=(clone.innerHTML||'').trim();
+            if(serialized) htmlParts.push(serialized);
+          }
+          const combined=htmlParts.join('\n');
+          if(combined.length>0 && trimUTF8(combined,1000000).length===combined.length) html=combined;
+        }
+        return {text,hasAttachment,html};
+      };
+      const sentMessagePreview = node => {
+        const {text,hasAttachment} = extractMessageContent(node, sentBodySelector, false);
         const chars=Array.from(text);
         return {preview:chars.slice(0,240).join('')+(chars.length>240?'…':''),hasAttachment};
       };
+      const activeResponseIndex = resolved => {
+        const {route,el,current,bounds,candidates}=resolved;
+        const clamp=y=>Math.max(bounds.min,Math.min(bounds.max,y));
+        const newest=candidates[candidates.length-1];
+        if (responseJump && responseJump.route===route && responseJump.el===el && sameResponse(responseJump.newest,newest)) {
+          const last=candidates.findIndex(item=>sameResponse(item,responseJump.target));
+          if (last>=0 && Math.abs(current-clamp(candidates[last].y))<=24) return last;
+        }
+        if (bounds.max-current<=24) return candidates.length-1;
+        for (let k=candidates.length-1;k>=0;k--) {
+          if (candidates[k].y<=current+24) return k;
+        }
+        return 0;
+      };
       const responseList = () => {
         const resolved=resolveResponses();
-        if (resolved.error) { responseListSnapshot=null; return {ticket:'',items:[]}; }
+        if (resolved.error) { responseListSnapshot=null; return {ticket:'',activeIndex:-1,items:[]}; }
         const {route,el,candidates}=resolved;
         const ticket=String(++responseListGeneration);
         // Only DOM identity and short plain-text previews, scoped to this page.
         responseListSnapshot={ticket,route,el,items:candidates};
-        return {ticket,items:candidates.map((item,index)=>{
+        return {ticket,activeIndex:activeResponseIndex(resolved),items:candidates.map((item,index)=>{
           return {index,...sentMessagePreview(item.node)};
         }).reverse()};
+      };
+      const responseText = (ticket,index) => {
+        const snapshot=responseListSnapshot;
+        if (!snapshot || snapshot.ticket!==ticket || snapshot.route!==composerRouteKey() ||
+            !Number.isInteger(index) || !snapshot.items[index]) return {status:'not-found'};
+        const target=snapshot.items[index];
+        let node=target.node;
+        if (!node || node.isConnected===false) {
+          const resolved=resolveResponses();
+          if (resolved.error || resolved.el!==snapshot.el) return {status:'not-found'};
+          node=resolved.candidates.find(item=>sameResponse(item,target))?.node || null;
+        }
+        if (!node) return {status:'not-found'};
+        const {text}=extractMessageContent(node, sentBodySelector, true);
+        if (!text) return {status:'empty'};
+        return {status:'ok',text:trimUTF8(text,1000000)};
+      };
+      const copyLatestResponse = () => {
+        const assistantOnly = node => node && !node.querySelector?.(userMessageSelector);
+        const anchors = [];
+        const seen = new Set();
+        for (const marker of document.querySelectorAll(assistantSelector)) {
+          if (marker.closest('[hidden],[inert],[aria-hidden="true"]') || marker.closest(userMessageSelector)) continue;
+          const unit = marker.closest('[data-content-search-unit-key$=":assistant"],[data-chatgpt-search-unit-key$=":assistant"]');
+          const modernTurn = marker.closest('[data-content-search-turn-key]') || marker.closest('[data-turn-key]');
+          const legacyTurn = marker.closest(wrapperSelector);
+          const semantic = marker.closest('[data-turn="assistant"],[data-message-role="assistant"],[data-message-author="assistant"]');
+          const role = marker.closest('[data-message-author-role="assistant"]');
+          const anchor = (assistantOnly(semantic) ? semantic : null) ||
+            (assistantOnly(modernTurn) ? modernTurn : null) ||
+            (assistantOnly(legacyTurn) ? legacyTurn : null) || unit || role ||
+            (marker.getAttribute?.('data-conversation-role') === 'assistant' ? marker.parentElement : marker);
+          if (!anchor || !assistantOnly(anchor) || seen.has(anchor) || !isVisibleMessage(anchor)) continue;
+          let nested = false;
+          for (let parent=anchor.parentElement; parent; parent=parent.parentElement) {
+            if (seen.has(parent)) { nested=true; break; }
+          }
+          if (nested) continue;
+          seen.add(anchor);
+          anchors.push({node:anchor,id:null});
+        }
+        const resolved = resolveTranscriptGroup(anchors);
+        if (resolved.error) return {status:'not-found'};
+        for (let i=resolved.candidates.length-1; i>=0; i--) {
+          const {text,html} = extractMessageContent(resolved.candidates[i].node, assistantBodySelector, true, true);
+          if (text) {
+            const trimmed = trimUTF8(text, 1000000);
+            return {status:'ok', text:trimmed, html:trimmed.length === text.length ? html : ''};
+          }
+        }
+        return {status:'not-found'};
       };
       const clearResponseList = ticket => {
         if (responseListSnapshot?.ticket===ticket) responseListSnapshot=null;
@@ -1262,6 +1536,8 @@ enum WebScripts {
         pasteText,
         previousResponse,
         responseList,
+        responseText,
+        copyLatestResponse,
         selectResponse,
         clearResponseList,
         pasteClipboard,
