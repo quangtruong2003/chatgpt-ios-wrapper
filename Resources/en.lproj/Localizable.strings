@@ -29,6 +29,8 @@
 "Downloaded file is no longer available." = "Downloaded file is no longer available.";
 "File downloaded, but could not be saved to Downloads. Open it to save a copy." = "File downloaded, but could not be saved to Downloads. Open it to save a copy.";
 "Cancel downloads" = "Cancel downloads";
+"Delete" = "Delete";
+"Could not delete file." = "Could not delete file.";
 
 "Opening image…" = "Opening image…";
 "Unable to preview this image." = "Unable to preview this image.";

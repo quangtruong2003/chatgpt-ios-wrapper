@@ -23,6 +23,11 @@ struct DownloadLibraryTest {
         let files = try DownloadLibrary.entries(in: folder)
         precondition(files.map(\.name) == ["Báo cáo.txt", "Archive.ipa"])
         precondition(files.map(\.size) == [2, 1])
+        precondition(files.map(\.symbolName) == ["doc.text", "archivebox"])
+        precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("Spec.pdf"), date: nil, size: 10).symbolName == "doc.richtext")
+        precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("Photo.png"), date: nil, size: 10).symbolName == "photo")
+        precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("Table.csv"), date: nil, size: 10).symbolName == "tablecells")
+        precondition(files[0] == files[0] && files[0] != files[1])
         precondition(DownloadLibrary.matching("  BAO CAO ", in: files).map(\.name) == ["Báo cáo.txt"],
                      "Search matches the accented filename regardless of its on-disk Unicode representation")
         precondition(DownloadLibrary.matching("ipa", in: files).map(\.name) == ["Archive.ipa"])

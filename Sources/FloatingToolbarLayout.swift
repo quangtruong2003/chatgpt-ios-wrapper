@@ -46,11 +46,37 @@ struct FloatingToolbarLayout {
         return (left + (right-left)*unit(x), top + (bottom-top)*unit(y))
     }
 
+    private static func rubberband(_ overshoot: Double, dimension: Double = 32, constant: Double = 0.35) -> Double {
+        guard overshoot != 0, dimension > 0 else { return 0 }
+        let sign = overshoot < 0 ? -1.0 : 1.0
+        let magnitude = abs(overshoot)
+        return sign * (magnitude * dimension * constant) / (dimension + constant * magnitude)
+    }
+
     func bounded(x: Double, y: Double) -> (x: Double, y: Double) {
         let (left,right) = limits(width,panelWidth,leadingInset:safeAreaLeft,trailingInset:safeAreaRight)
         let (top,bottom) = limits(height,panelHeight,leadingInset:safeAreaTop,trailingInset:safeAreaBottom)
         return (x.isFinite ? min(right,max(left,x)) : (left+right)/2,
                 y.isFinite ? min(bottom,max(top,y)) : (top+bottom)/2)
+    }
+
+    func rubberbanded(x: Double, y: Double) -> (x: Double, y: Double) {
+        let (left, right) = limits(width, panelWidth, leadingInset: safeAreaLeft, trailingInset: safeAreaRight)
+        let (top, bottom) = limits(height, panelHeight, leadingInset: safeAreaTop, trailingInset: safeAreaBottom)
+        let resolve = { (value: Double, low: Double, high: Double, span: Double) -> Double in
+            guard value.isFinite else { return (low + high) / 2 }
+            let adjusted: Double
+            if value < low {
+                adjusted = low + Self.rubberband(value - low)
+            } else if value > high {
+                adjusted = high + Self.rubberband(value - high)
+            } else {
+                adjusted = value
+            }
+            let half = min(max(0, span) / 2, 16.0)
+            return min(max(half, span - half), max(half, adjusted))
+        }
+        return (resolve(x, left, right, width), resolve(y, top, bottom, height))
     }
 
     func moved(x: Double, y: Double, dx: Double, dy: Double) -> (x: Double, y: Double) {
@@ -250,11 +276,6 @@ struct HoldZoomGesture {
 
     mutating func rebase(y: Double) {
         if y.isFinite { lastY = y }
-    }
-
-    static func shouldCancel(dx: Double, dy: Double, width: Double) -> Bool {
-        guard dx.isFinite, dy.isFinite, width.isFinite else { return false }
-        return abs(dx) > max(64, width * 0.23) && abs(dx) > abs(dy) * 1.4
     }
 }
 

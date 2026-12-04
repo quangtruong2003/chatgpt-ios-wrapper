@@ -29,6 +29,8 @@
 "Downloaded file is no longer available." = "Tệp đã tải không còn tồn tại.";
 "File downloaded, but could not be saved to Downloads. Open it to save a copy." = "Đã tải tệp nhưng không thể lưu vào Downloads. Hãy mở tệp để lưu bản sao.";
 "Cancel downloads" = "Hủy tải xuống";
+"Delete" = "Xóa";
+"Could not delete file." = "Không thể xóa tệp.";
 
 "Opening image…" = "Đang mở ảnh…";
 "Unable to preview this image." = "Không thể xem trước ảnh này.";

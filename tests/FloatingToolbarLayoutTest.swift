@@ -138,8 +138,16 @@ struct FloatingToolbarLayoutTest {
         var topZoom = HoldZoomGesture(panelCenterY: 30, height: 750, startY: 30)
         near(topZoom.update(y: 10, minimum: 0.5, maximum: 12), 0.5)
         near(topZoom.update(y: 30, minimum: 0.5, maximum: 12), 1)
-        precondition(!HoldZoomGesture.shouldCancel(dx: 20,dy: -300,width:390))
-        precondition(HoldZoomGesture.shouldCancel(dx: -180,dy: 10,width:390))
+        // Dragging inside bounds tracks 1:1; past bounds resists progressively and stays onscreen.
+        let insideDrag = full.rubberbanded(x: 200, y: 300)
+        near(insideDrag.x, 200); near(insideDrag.y, 300)
+        let rightEdge = full.position(x: 1, y: 0.5).x
+        let slightOvershoot = full.rubberbanded(x: rightEdge + 24, y: 300).x
+        let heavyOvershoot = full.rubberbanded(x: rightEdge + 400, y: 300).x
+        precondition(slightOvershoot > rightEdge && slightOvershoot < rightEdge + 24)
+        precondition(heavyOvershoot >= slightOvershoot && heavyOvershoot <= 390 - 16)
+        let nanRubber = full.rubberbanded(x: .nan, y: .infinity)
+        near(nanRubber.x, start.x); near(nanRubber.y, start.y)
         // Camera power policy is independent of hardware/SDK and safe to test.
         let normal = CameraPowerPolicy(lowPower: false, thermalLevel: 0)
         precondition(!normal.economicalResolution && normal.targetFrameRate == 30)

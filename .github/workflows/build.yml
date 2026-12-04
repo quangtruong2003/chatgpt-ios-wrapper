@@ -80,34 +80,42 @@ jobs:
           key: simulator-sdk-modules-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}
       - name: Test web interaction bridge
         run: node tests/download-bridge.test.cjs
-      - name: Test session persistence and download library
+      - name: Test native Swift unit suites
         run: |
           set -euo pipefail
           mkdir -p "$NATIVE_MODULE_CACHE"
+          # Warm the shared module cache once before parallel compilation.
           swiftc -module-cache-path "$NATIVE_MODULE_CACHE" Sources/ConversationSession.swift tests/ConversationSessionTest.swift -o "$RUNNER_TEMP/conversation-session-test"
           "$RUNNER_TEMP/conversation-session-test"
-          swiftc -module-cache-path "$NATIVE_MODULE_CACHE" Sources/DownloadLibrary.swift tests/DownloadLibraryTest.swift -o "$RUNNER_TEMP/download-library-test"
-          "$RUNNER_TEMP/download-library-test"
-      - name: Test native image validation
-        run: |
-          set -euo pipefail
-          swiftc -module-cache-path "$NATIVE_MODULE_CACHE" Sources/ImagePreviewFile.swift tests/ImagePreviewFileTest.swift -o "$RUNNER_TEMP/image-preview-test"
-          "$RUNNER_TEMP/image-preview-test"
-      - name: Test floating toolbar geometry
-        run: |
-          set -euo pipefail
-          swiftc -module-cache-path "$NATIVE_MODULE_CACHE" Sources/FloatingToolbarLayout.swift tests/FloatingToolbarLayoutTest.swift -o "$RUNNER_TEMP/toolbar-test"
-          "$RUNNER_TEMP/toolbar-test"
-      - name: Test native toolbar interaction lifecycle
-        run: |
-          set -euo pipefail
-          swiftc -module-cache-path "$NATIVE_MODULE_CACHE" Sources/ToolbarInteractionState.swift tests/ToolbarInteractionStateTest.swift -o "$RUNNER_TEMP/toolbar-interaction-test"
-          "$RUNNER_TEMP/toolbar-interaction-test"
-      - name: Test toolbar settings and update checker
-        run: |
-          set -euo pipefail
-          swiftc -module-cache-path "$NATIVE_MODULE_CACHE" Sources/ToolbarSettings.swift tests/ToolbarSettingsTest.swift -o "$RUNNER_TEMP/toolbar-settings-test"
-          "$RUNNER_TEMP/toolbar-settings-test"
+          pids=()
+          (
+            swiftc -module-cache-path "$NATIVE_MODULE_CACHE" Sources/DownloadLibrary.swift tests/DownloadLibraryTest.swift -o "$RUNNER_TEMP/download-library-test"
+            "$RUNNER_TEMP/download-library-test"
+          ) &
+          pids+=("$!")
+          (
+            swiftc -module-cache-path "$NATIVE_MODULE_CACHE" Sources/ImagePreviewFile.swift tests/ImagePreviewFileTest.swift -o "$RUNNER_TEMP/image-preview-test"
+            "$RUNNER_TEMP/image-preview-test"
+          ) &
+          pids+=("$!")
+          (
+            swiftc -module-cache-path "$NATIVE_MODULE_CACHE" Sources/FloatingToolbarLayout.swift tests/FloatingToolbarLayoutTest.swift -o "$RUNNER_TEMP/toolbar-test"
+            "$RUNNER_TEMP/toolbar-test"
+          ) &
+          pids+=("$!")
+          (
+            swiftc -module-cache-path "$NATIVE_MODULE_CACHE" Sources/ToolbarInteractionState.swift tests/ToolbarInteractionStateTest.swift -o "$RUNNER_TEMP/toolbar-interaction-test"
+            "$RUNNER_TEMP/toolbar-interaction-test"
+          ) &
+          pids+=("$!")
+          (
+            swiftc -module-cache-path "$NATIVE_MODULE_CACHE" Sources/ToolbarSettings.swift tests/ToolbarSettingsTest.swift -o "$RUNNER_TEMP/toolbar-settings-test"
+            "$RUNNER_TEMP/toolbar-settings-test"
+          ) &
+          pids+=("$!")
+          for pid in "${pids[@]}"; do
+            wait "$pid"
+          done
       - name: Test toolbar with real WebKit
         run: |
           set -euo pipefail
@@ -199,12 +207,6 @@ jobs:
           test -n "$(/usr/libexec/PlistBuddy -c 'Print :NSPhotoLibraryAddUsageDescription' "$app/Info.plist")"
           test "$(/usr/libexec/PlistBuddy -c 'Print :UIFileSharingEnabled' "$app/Info.plist")" = true
           test "$(/usr/libexec/PlistBuddy -c 'Print :LSSupportsOpeningDocumentsInPlace' "$app/Info.plist")" = true
-          mkdir -p "$app/en.lproj" "$app/vi.lproj"
-          cp -f Resources/PrivacyInfo.xcprivacy "$app/PrivacyInfo.xcprivacy"
-          cp -f Resources/en.lproj/Localizable.strings "$app/en.lproj/Localizable.strings"
-          cp -f Resources/en.lproj/InfoPlist.strings "$app/en.lproj/InfoPlist.strings"
-          cp -f Resources/vi.lproj/Localizable.strings "$app/vi.lproj/Localizable.strings"
-          cp -f Resources/vi.lproj/InfoPlist.strings "$app/vi.lproj/InfoPlist.strings"
           plutil -lint "$app/PrivacyInfo.xcprivacy"
           plutil -lint "$app/en.lproj/Localizable.strings" "$app/en.lproj/InfoPlist.strings"
           plutil -lint "$app/vi.lproj/Localizable.strings" "$app/vi.lproj/InfoPlist.strings"

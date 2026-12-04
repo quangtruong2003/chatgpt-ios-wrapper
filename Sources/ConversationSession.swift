@@ -58,7 +58,7 @@ final class ConversationSession {
     }
 
     func record(_ y: Double, for path: String, sampledAt: Double = 0) {
-        guard Self.isConversationPath(path), y.isFinite, y >= 0, y <= 10_000_000,
+        guard Self.isConversationPath(path), y.isFinite, abs(y) <= 10_000_000,
               sampledAt.isFinite, sampledAt >= 0 else { return }
         if let index = offsets.firstIndex(where: { $0.path == path }) {
             guard sampledAt >= offsets[index].sampledAt else { return }

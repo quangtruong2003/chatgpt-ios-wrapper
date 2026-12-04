@@ -29,27 +29,27 @@ struct ToolbarWebKitTest {
     static func main() throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        let swift = try String(contentsOfFile: "Sources/App.swift", encoding: .utf8)
-        guard let first = swift.range(of: "private static let pageScript = \"\"\"\n"),
-              let last = swift.range(of: "\n    \"\"\"", range: first.upperBound..<swift.endIndex) else {
+        let swift = try String(contentsOfFile: "Sources/WebScripts.swift", encoding: .utf8)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+        guard let first = swift.range(of: "static let page = #\"\"\"\n"),
+              let last = swift.range(of: "\n    \"\"\"#", range: first.upperBound..<swift.endIndex) else {
             throw Failure.assertion("Cannot locate production page script")
         }
         // The fixture is local, not a real account. Only relax the production origin
         // checks in this test copy; all composer logic remains the actual source.
         let script = String(swift[first.upperBound..<last.lowerBound])
-            .replacingOccurrences(of: "\\\\", with: "\\")
             .replacingOccurrences(of: "if (location.hostname !== 'chatgpt.com') return;", with: "")
             .replacingOccurrences(of: "const parts=path.split('/').filter(Boolean);", with: "if (path.endsWith('/two.html')) return true; const parts=path.split('/').filter(Boolean);")
             .replacingOccurrences(of: "if (location.protocol && location.protocol !== 'https:') return false;", with: "")
             .replacingOccurrences(of: "if (location.protocol && location.protocol !== 'https:') return 'page-changed';", with: "")
-        guard let visibilityStart = swift.range(of: "private static let composerVisibilityScript = \"\"\"\n"),
-              let visibilityEnd = swift.range(of: "\n    \"\"\"", range: visibilityStart.upperBound..<swift.endIndex) else {
+        guard let visibilityStart = swift.range(of: "static let composerVisibility = #\"\"\"\n"),
+              let visibilityEnd = swift.range(of: "\n    \"\"\"#", range: visibilityStart.upperBound..<swift.endIndex) else {
             throw Failure.assertion("Cannot locate production composer visibility script")
         }
         let visibilityScript = String(swift[visibilityStart.upperBound..<visibilityEnd.lowerBound])
             .replacingOccurrences(of: "if (location.hostname !== 'chatgpt.com') return;", with: "")
-        guard let geometryStart = swift.range(of: "private static let dockGeometryScript = \"\"\"\n"),
-              let geometryEnd = swift.range(of: "\n    \"\"\"", range: geometryStart.upperBound..<swift.endIndex) else {
+        guard let geometryStart = swift.range(of: "static let dockGeometry = #\"\"\"\n"),
+              let geometryEnd = swift.range(of: "\n    \"\"\"#", range: geometryStart.upperBound..<swift.endIndex) else {
             throw Failure.assertion("Cannot locate production dock geometry script")
         }
         let geometryScript = String(swift[geometryStart.upperBound..<geometryEnd.lowerBound])
@@ -236,17 +236,22 @@ struct ToolbarWebKitTest {
             document.querySelector('#upload-files').remove();
             const plus=document.createElement('button');
             plus.dataset.testid='composer-plus-btn';
-            plus.addEventListener('click',()=>setTimeout(()=>{
-                const field=document.createElement('input');
-                field.type='file'; field.id='upload-files'; field.multiple=true; field.hidden=true;
-                field.addEventListener('change',e=>window.delayedUpload=Array.from(e.target.files).map(f=>f.name+':'+f.size).join(','));
-                document.body.append(field);
-            },120));
+            plus.setAttribute('aria-expanded','false');
+            plus.addEventListener('click',()=>{
+                const next=plus.getAttribute('aria-expanded')==='true'?'false':'true';
+                plus.setAttribute('aria-expanded',next);
+                if(next==='true') setTimeout(()=>{
+                    const field=document.createElement('input');
+                    field.type='file'; field.id='upload-files'; field.multiple=true; field.hidden=true;
+                    field.addEventListener('change',e=>window.delayedUpload=Array.from(e.target.files).map(f=>f.name+':'+f.size).join(','));
+                    document.body.append(field);
+                },120);
+            });
             document.body.append(plus);
             return true;
             """)
         try require((try js(web,"return await window.__chatWrapper.pasteClipboard('',files);",arguments:["files":[["name":"late.pdf","mime":"application/pdf","base64":"AQID"]]]) as? String) == "ok","Delayed upload input is discovered")
-        try require((try js(web,"return window.delayedUpload;") as? String) == "late.pdf:3","Delayed input receives actual bytes")
+        try require((try js(web,"await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))); return window.delayedUpload==='late.pdf:3' && document.querySelector('[data-testid=\"composer-plus-btn\"]').getAttribute('aria-expanded')==='false';") as? Bool) == true,"Delayed input receives actual bytes and closes opened attachment menu")
         // New-chat SPA layout: stale hidden editor + a newly mounted composer.
         // The + control uses an ID instead of data-testid and replaces the
         // active editor while creating a portal file input.
@@ -342,6 +347,28 @@ struct ToolbarWebKitTest {
             bridge.restore('/a-different-chat', 20);
             return panel.scrollTop === 340 && bridge.position() === 340;
             """) as? Bool) == true, "Restore waits for the real scroller and applies only to its own route")
+        try require((try js(web, """
+            const bridge = window.__chatWrapper;
+            const panel = document.querySelector('main');
+            panel.innerHTML = '';
+            panel.setAttribute('data-app-action-timeline-scroll', '');
+            panel.style.display = 'flex';
+            panel.style.flexDirection = 'column-reverse';
+            panel.scrollTop = 0;
+            bridge.restore(location.pathname, -260);
+            if (bridge.position() !== null) return false;
+            const block = document.createElement('div');
+            block.style.cssText = 'flex:none;height:900px';
+            panel.append(block);
+            for (let attempt = 0; attempt < 15 && bridge.position() === null; attempt++) {
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+            const ok = Math.abs(panel.scrollTop + 260) <= 2 && Math.abs(bridge.position() + 260) <= 2;
+            panel.removeAttribute('data-app-action-timeline-scroll');
+            panel.style.display = '';
+            panel.style.flexDirection = '';
+            return ok;
+            """) as? Bool) == true, "Restore supports negative scrollTop on modern column-reverse timelines")
         try require((try js(web, """
             const bridge = window.__chatWrapper;
             const panel = document.querySelector('main');

@@ -14,6 +14,7 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private let output = AVCaptureVideoDataOutput()
     private let frames = DispatchQueue(label: "com.quangtruong.chatgptweb.camera-frames", qos: .userInteractive)
     private let encoding = DispatchQueue(label: "com.quangtruong.chatgptweb.camera-encode", qos: .userInitiated)
+    private var ciContext: CIContext?
     private let frameLock = NSLock()
     private var activeToken: UUID?
     private var acceptingFrames = false
@@ -490,12 +491,17 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         }
         logger.info("Frozen preview frame age=\(Int(age * 1000), privacy: .public) ms")
         encoding.async {
-            let result = autoreleasepool {
-                let context = CIContext(options: [.cacheIntermediates: false])
+            let result = autoreleasepool { () -> Data? in
+                let context = self.ciContext ?? CIContext(options: [.cacheIntermediates: false])
+                self.ciContext = context
                 return Self.prepareFrame(frame.buffer, context: context)
             }
             DispatchQueue.main.async { completion(result) }
         }
+    }
+
+    func releaseEncodingResources() {
+        encoding.async { self.ciContext = nil }
     }
 
     func stop(token: UUID? = nil) {
@@ -552,18 +558,16 @@ final class QuickCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         let scale = min(1, 2560 / max(extent.width, extent.height))
         let resized = scale < 1 ? normalized.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) : normalized
         let rect = CGRect(x: 0, y: 0, width: max(1, floor(resized.extent.width)), height: max(1, floor(resized.extent.height)))
+        let bounded = resized.cropped(to: rect)
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        guard let cgImage = context.createCGImage(resized, from: rect, format: .RGBA8, colorSpace: colorSpace) else { return nil }
+        let qualityKey = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+        for quality in [0.92, 0.84, 0.70] {
+            if let jpeg = context.jpegRepresentation(of: bounded, colorSpace: colorSpace, options: [qualityKey: quality]),
+               !jpeg.isEmpty, jpeg.count <= 8 * 1024 * 1024 {
+                return jpeg
+            }
+        }
+        guard let cgImage = context.createCGImage(bounded, from: rect, format: .RGBA8, colorSpace: colorSpace) else { return nil }
         return ImagePreviewFile.encodeJPEG(cgImage)
-    }
-
-    /// Decode with EXIF orientation applied, then re-encode without original
-    /// metadata. Bounded dimensions reduce transfer cost while retaining detail.
-    static func prepareJPEG(_ data: Data) -> Data? {
-        guard let normalized = ImagePreviewFile.normalizeForWebAttachment(data, maxOutputBytes: 8 * 1024 * 1024, maxDimension: 2560) else { return nil }
-        if normalized.type == .jpeg { return normalized.data }
-        guard let source = CGImageSourceCreateWithData(normalized.data as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
-        return ImagePreviewFile.encodeJPEG(image)
     }
 }

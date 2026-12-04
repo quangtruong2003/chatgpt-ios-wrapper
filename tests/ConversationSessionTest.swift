@@ -20,12 +20,22 @@ struct ConversationSessionTest {
         session.record(120, for: later.path)
         session.remember(home)
         session.record(.infinity, for: earlier.path)
-        session.record(-1, for: earlier.path)
+        session.record(-.infinity, for: earlier.path)
+        session.record(.nan, for: earlier.path)
+        session.record(20_000_000, for: earlier.path)
+        session.record(-20_000_000, for: earlier.path)
         let reopened = ConversationSession(defaults: defaults)
         precondition(reopened.lastRoute == home)
         precondition(reopened.offset(for: earlier.path) == 540)
         precondition(reopened.offset(for: later.path) == 120)
         precondition(reopened.offset(for: home.path) == nil)
+
+        // Modern reversed timelines use negative scrollTop above the bottom.
+        let modernPath = "/c/modern-reversed"
+        reopened.record(-1412, for: modernPath, sampledAt: 900)
+        precondition(ConversationSession(defaults: defaults).offset(for: modernPath) == -1412)
+        reopened.record(0, for: modernPath, sampledAt: 950)
+        precondition(ConversationSession(defaults: defaults).offset(for: modernPath) == 0)
 
         reopened.record(290, for: later.path, sampledAt: 1200)
         reopened.record(290, for: later.path, sampledAt: 1400)

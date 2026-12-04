@@ -1,10 +1,17 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const swift = fs.readFileSync('Sources/App.swift', 'utf8');
-const match = swift.match(/private static let pageScript = """\r?\n([\s\S]*?)\r?\n\s*"""/);
-assert.ok(match, 'injected script must exist');
-const source = match[1].replace(/\\\\/g, '\\');
+const swift = fs.readFileSync('Sources/WebScripts.swift', 'utf8');
+const extractScript = name => {
+  const m = swift.match(new RegExp(`static let ${name} = #"""\\r?\\n([\\s\\S]*?)\\r?\\n\\s*"""#`));
+  assert.ok(m, `injected script ${name} must exist`);
+  new vm.Script(m[1], { filename: `${name}.js` });
+  return m[1];
+};
+const source = extractScript('page');
+const dockGeometrySource = extractScript('dockGeometry');
+const composerVisibilitySource = extractScript('composerVisibility');
+assert.ok(composerVisibilitySource.includes('__nativeComposerVisibility'));
 const messages = [], forwarded = [], listeners = {};
 let clock = 10000;
 class MockHTMLElement {
@@ -73,7 +80,7 @@ const open = url => sandbox.window.open(url, '_blank');
 const tap = () => listeners.click.forEach(fn => fn({isTrusted:true}));
 // Deterministic viewport timing test against the production dock bridge.
 function checkComposerViewportCoalescing() {
-  const code=swift.match(/private static let dockGeometryScript = """\r?\n([\s\S]*?)\r?\n\s*"""/)[1].replace(/\\\\/g,'\\');
+  const code = dockGeometrySource;
   let now=0, id=0, scans=0, measureCount=0, mutationCallback, resizeCallback;
   const timers=new Map(), frames=new Map(), events={}, viewportEvents={}, reports=[];
   const viewport={width:390,height:680,scale:1,offsetTop:0,offsetLeft:0,
@@ -376,6 +383,31 @@ checkComposerViewportCoalescing();
   assert.equal(messages.at(-1).path,'/g/g-p/c/project-chat');
   assert.equal(messages.at(-1).y,80);
 
+  // Modern column-reverse conversations persist and restore negative scrollTop offsets.
+  sandbox.location.pathname='/c/reversed-chat';
+  sandbox.getComputedStyle=()=>({overflowY:'auto',flexDirection:'column-reverse'});
+  main.scrollHeight=400;
+  main.clientHeight=200;
+  main.scrollTop=-150;
+  emit('scroll',main);
+  clock+=500;
+  scrollTimers.shift().fn();
+  assert.equal(messages.at(-1).path,'/c/reversed-chat');
+  assert.equal(messages.at(-1).y,-150,'negative reversed scrollTop is sent to native');
+  sandbox.location.pathname='/c/reversed-restore';
+  main.scrollTop=0;
+  bridge.restore('/c/reversed-restore',300);
+  assert.equal(bridge.position(),0,'positive offset does not apply to a column-reverse scroller');
+  while(scrollTimers.length) scrollTimers.shift().fn();
+  bridge.restore('/c/reversed-restore',-620);
+  assert.equal(bridge.position(),null,'reversed restore waits until negative scroll extent grows');
+  main.scrollHeight=1000;
+  clock+=300;
+  scrollTimers.shift().fn();
+  assert.equal(main.scrollTop,-620,'reversed restore lands on negative scrollTop');
+  assert.equal(bridge.position(),-620);
+  sandbox.getComputedStyle=()=>({overflowY:'auto'});
+
   // Response navigation: separate panes, semantic turns and immediate jumps.
   const roleSelector='[data-message-author-role="user"]';
   const turnSelector='[data-turn="user"]';
@@ -497,6 +529,15 @@ checkComposerViewportCoalescing();
   assert.equal(messages.at(-1).type,'openURL');
   assert.equal(open('https://appleid.apple.com/'),null);
   assert.equal(messages.at(-1).type,'openURL');
+  // While on /auth or /login, any redirect/popup to Apple/Microsoft/Google SSO stays in WKWebView.
+  sandbox.location.pathname='/auth/login';
+  tap();
+  assert.equal(open('https://accounts.google.com/ServiceLogin?elo=1'),'original');
+  assert.equal(open('https://appleid.apple.com/sign-in'),'original');
+  assert.equal(open('https://login.live.com/ppsecure/post.srf'),'original');
+  assert.equal(open('https://www.google.com/search?q=swift'),null);
+  assert.equal(messages.at(-1).type,'openURL');
+  sandbox.location.pathname='/';
 
   // Data-URL conversation images should preview directly without issuing a network/CSP fetch.
   const fetchBeforeDataImage = fetchCalls;
@@ -570,6 +611,73 @@ checkComposerViewportCoalescing();
   assert.equal(inlineEditor.value, 'Original edit', 'focused inline editor receives paste');
   assert.equal(editor.value, 'Bottom draft', 'bottom composer draft remains untouched');
 
+  // Portal file upload opens +, attaches decoded bytes (via Uint8Array.fromBase64 and atob fallback), and auto-closes +.
+  {
+    let rafQueue = [];
+    sandbox.requestAnimationFrame = fn => rafQueue.push(fn);
+    sandbox.setTimeout = (fn) => { fn(); return 1; };
+    sandbox.atob = b64 => Buffer.from(b64, 'base64').toString('binary');
+    sandbox.File = class {
+      constructor(parts, name, opts) {
+        this.name = name;
+        this.type = opts?.type || '';
+        this.bytes = parts[0];
+        this.size = parts[0].byteLength;
+      }
+    };
+    sandbox.DataTransfer = class {
+      constructor() {
+        const list = [];
+        this.files = list;
+        this.items = { add: file => list.push(file) };
+      }
+    };
+    sandbox.Event = class { constructor(type, opts) { this.type = type; Object.assign(this, opts); } };
+    let menuExpanded = 'false', mountedInput = null, attachedFiles = [];
+    const plusBtn = {
+      isConnected: true, disabled: false,
+      closest: () => null, getClientRects: () => [{ width: 32, height: 32 }],
+      getAttribute: k => k === 'aria-expanded' ? menuExpanded : null,
+      click() {
+        menuExpanded = menuExpanded === 'true' ? 'false' : 'true';
+        if (menuExpanded === 'true' && !mountedInput) {
+          mountedInput = {
+            id: 'upload-files', multiple: true, accept: '', disabled: false, isConnected: true,
+            hasAttribute: () => false, closest: () => null, parentElement: null, files: [],
+            dispatchEvent(e) { if (e.type === 'change') attachedFiles = Array.from(this.files); return true; }
+          };
+        }
+      }
+    };
+    composer.querySelectorAll = sel => {
+      if (sel.includes('composer-plus-btn')) return [plusBtn];
+      return [];
+    };
+    editor.parentElement = composer;
+    sandbox.document.activeElement = editor;
+    sandbox.document.querySelectorAll = sel => {
+      if (sel.includes('#prompt-textarea')) return [editor];
+      if (sel === 'input[type="file"]') return mountedInput ? [mountedInput] : [];
+      if (sel.includes('composer-plus-btn')) return [plusBtn];
+      return [];
+    };
+    // 1) Test native Uint8Array.fromBase64 path + auto-closing opened + menu.
+    sandbox.Uint8Array = Object.assign(function(...a) { return new Uint8Array(...a); }, {
+      fromBase64: b64 => new Uint8Array(Buffer.from(b64, 'base64'))
+    });
+    assert.equal(await bridge.pasteClipboard('', [{ name: 'doc.pdf', mime: 'application/pdf', base64: 'AQIDBA==' }]), 'ok');
+    assert.equal(attachedFiles.length, 1);
+    assert.deepEqual(Array.from(attachedFiles[0].bytes), [1, 2, 3, 4]);
+    assert.equal(menuExpanded, 'true', 'menu close is deferred past synchronous change handler');
+    while (rafQueue.length) rafQueue.shift()();
+    assert.equal(menuExpanded, 'false', 'opened attachment menu closes on next frame');
+    // 2) Test chunked atob fallback when Uint8Array.fromBase64 is unavailable.
+    sandbox.Uint8Array = Uint8Array;
+    delete sandbox.Uint8Array.fromBase64;
+    assert.equal(await bridge.pasteClipboard('', [{ name: 'note.bin', mime: 'application/octet-stream', base64: 'BwgJ' }]), 'ok');
+    assert.deepEqual(Array.from(attachedFiles[0].bytes), [7, 8, 9]);
+  }
+
   // Verify 100% zero-waste localization parity across Swift sources and .strings bundles.
   const parseStrings = filePath => {
     const raw = fs.readFileSync(filePath, 'utf8');
@@ -595,6 +703,9 @@ checkComposerViewportCoalescing();
   }
   const projectYml = fs.readFileSync('project.yml', 'utf8');
   assert.ok(projectYml.includes('INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription'), 'project.yml must declare NSPhotoLibraryAddUsageDescription');
+  assert.ok(/knownRegions:\s*\r?\n\s*-\s*en\s*\r?\n\s*-\s*vi/.test(projectYml), 'project.yml must declare en and vi knownRegions');
+  assert.ok(/sources:\s*(?:\r?\n\s*-\s*[^\r\n]+)*\r?\n\s*-\s*Resources\b/.test(projectYml), 'project.yml must include Resources under sources');
+  assert.ok(!/^\s*resources:/m.test(projectYml), 'project.yml must not use invalid top-level target resources key');
 
   const referencedKeys = new Set(['Image', 'File', 'Link', 'Text']);
   for (const file of fs.readdirSync('Sources').filter(f => f.endsWith('.swift'))) {

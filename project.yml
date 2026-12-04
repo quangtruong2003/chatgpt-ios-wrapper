@@ -2,6 +2,9 @@ name: ChatGPTNativeWrapper
 options:
   deploymentTarget:
     iOS: "16.0"
+  knownRegions:
+    - en
+    - vi
 targets:
   ChatGPTNativeWrapper:
     type: application
@@ -9,17 +12,12 @@ targets:
     sources:
       - Sources
       - Assets.xcassets
+      - Resources
     info:
       path: Config/Info.plist
       properties:
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
-    resources:
-      - path: Resources/PrivacyInfo.xcprivacy
-      - path: Resources/en.lproj/Localizable.strings
-      - path: Resources/en.lproj/InfoPlist.strings
-      - path: Resources/vi.lproj/Localizable.strings
-      - path: Resources/vi.lproj/InfoPlist.strings
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.quangtruong.chatgptweb
@@ -35,8 +33,8 @@ targets:
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED: NO
-        MARKETING_VERSION: "1.10.11"
-        CURRENT_PROJECT_VERSION: "43"
+        MARKETING_VERSION: "1.11.0"
+        CURRENT_PROJECT_VERSION: "44"
 
   ToolbarUITests:
     type: bundle.ui-testing

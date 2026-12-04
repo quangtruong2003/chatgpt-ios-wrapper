@@ -1,13 +1,31 @@
 import Foundation
+import UniformTypeIdentifiers
 
 enum DownloadLibrary {
-    struct Entry: Identifiable {
+    struct Entry: Identifiable, Equatable {
         let url: URL
         let date: Date?
         let size: Int?
 
         var id: URL { url }
         var name: String { url.lastPathComponent }
+
+        var symbolName: String {
+            let ext = url.pathExtension.lowercased()
+            if ["ipa", "apk", "zip", "rar", "7z", "tar", "gz", "xz", "dmg", "pkg", "deb"].contains(ext) {
+                return "archivebox"
+            }
+            guard let type = UTType(filenameExtension: ext) else { return "doc" }
+            if type.conforms(to: .image) { return "photo" }
+            if type.conforms(to: .pdf) { return "doc.richtext" }
+            if type.conforms(to: .spreadsheet) || ext == "csv" || ext == "tsv" { return "tablecells" }
+            if type.conforms(to: .audio) { return "waveform" }
+            if type.conforms(to: .movie) || type.conforms(to: .video) { return "film" }
+            if type.conforms(to: .sourceCode) || type.conforms(to: .json) || type.conforms(to: .plainText) {
+                return "doc.text"
+            }
+            return "doc"
+        }
     }
 
     static func entries(in folder: URL) throws -> [Entry] {

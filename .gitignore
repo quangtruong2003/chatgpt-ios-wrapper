@@ -4,3 +4,6 @@ dist/
 *.xcodeproj/
 Assets.xcassets/AppIcon.appiconset/AppIcon.png
 ui-test-build/
+.ci-cache/
+__pycache__/
+*.pyc

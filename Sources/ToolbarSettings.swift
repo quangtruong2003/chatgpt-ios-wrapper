@@ -121,6 +121,8 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
             return NSLocalizedString("Tap to paste all; hold and slide to select; use actions to choose one item", comment: "")
         case .camera:
             return NSLocalizedString("Hold to preview; release to attach photo; use actions for camera controls", comment: "")
+        case .previousResponse:
+            return NSLocalizedString("Hold to choose a sent message", comment: "")
         default:
             return localizedSubtitle
         }
@@ -352,12 +354,15 @@ enum AppUpdateChecker {
         return (numbers, prerelease)
     }
 
+    private static let repositoryReleasePrefix = "/quangtruong2003/chatgpt-ios-wrapper/releases"
+
     private static func validatedReleasePageURL(_ raw: String) -> URL? {
         guard let url = URL(string: raw),
               url.scheme?.lowercased() == "https",
               url.user == nil, url.password == nil,
               let host = url.host?.lowercased(),
-              host == "github.com" else { return nil }
+              host == "github.com",
+              url.path.lowercased().hasPrefix(repositoryReleasePrefix) else { return nil }
         return url
     }
 
@@ -365,11 +370,16 @@ enum AppUpdateChecker {
         guard let url = URL(string: raw),
               url.scheme?.lowercased() == "https",
               url.user == nil, url.password == nil,
-              let host = url.host?.lowercased(),
-              host == "github.com" || host == "objects.githubusercontent.com" || host == "release-assets.githubusercontent.com" else {
+              let host = url.host?.lowercased() else {
             return nil
         }
-        return url
+        if host == "github.com" {
+            return url.path.lowercased().hasPrefix(repositoryReleasePrefix + "/download/") ? url : nil
+        }
+        if host == "objects.githubusercontent.com" || host == "release-assets.githubusercontent.com" {
+            return url
+        }
+        return nil
     }
 
     static func parseLatestRelease(data: Data, currentVersion: String) throws -> UpdateCheckOutcome {
@@ -386,6 +396,9 @@ enum AppUpdateChecker {
         let latest = normalizedVersion(release.tagName)
         let current = normalizedVersion(currentVersion)
         guard parseVersion(latest) != nil else { throw ParseError.invalidResponse }
+        if release.prerelease == true {
+            return .upToDate(currentVersion: current, latestVersion: latest)
+        }
         guard isVersion(latest, newerThan: current) else {
             return .upToDate(currentVersion: current, latestVersion: latest)
         }

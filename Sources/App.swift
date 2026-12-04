@@ -114,6 +114,19 @@ struct BrowserScreen: View {
         }
     }
 
+    private var bannerTransition: AnyTransition {
+        reduceMotion
+            ? .opacity
+            : .asymmetric(
+                insertion: .move(edge: .top).combined(with: .opacity),
+                removal: .move(edge: .top).combined(with: .opacity)
+            )
+    }
+
+    private var bannerAnimation: Animation {
+        reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.30, dampingFraction: 0.92)
+    }
+
     var body: some View {
         ZStack {
             Color(white: 0.06).ignoresSafeArea()
@@ -145,8 +158,10 @@ struct BrowserScreen: View {
                 .padding(28)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(white: 0.06))
+                .transition(.opacity)
             }
         }
+        .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.18), value: status.failure != nil)
         .overlay(alignment: .top) {
             if status.progress != nil || status.isOffline || status.imageLoading ||
                 status.downloadCount > 0 || status.download != nil || status.notice != nil {
@@ -174,9 +189,10 @@ struct BrowserScreen: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(.ultraThinMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.26), radius: 10, y: 4)
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
-                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    .transition(bannerTransition)
                 }
                 if let notice = status.notice {
                     HStack(spacing: 10) {
@@ -199,9 +215,18 @@ struct BrowserScreen: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
-                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    .gesture(
+                        DragGesture(minimumDistance: 12)
+                            .onEnded { value in
+                                if value.translation.height < -14 && abs(value.translation.height) > abs(value.translation.width) {
+                                    browser.dismissNotice()
+                                }
+                            }
+                    )
+                    .transition(bannerTransition)
                 }
                 if status.imageLoading {
                     HStack(spacing: 8) {
@@ -210,8 +235,10 @@ struct BrowserScreen: View {
                     }
                     .padding(12)
                     .background(.regularMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.24), radius: 10, y: 4)
                     .padding(.top, 6)
                     .allowsHitTesting(false)
+                    .transition(bannerTransition)
                 }
                 if status.downloadCount > 0 {
                     HStack(spacing: 10) {
@@ -240,8 +267,10 @@ struct BrowserScreen: View {
                     }
                     .padding(12)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
+                    .transition(bannerTransition)
                 }
                 if let file = status.download {
                     HStack(spacing: 10) {
@@ -279,12 +308,25 @@ struct BrowserScreen: View {
                     }
                     .padding(12)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
+                    .gesture(
+                        DragGesture(minimumDistance: 12)
+                            .onEnded { value in
+                                if value.translation.height < -14 && abs(value.translation.height) > abs(value.translation.width) {
+                                    status.download = nil
+                                }
+                            }
+                    )
+                    .transition(bannerTransition)
                 }
             }
-            .animation(.easeInOut(duration: reduceMotion ? 0.12 : 0.2), value: status.isOffline)
-            .animation(.easeInOut(duration: reduceMotion ? 0.12 : 0.2), value: status.notice)
+            .animation(bannerAnimation, value: status.isOffline)
+            .animation(bannerAnimation, value: status.notice)
+            .animation(bannerAnimation, value: status.imageLoading)
+            .animation(bannerAnimation, value: status.downloadCount > 0)
+            .animation(bannerAnimation, value: status.download?.id)
             .animation(.linear(duration: 0.12), value: status.progress)
             .allowsHitTesting(status.isOffline || status.download != nil || status.canCancelDownloads || status.notice != nil)
             }
@@ -395,169 +437,12 @@ struct WebContainer: UIViewRepresentable {
     }
 }
 
-private struct ResponseListEntry {
-    let index: Int
-    let preview: String
-    let hasAttachment: Bool
-}
-
-@MainActor
-private final class SentMessageCell: UITableViewCell {
-    private let numberLabel = UILabel()
-    private let previewLabel = UILabel()
-    private let attachmentIcon = UIImageView(image: UIImage(systemName: "paperclip"))
-
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        numberLabel.textColor = .secondaryLabel
-        numberLabel.textAlignment = .center
-        numberLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        previewLabel.font = .preferredFont(forTextStyle: .body)
-        previewLabel.adjustsFontForContentSizeCategory = true
-        previewLabel.textColor = .label
-        previewLabel.numberOfLines = 2
-        previewLabel.lineBreakMode = .byTruncatingTail
-        attachmentIcon.tintColor = .secondaryLabel
-        attachmentIcon.contentMode = .scaleAspectFit
-        attachmentIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .footnote)
-        attachmentIcon.setContentHuggingPriority(.required, for: .horizontal)
-        let stack = UIStackView(arrangedSubviews: [numberLabel, previewLabel, attachmentIcon])
-        stack.axis = .horizontal
-        stack.alignment = .firstBaseline
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(stack)
-        NSLayoutConstraint.activate([
-            numberLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 24),
-            stack.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
-            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12),
-            contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 48)
-        ])
-        separatorInset = UIEdgeInsets(top: 0, left: 52, bottom: 0, right: 16)
-        numberLabel.isAccessibilityElement = false
-        attachmentIcon.isAccessibilityElement = false
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    func configure(_ entry: ResponseListEntry) {
-        numberLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
-            for: .monospacedDigitSystemFont(ofSize: 13, weight: .regular))
-        numberLabel.text = String(entry.index + 1)
-        previewLabel.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
-        previewLabel.text = entry.preview.isEmpty
-            ? (entry.hasAttachment ? NSLocalizedString("Message with attachments", comment: "") : NSLocalizedString("Sent message", comment: ""))
-            : entry.preview
-        attachmentIcon.isHidden = !entry.hasAttachment
-        accessibilityIdentifier = "responses.item.\(entry.index)"
-        accessibilityHint = NSLocalizedString("Jump to sent message", comment: "")
-    }
-}
-
-@MainActor
-private final class ResponseListController: UITableViewController, UISearchResultsUpdating {
-    private let entries: [ResponseListEntry]
-    private var visibleEntries: [ResponseListEntry]
-    private let choose: (Int) -> Void
-    private var selected = false
-    private let clear: () -> Void
-
-    init(entries: [ResponseListEntry], choose: @escaping (Int) -> Void, clear: @escaping () -> Void) {
-        self.entries = entries
-        self.visibleEntries = entries
-        self.choose = choose
-        self.clear = clear
-        super.init(style: .plain)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        title = NSLocalizedString("Sent messages", comment: "")
-        tableView.accessibilityIdentifier = "responses.list"
-        tableView.rowHeight = UITableView.automaticDimension
-        navigationItem.largeTitleDisplayMode = .never
-        tableView.backgroundColor = .systemBackground
-        tableView.estimatedRowHeight = 64
-        tableView.sectionHeaderTopPadding = 0
-        tableView.keyboardDismissMode = .onDrag
-        tableView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
-        tableView.register(SentMessageCell.self, forCellReuseIdentifier: "sentMessage")
-        if entries.count >= 8 {
-            let search = UISearchController(searchResultsController: nil)
-            search.searchResultsUpdater = self
-            search.obscuresBackgroundDuringPresentation = false
-            search.searchBar.placeholder = NSLocalizedString("Search sent messages", comment: "")
-            navigationItem.searchController = search
-            navigationItem.hidesSearchBarWhenScrolling = false
-            definesPresentationContext = true
-        }
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
-            systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
-    }
-
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        if !selected && (isBeingDismissed || navigationController?.isBeingDismissed == true || view.window == nil) {
-            clear()
-        }
-    }
-
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        visibleEntries.count
-    }
-
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "sentMessage", for: indexPath)
-        (cell as? SentMessageCell)?.configure(visibleEntries[indexPath.row])
-        return cell
-    }
-
-    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        visibleEntries.isEmpty ? nil : NSLocalizedString("Newest first", comment: "")
-    }
-
-    func updateSearchResults(for searchController: UISearchController) {
-        let query = (searchController.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        visibleEntries = query.isEmpty ? entries : entries.filter {
-            $0.preview.localizedStandardContains(query) || String($0.index + 1) == query
-        }
-        tableView.reloadData()
-        if visibleEntries.isEmpty {
-            let label = UILabel()
-            label.text = NSLocalizedString("No matching messages", comment: "")
-            label.textColor = .secondaryLabel
-            label.font = .preferredFont(forTextStyle: .body)
-            label.textAlignment = .center
-            tableView.backgroundView = label
-        } else {
-            tableView.backgroundView = nil
-        }
-    }
-
-    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        guard !selected, visibleEntries.indices.contains(indexPath.row) else { return }
-        selected = true
-        let index = visibleEntries[indexPath.row].index
-        let action = choose
-        action(index)
-        if let presenter = navigationController?.presentingViewController {
-            presenter.dismiss(animated: true)
-        } else {
-            dismiss(animated: true)
-        }
-    }
-}
-
 @MainActor
 final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
     let webView: WKWebView
     let status = BrowserStatus()
     private let toolbarSettingsStore = ToolbarSettingsPersistence()
-    private let home = URL(string: "https://chatgpt.com/")!
+    let home = URL(string: "https://chatgpt.com/")!
     private let temporaryChatHome = URL(string: "https://chatgpt.com/?temporary-chat=true")!
     private let session = ConversationSession(defaults: .standard)
     private let scriptBridge = WeakScriptMessageHandler()
@@ -572,7 +457,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private let networkMonitor = NWPathMonitor()
     private let networkQueue = DispatchQueue(label: "com.quangtruong.chatgptweb.network")
     private var reconnectPending = false
-    private var started = false
+    var started = false
     private var terminated = false
     private var restoring: URL?
     private var navigationRevision = 0
@@ -582,8 +467,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var backObservation: NSKeyValueObservation?
     private var forwardObservation: NSKeyValueObservation?
     #if DEBUG
-    private var navigationFixtureDirectory: URL?
-    private var downloadsFixtureDirectory: URL?
+    var navigationFixtureDirectory: URL?
+    var downloadsFixtureDirectory: URL?
     #endif
     private var progressTask: DispatchWorkItem?
     private var activeNavigation: WKNavigation?
@@ -662,11 +547,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         config.allowsPictureInPictureMediaPlayback = true
         config.userContentController.add(scriptBridge, name: "chatWrapper")
         config.userContentController.addUserScript(WKUserScript(
-            source: Self.pageScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            source: WebScripts.page, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.addUserScript(WKUserScript(
-            source: Self.composerVisibilityScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            source: WebScripts.composerVisibility, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.addUserScript(WKUserScript(
-            source: Self.dockGeometryScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            source: WebScripts.dockGeometry, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         var initialSettings = toolbarSettingsStore.load()
@@ -789,8 +674,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             guard let raw = body["url"] as? String, raw.utf8.count <= 16_384,
                   let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
                   url.host != nil, url.user == nil, url.password == nil,
-                  !Self.internalURL(url), !Self.oauthNavigationURL(url, from: webView.url) else { return }
-            if Self.directDownloadURL(url) {
+                  !Self.internalURL(url) else { return }
+            if Self.oauthNavigationURL(url, from: webView.url) {
+                webView.load(URLRequest(url: url))
+            } else if Self.directDownloadURL(url) {
                 startFileDownload(URLRequest(url: url))
             } else {
                 openExternal(url)
@@ -1889,6 +1776,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             catch {
                 guard self.pasteToken == pasteToken, !Task.isCancelled else { return }
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
+                self.showNotice("Unable to paste into the message field.", kind: .error)
             }
         }
     }
@@ -2028,319 +1916,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         cameraIdleReleaseTask = nil
         guard cameraToken == nil else { return }
         toolbarSurface?.releaseCameraPreviewCache()
+        quickCamera?.releaseEncodingResources()
         quickCamera?.stop()
         quickCamera = nil
-    }
-
-    #if DEBUG
-    private nonisolated static func fixtureDataProvider(name: String, typeIdentifier: String, data: Data) -> NSItemProvider {
-        let provider = NSItemProvider()
-        provider.suggestedName = name
-        provider.registerDataRepresentation(forTypeIdentifier: typeIdentifier, visibility: .all) { completion in
-            completion(data, nil)
-            return nil
-        }
-        return provider
-    }
-    #endif
-
-    func loadToolbarUITestFixture() {
-        #if DEBUG
-        guard !started else { return }
-        started = true
-        if ProcessInfo.processInfo.arguments.contains("--nonchat-scroll-ui-test") {
-            // Model a non-chat SPA route with a non-scrolling root and an
-            // independently scrolling page/dialog, as used by app directories.
-            let fixture = """
-            <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-            <style>
-            html,body{height:100%;margin:0;overflow:hidden;font:18px -apple-system;background:white;color:black}
-            header{position:absolute;top:0;left:0;right:0;height:86px;text-align:center}
-            button{font:16px -apple-system;padding:8px}
-            main{position:absolute;inset:86px 0 0;overflow-y:auto;overscroll-behavior:contain}
-            .item{height:110px;padding:12px;border-bottom:1px solid #ddd;box-sizing:border-box}
-            #dialog{position:absolute;inset:86px 0 0;background:white;overflow-y:auto;overscroll-behavior:contain;z-index:2}
-            </style></head><body>
-            <header><div id="status">Directory at top</div><button id="open">Open settings</button></header>
-            <main id="directory"></main>
-            <div id="dialog" role="dialog" aria-label="Settings" hidden></div>
-            <script>
-            const directory=document.getElementById('directory'),dialog=document.getElementById('dialog'),status=document.getElementById('status');
-            for(let i=0;i<24;i++){
-              for(const panel of [directory,dialog]){
-                const row=document.createElement('div');row.className='item';row.textContent=(panel===directory?'App ':'Setting ')+(i+1);panel.append(row);
-              }
-            }
-            directory.addEventListener('scroll',()=>{status.textContent=directory.scrollTop>80?'Directory scrolled':'Directory at top'},{passive:true});
-            dialog.addEventListener('scroll',()=>{status.textContent=dialog.scrollTop>80?'Settings scrolled':'Settings at top'},{passive:true});
-            document.getElementById('open').onclick=()=>{directory.hidden=true;dialog.hidden=false;status.textContent='Settings at top'};
-            </script></body></html>
-            """
-            webView.loadHTMLString(fixture, baseURL: URL(string: "https://chatgpt.com/apps")!)
-            return
-        }
-        if ProcessInfo.processInfo.arguments.contains("--response-navigation-ui-test") {
-            let modern = ProcessInfo.processInfo.arguments.contains("--response-navigation-modern")
-            let turns = modern ? """
-            <div class="timeline-content">
-            <div style="height:80px"></div>
-            <div class="turn" data-turn-key="q1"><div data-content-search-unit-key="q1:0:user">Question one</div></div>
-            <div class="turn" data-turn-key="a1"><div data-content-search-turn-key="a1"><div data-content-search-unit-key="a1:0:assistant"><h4 data-conversation-role="assistant" class="sr">ChatGPT said</h4>First response</div></div></div>
-            <div class="turn" data-turn-key="q2"><h4 data-message-attribution class="sr">You said:</h4><div data-chatgpt-search-unit-key="q2:0:user"><div data-user-message-bubble>Question two</div></div><div data-testid="processing-duration">Processed in 7m 2s</div></div>
-            <div class="turn" data-turn-key="a2"><div data-chatgpt-search-unit-key="a2:0:assistant">Second response</div><div data-chatgpt-search-unit-key="a2:1:assistant">Second response continuation</div></div>
-            <div class="turn" data-turn-key="q3"><div data-user-message-bubble="true">Question three</div></div>
-            <div class="turn" data-turn-key="a3"><h4 data-conversation-role="assistant" class="sr">ChatGPT said</h4><div data-chatgpt-search-message-ids="a3">Third response</div></div>
-            <div style="height:200px"></div></div>
-            """ : """
-            <div style="height:80px"></div>
-            <article data-turn="user" data-turn-id="q1">Question one</article>
-            <article data-turn="assistant" data-turn-id="a1"><div data-message-author-role="assistant">First response</div></article>
-            <article data-turn="user" data-turn-id="q2"><h4 data-message-attribution class="sr">You said:</h4><div data-user-message-bubble>Question two</div><button>Copy</button></article>
-            <article data-testid="conversation-turn-4" data-turn-id="a2"><div data-message-author-role="assistant">Second response</div><div data-message-author-role="assistant">Second response continuation</div></article>
-            <article data-turn="user" data-turn-id="q3">Question three</article>
-            <article data-turn="assistant" data-turn-id="a3">Third response</article>
-            <div style="height:200px"></div>
-            """
-            let fixture = """
-            <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-            <style>
-            html,body{margin:0;height:100%;overflow:hidden;font:18px -apple-system}
-            #status{position:fixed;top:0;left:0;right:0;height:44px;line-height:44px;background:white;color:black;z-index:5;text-align:center}
-            #transcript{position:absolute;inset:44px 0 0;overflow-y:auto;scroll-behavior:smooth;scroll-padding-top:12px}
-            article,.turn{height:850px;padding:0 16px;box-sizing:border-box}
-            .timeline-content{flex:none;width:100%}
-            .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-            </style></head><body>
-            <div id="status">Preparing response fixture</div>
-            <main hidden><div data-message-author-role="user">Hidden prompt</div></main>
-            <main><div id="transcript">
-            \(turns)
-            </div></main>
-            <script>
-            const panel=document.getElementById('transcript');
-            const modern=\(modern ? "true" : "false");
-            if(modern){
-              panel.setAttribute('data-app-action-timeline-scroll','');
-              panel.style.display='flex';
-              panel.style.flexDirection='column-reverse';
-            }
-            const report=()=>{
-              let status=(modern ? Math.abs(panel.scrollTop)<=3 : panel.scrollHeight-panel.clientHeight-panel.scrollTop<=3)?'At bottom':'Between messages';
-              for (const [id,name] of [['q1','First sent message start'],['q2','Second sent message start'],['q3','Third sent message start']]){
-                const node=document.querySelector('[data-turn-id="'+id+'"],[data-turn-key="'+id+'"]');
-                if(Math.abs(node.getBoundingClientRect().top-panel.getBoundingClientRect().top-12)<=3) status=name;
-              }
-              document.getElementById('status').textContent=status;
-            };
-            panel.addEventListener('scroll',report,{passive:true});
-            window.addEventListener('load',()=>requestAnimationFrame(()=>{
-              panel.scrollTo({top:modern?0:panel.scrollHeight,behavior:'instant'});report()
-            }));
-            </script></body></html>
-            """
-            webView.loadHTMLString(fixture, baseURL: home)
-            return
-        }
-        if ProcessInfo.processInfo.arguments.contains("--downloads-ui-test") {
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("downloads-fixture-\(UUID())", isDirectory: true)
-            do {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                try Data("Report".utf8).write(to: folder.appendingPathComponent("Report.txt"))
-                try Data([0, 1, 2]).write(to: folder.appendingPathComponent("Archive.ipa"))
-                downloadsFixtureDirectory = folder
-            } catch {
-                webView.loadHTMLString("<p>Downloads fixture failed</p>", baseURL: home)
-                return
-            }
-        }
-        if ProcessInfo.processInfo.arguments.contains("--navigation-ui-test") {
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("navigation-fixture-\(UUID().uuidString)", isDirectory: true)
-            do {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                let one = folder.appendingPathComponent("one.html")
-                let two = folder.appendingPathComponent("two.html")
-                let first = """
-                <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-                <body style="font:20px -apple-system;padding:16px">
-                <p>Page one</p><button onclick="location.href='two.html'">Open page two</button>
-                </body></html>
-                """
-                let second = """
-                <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-                <body style="font:20px -apple-system;padding:16px"><p>Page two</p></body></html>
-                """
-                try first.write(to: one, atomically: true, encoding: .utf8)
-                try second.write(to: two, atomically: true, encoding: .utf8)
-                navigationFixtureDirectory = folder
-                webView.loadFileURL(one, allowingReadAccessTo: folder)
-            } catch {
-                webView.loadHTMLString("<p>Navigation fixture failed</p>", baseURL: home)
-            }
-            return
-        }
-        if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") ||
-           ProcessInfo.processInfo.arguments.contains("--quick-camera-denied-ui-test") {
-            let fixture = """
-            <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-            <body style="font:20px -apple-system;padding:16px">
-            <div id="prompt-textarea" contenteditable="true" style="min-height:60px">Keep draft</div>
-            <p id="camera-result">Waiting for camera</p>
-            <p id="camera-zoom-result">Normal zoom</p>
-            <button id="new-chat-test">Start new chat</button>
-            <input id="upload-photos" type="file" accept="image/*" multiple hidden>
-            <script>
-            let count=0;
-            const receive=async e=>{
-              const file=e.target.files[0];
-              const bytes=file?new Uint8Array(await file.arrayBuffer()):[];
-              if(file?.type==='image/jpeg' && bytes[0]===255 && bytes[1]===216 &&
-                 document.querySelector('[contenteditable]:not([hidden])').textContent==='Keep draft'){
-                const image=new Image();
-                const url=URL.createObjectURL(file);
-                image.onload=()=>{
-                  if(image.naturalWidth===2560 && image.naturalHeight===1280){
-                    document.getElementById('camera-result').textContent='Camera photo attached '+(++count);
-                  } else {
-                    document.getElementById('camera-result').textContent='Incorrect JPEG dimensions';
-                  }
-                  URL.revokeObjectURL(url);
-                };
-                image.onerror=()=>{URL.revokeObjectURL(url);document.getElementById('camera-result').textContent='Invalid JPEG'};
-                image.src=url;
-              }
-            };
-            document.getElementById('upload-photos').addEventListener('change',receive);
-            document.getElementById('new-chat-test').addEventListener('click',e=>{
-                document.getElementById('prompt-textarea').hidden=true;
-                document.getElementById('upload-photos').remove();
-                const form=document.createElement('form');
-                form.innerHTML='<div contenteditable="true" role="textbox" style="min-height:60px">Keep draft</div><button type="button" id="composer-plus-btn">+</button>';
-                document.body.append(form);
-                form.querySelector('button').addEventListener('click',()=>{
-                    const field=form.querySelector('[contenteditable]');
-                    field.replaceWith(field.cloneNode(true));
-                    setTimeout(()=>{
-                        const input=document.createElement('input');
-                        input.type='file';input.accept='image/*';input.hidden=true;
-                        input.addEventListener('change',receive);
-                        document.body.append(input);
-                    },150);
-                },{once:true});
-                e.target.textContent='New chat ready';
-            });
-            </script></body></html>
-            """
-            webView.loadHTMLString(fixture, baseURL: home)
-            return
-        }
-        if ProcessInfo.processInfo.arguments.contains("--clipboard-ui-test") {
-            let text = NSItemProvider(object: "Native clipboard text" as NSString)
-            let png = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { ctx in
-                UIColor.red.setFill()
-                ctx.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
-            }
-            let image = Self.fixtureDataProvider(name: "clipboard-photo.png", typeIdentifier: UTType.png.identifier, data: png)
-            let file = Self.fixtureDataProvider(name: "clipboard-note.txt", typeIdentifier: UTType.utf8PlainText.identifier, data: Data("clipboard file bytes".utf8))
-            let forwardedOnly = ProcessInfo.processInfo.arguments.contains("--clipboard-forwarded-test")
-            let imageOnly = forwardedOnly || ProcessInfo.processInfo.arguments.contains("--clipboard-image-alias-test")
-            let fileURLOnly = ProcessInfo.processInfo.arguments.contains("--clipboard-file-url-test")
-            let textOverLimit = ProcessInfo.processInfo.arguments.contains("--clipboard-text-limit-ui-test")
-            if textOverLimit {
-                let chunk = String(repeating: "a", count: ClipboardPayload.maxTextBytes / 2) as NSString
-                UIPasteboard.general.setItemProviders([NSItemProvider(object: chunk), NSItemProvider(object: chunk)],
-                                                      localOnly: true, expirationDate: Date().addingTimeInterval(120))
-            } else if fileURLOnly {
-                let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("clipboard-real.txt")
-                try? Data("real file contents".utf8).write(to: fileURL, options: .atomic)
-                UIPasteboard.general.setItemProviders([NSItemProvider(object: fileURL as NSURL)], localOnly: true,
-                                                      expirationDate: Date().addingTimeInterval(120))
-            } else if imageOnly {
-                // Real pasteboard dictionary: one image with a competing text URL.
-                UIPasteboard.general.setItems([[UTType.png.identifier: png,
-                    UTType.utf8PlainText.identifier: "https://example.invalid/image.png"]],
-                    options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
-            } else {
-                UIPasteboard.general.setItemProviders([text, image, file], localOnly: true,
-                                                      expirationDate: Date().addingTimeInterval(120))
-            }
-            let fixture = """
-            <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-            <body style="font:20px -apple-system;padding:16px">
-            <div id="prompt-textarea" contenteditable="true" role="textbox" aria-label="Composer" style="border:1px solid #999;min-height:80px;\(ProcessInfo.processInfo.arguments.contains("--toolbar-layout-ui-test") ? "position:fixed;left:20px;right:20px;bottom:20px" : "")">Draft: </div>
-            <p id="text-result">Waiting for text</p><p id="file-result">Waiting for files</p>
-            <input id="upload-files" type="file" multiple hidden>
-            <input id="upload-photos" type="file" accept="image/*" multiple hidden>
-            <input type="file" accept="image/*" capture="environment" hidden>
-            <script>
-              const editor=document.getElementById('prompt-textarea');
-              document.execCommand=()=>false;
-              editor.addEventListener('input',()=>{document.getElementById('text-result').textContent=editor.textContent.includes('Native clipboard text')?'Text pasted':'Wrong text'});
-              // Simulate an editor which cancels paste but does NOT attach files.
-              editor.addEventListener('paste',e=>{if(e.clipboardData.files.length)e.preventDefault()});
-              const receive=async e=>{
-                const files=Array.from(e.target.files);
-                const picture=files.find(f=>f.type==='image/png');
-                const note=files.find(f=>f.name==='clipboard-note.txt');
-                const result=document.getElementById('file-result');
-                const bytes=picture?new Uint8Array(await picture.arrayBuffer()):[];
-                const validPNG=bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71;
-                const realFile=files.find(f=>f.name==='clipboard-real.txt');
-                if(realFile && files.length===1 && (await realFile.text())==='real file contents' && e.target.id==='upload-files' && editor.textContent==='Draft: ') {
-                  result.textContent='Real file pasted';
-                } else if(validPNG && files.length===1 && editor.textContent==='Draft: ' && e.target.id==='upload-photos') {
-                  result.textContent='Image pasted without URL';
-                } else if(note && files.length===1 && (await note.text())==='clipboard file bytes' && e.target.id==='upload-files') {
-                  result.textContent='Selected file pasted';
-                } else if(validPNG && note && (await note.text())==='clipboard file bytes' && e.target.id==='upload-files') {
-                  result.textContent='Image and file pasted';
-                } else result.textContent='Wrong file payload';
-              };
-              document.getElementById('upload-files').addEventListener('change',receive);
-              document.getElementById('upload-photos').addEventListener('change',receive);
-              if (\(forwardedOnly ? "true" : "false")) {
-                document.querySelectorAll('input[type="file"]').forEach(input=>input.remove());
-                editor.addEventListener('paste', async e=>{
-                  const files=Array.from(e.clipboardData.files);
-                  if (files.length!==1 || files[0].type!=='image/png') return;
-                  e.preventDefault();
-                  const bytes=new Uint8Array(await files[0].arrayBuffer());
-                  if(bytes[0]===137 && bytes[1]===80 && bytes[2]===78 && bytes[3]===71) {
-                    document.getElementById('file-result').textContent='Image forwarded silently';
-                  }
-                });
-              }
-            </script></body></html>
-            """
-            webView.loadHTMLString(fixture, baseURL: home)
-            return
-        }
-        let html = """
-        <!doctype html>
-        <html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-        <style>
-          body { background:#fff; color:#111; font:18px -apple-system; padding:24px; }
-          button,input { display:block; width:100%; min-height:52px; margin:18px 0; font-size:18px; }
-          #scroll-marker { margin-top:900px; }
-        </style></head><body>
-          <button id="web-touch-test" onclick="document.getElementById('web-input-test').blur();document.getElementById('web-result').textContent='Web tap received '+(++window.tapCount)">Tap web page</button>
-          <p id="web-result">Waiting for web tap</p>
-          <script>window.tapCount=0;</script>
-          <input id="web-input-test" aria-label="Web input test" placeholder="Type here" onfocus="document.getElementById('focus-state').textContent='Web input focused'" onblur="document.getElementById('focus-state').textContent='Web input blurred'">
-          <p id="focus-state">Web input blurred</p>
-          <button id="popup-test" onclick="window.open('about:blank','_blank');this.textContent='Popup requested'">Request blank popup</button>
-          <p id="scroll-marker">Scroll target</p>
-          <script>
-            addEventListener('scroll', () => {
-              const marker = document.getElementById('scroll-marker');
-              if (marker.getBoundingClientRect().bottom <= innerHeight && scrollY > 0) {
-                marker.textContent = 'Scroll reached the bottom';
-              }
-            }, {passive:true});
-          </script>
-        </body></html>
-        """
-        webView.loadHTMLString(html, baseURL: URL(string: "https://chatgpt.com/"))
-        #endif
     }
 
     func start() {
@@ -2502,7 +2080,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         restoring = nil
         guard ConversationSession.isConversationPath(url.path),
-              let y = session.offset(for: url.path), y.isFinite, y > 0,
+              let y = session.offset(for: url.path), y.isFinite, abs(y) > 0.5,
               let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath else { return }
         webView.callAsyncJavaScript("window.__chatWrapper?.restore(path, y)",
                                     arguments: ["path": path, "y": y], in: nil, in: .page, completionHandler: nil)
@@ -2701,6 +2279,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return
         }
         presentShareSheet(items: [file.url])
+    }
+
+    func deleteDownloadedFile(_ url: URL) throws {
+        try FileManager.default.removeItem(at: url)
+        if status.download?.url == url {
+            status.download = nil
+        }
+        playTapFeedback()
     }
 
     func openDownloadsHub() {
@@ -2926,6 +2512,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard let window = webView.window, var current = window.rootViewController else { return nil }
         while true {
             if let presented = current.presentedViewController, !presented.isBeingDismissed {
+                if let search = presented as? UISearchController, search.searchResultsController == nil {
+                    break
+                }
+                if presented.viewIfLoaded?.window == nil {
+                    break
+                }
                 current = presented
                 continue
             }
@@ -2941,6 +2533,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             }
             return current
         }
+        return current
     }
 
     @available(iOS 15.0, *)
@@ -3024,1348 +2617,4 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         root.present(alert, animated: true)
     }
 
-    // Hide only the actual composer, not the page footer or chat transcript.
-    // Attribute-based styling preserves the live React editor and its draft.
-    private static let composerVisibilityScript = """
-    (() => {
-      if (location.hostname !== 'chatgpt.com') return;
-      let hidden = false, observer = null, scheduled = false;
-      const marker = 'data-native-composer-hidden';
-      const selector = '#prompt-textarea,textarea[name="prompt"],[data-testid="composer"] [contenteditable="true"],[data-testid="composer"] textarea';
-      const fallback = 'form .ProseMirror[contenteditable="true"],form [contenteditable="true"][role="textbox"]';
-      const sync = () => {
-        scheduled = false;
-        const root = document.documentElement;
-        if (!root) return;
-        let style = document.getElementById('native-composer-visibility-style');
-        if (!style) {
-          style = document.createElement('style');
-          style.id = 'native-composer-visibility-style';
-          style.textContent = '[data-native-composer-hidden="true"]{display:none!important}';
-          (document.head || root).appendChild(style);
-        }
-        const candidates = query => Array.from(document.querySelectorAll(query)).filter(node =>
-          !node.closest('[hidden],[inert],[aria-hidden="true"]') &&
-          (node.closest('['+marker+']') || node.getClientRects().length));
-        const primary = hidden ? candidates(selector) : [];
-        const editors = hidden ? (primary.length ? primary : candidates(fallback)) : [];
-        const composers = new Set(editors.map(editor => editor.closest('form,[data-testid="composer"]') || editor));
-        document.querySelectorAll('['+marker+']').forEach(node => {
-          if (!composers.has(node)) node.removeAttribute(marker);
-        });
-        composers.forEach(composer => {
-          if (composer.getAttribute(marker) === 'true') return;
-          if (composer.contains(document.activeElement)) document.activeElement.blur();
-          composer.setAttribute(marker, 'true');
-        });
-      };
-      // Streaming assistant text can mutate the transcript many times per
-      // second. Only composer-related changes can require a rescan.
-      const relevant = records => {
-        const query = selector + ',' + fallback + ',[' + marker + ']';
-        const matches = n => n?.nodeType === 1 &&
-          (n.matches(query) || !!n.querySelector(query));
-        for (const r of records) {
-          const target = r.target;
-          // Plain text changes cannot create or remove a composer.
-          if (r.type === 'childList' &&
-              !Array.prototype.some.call(r.addedNodes, n => n.nodeType === 1) &&
-              !Array.prototype.some.call(r.removedNodes, n => n.nodeType === 1)) continue;
-          if (target?.closest?.('[data-message-author-role],[data-testid^="conversation-turn-"],[data-message-role],[data-message-author],[data-turn],[data-turn-key],[data-content-search-turn-key],[data-content-search-unit-key],[data-chatgpt-search-unit-key],[data-conversation-transcript]') && !target.closest?.('['+marker+']')) continue;
-          if (r.type === 'attributes') {
-            if (target?.matches?.(query) || target?.closest?.('form,[data-testid="composer"]') || matches(target)) return true;
-            continue;
-          }
-          if (target?.closest?.('form,[data-testid="composer"],['+marker+']')) return true;
-          for (const n of r.addedNodes) if (matches(n)) return true;
-          for (const n of r.removedNodes) if (matches(n)) return true;
-        }
-        return false;
-      };
-      const schedule = records => {
-        if (!hidden || scheduled || !relevant(records)) return;
-        scheduled = true;
-        requestAnimationFrame(() => { if (hidden) sync(); else scheduled = false; });
-      };
-      window.__nativeComposerVisibility = value => {
-        hidden = !!value;
-        observer?.disconnect();
-        observer = null;
-        sync();
-        if (hidden) {
-          observer = new MutationObserver(schedule);
-          observer.observe(document, {childList:true,subtree:true,attributes:true,attributeFilter:['id','hidden','aria-hidden','inert','data-testid']});
-        }
-      };
-    })();
-    """
-
-    // Geometry is opt-in only while the toolbar is docked. The observer follows
-    // the actual composer across SPA remounts, without observing its transcript.
-    // No DOM styles, keyboard focus or editor state are changed here.
-    private static let dockGeometryScript = """
-    (() => {
-      if (location.hostname !== 'chatgpt.com') return;
-      const selector = '#prompt-textarea,textarea[name="prompt"],[data-testid="composer"] [contenteditable="true"],[data-testid="composer"] textarea';
-      const fallback = 'form .ProseMirror[contenteditable="true"],form [contenteditable="true"][role="textbox"]';
-      const query = selector + ',' + fallback;
-      let active = false, frame = 0, last = '', owner = null, editorNode = null, mutations = null, sizes = null;
-      let needsDiscovery = true;
-      // A viewport transition owns its own timing. Never feed intermediate
-      // keyboard geometry back to UIKit and cause another WebKit resize.
-      let viewportTimer = null, viewportChangedAt = -Infinity, viewportKey = '';
-      const viewportSettleMs = 100;
-      const transcriptSelector = '[data-message-author-role],[data-testid^="conversation-turn-"],[data-message-role],[data-message-author],[data-turn],[data-turn-key],[data-content-search-turn-key],[data-content-search-unit-key],[data-chatgpt-search-unit-key],[data-conversation-transcript]';
-      const findOwner = editor => {
-        const form = editor.closest('form,[data-testid="composer"]');
-        for (let node = editor.parentElement; node; node = node.parentElement) {
-          if (node.classList.contains('group/composer') || node.dataset?.testid === 'composer') return node;
-          // Some web variants put the visible rounded composer inside a wider form.
-          if (form && form.contains(node) && node.querySelector('button') &&
-              parseFloat(getComputedStyle(node).borderTopLeftRadius) >= 16) return node;
-          if (node === form || node === document.body) break;
-        }
-        return form || editor;
-      };
-      const emit = () => {
-        frame = 0;
-        if (!active || viewportTimer !== null) return;
-        const viewport = window.visualViewport;
-        if (viewport && (Math.abs(viewport.scale - 1) > 0.02 ||
-            Math.abs(viewport.offsetTop) > 1 || Math.abs(viewport.offsetLeft) > 1)) { last = ''; return; }
-        const vw = viewport?.width || innerWidth, vh = viewport?.height || innerHeight;
-        const measure = candidate => {
-          if (!candidate || !candidate.isConnected) return null;
-          const r = candidate.getBoundingClientRect();
-          if (r.width <= 0 || r.height <= 0 || r.bottom > vh + 1 ||
-              r.left < -1 || r.right > vw + 1 || vh - r.bottom > 96) return null;
-          return r;
-        };
-        // Keyboard/viewport/ResizeObserver signals usually change geometry,
-        // not editor identity. Reuse the known owner without scanning the DOM.
-        let next = owner, nextEditor = editorNode, rect = null;
-        if (!needsDiscovery && editorNode?.isConnected && owner?.contains(editorNode) &&
-            !editorNode.closest('[hidden],[inert],[aria-hidden="true"],[data-native-composer-hidden]')) {
-          rect = measure(owner);
-        }
-        if (!rect && !needsDiscovery && editorNode?.isConnected && owner?.contains(editorNode) &&
-            !editorNode.closest('[hidden],[inert],[aria-hidden="true"],[data-native-composer-hidden]')) {
-          // A known owner may be temporarily offscreen during a transition.
-          // Wait for its next resize/viewport event instead of scanning.
-          last = '';
-          return;
-        }
-        if (!rect) {
-          next = null; nextEditor = null;
-          const candidates = q => Array.from(document.querySelectorAll(q)).filter(editor =>
-            !editor.closest('[hidden],[inert],[aria-hidden="true"],[data-native-composer-hidden],'+transcriptSelector) &&
-            editor.getClientRects().length > 0);
-          const primary = candidates(selector);
-          const editors = primary.length ? primary : candidates(fallback);
-          for (const editor of editors) {
-            const candidate = findOwner(editor), r = measure(candidate);
-            if (r && (!rect || r.bottom > rect.bottom)) { next = candidate; nextEditor = editor; rect = r; }
-          }
-        }
-        needsDiscovery = !rect;
-        editorNode = nextEditor;
-        if (owner !== next) {
-          if (owner) sizes?.unobserve(owner);
-          owner = next;
-          if (owner) sizes?.observe(owner);
-        }
-        if (!rect) { last = ''; return; }
-        const round = n => Math.round(n * 2) / 2;
-        const payload = {type:'composerGeometry',x:round(rect.left),width:round(rect.width),
-          viewportWidth:round(vw),viewportHeight:round(vh),trailingSpace:round(Math.max(0,vh-rect.bottom))};
-        const key = JSON.stringify(payload);
-        if (key === last) return;
-        try {
-          const handler = window.webkit?.messageHandlers?.chatWrapper;
-          if (!handler) return;
-          handler.postMessage(payload);
-          last = key;
-        } catch (_) {}
-      };
-      const schedule = () => { if (active && !frame && viewportTimer === null) frame = requestAnimationFrame(emit); };
-      const readViewportKey = () => {
-        const v = window.visualViewport;
-        return [innerWidth,innerHeight,v?.width,v?.height,v?.offsetTop,v?.offsetLeft,v?.scale].join('|');
-      };
-      const settled = () => {
-        const remaining = viewportSettleMs - (performance.now()-viewportChangedAt);
-        if (remaining > 0) { viewportTimer = setTimeout(settled,remaining); return; }
-        viewportTimer = null;
-        schedule();
-      };
-      const viewportEvent = () => {
-        if (!active) return;
-        const key = readViewportKey();
-        if (key === viewportKey) { schedule(); return; }
-        viewportKey = key;
-        viewportChangedAt = performance.now();
-        if (frame) { cancelAnimationFrame(frame); frame = 0; }
-        if (viewportTimer === null) viewportTimer = setTimeout(settled,viewportSettleMs);
-      };
-      const matches = n => n?.nodeType === 1 && (n.matches(query) || !!n.querySelector(query));
-      const relevant = records => {
-        if (owner && (!owner.isConnected || !editorNode?.isConnected)) return true;
-        for (const r of records) {
-          const t = r.target;
-          // ResizeObserver already handles changes in the composer's size.
-          // Do not rescan the DOM for text-only typing or streaming updates.
-          if (r.type === 'childList' &&
-              !Array.prototype.some.call(r.addedNodes, n => n.nodeType === 1) &&
-              !Array.prototype.some.call(r.removedNodes, n => n.nodeType === 1)) continue;
-          if (t.closest?.(transcriptSelector)) continue;
-          if (owner && owner.contains(t)) {
-            // Text editing, formatting, send-button state and attachment chips
-            // do not change editor identity. ResizeObserver measures growth.
-            // Only changes to the editor/owner or a newly inserted editor
-            // invalidate the cache (including a replaced editor in same form).
-            if (r.type === 'attributes') {
-              if (t === owner || t === editorNode || t.contains(editorNode)) return true;
-              if (t.matches?.(query)) return true;
-              continue;
-            }
-            if (editorNode.contains(t)) continue;
-            for (const n of r.addedNodes) if (matches(n)) return true;
-            continue;
-          }
-          if (owner && t.contains(owner) && r.type === 'attributes') return true;
-          if (r.type === 'attributes') {
-            // An ancestor attribute change can affect visibility, but never
-            // search its entire subtree while a valid composer is known.
-            if (t.matches?.(query) || (!owner && matches(t))) return true;
-          } else {
-            for (const n of r.addedNodes) if (matches(n)) return true;
-            for (const n of r.removedNodes) if (matches(n)) return true;
-          }
-        }
-        return false;
-      };
-      window.__nativeDockGeometry = enabled => {
-        enabled = !!enabled;
-        if (enabled === active) { if (enabled) { needsDiscovery = true; schedule(); } return; }
-        active = enabled;
-        if (enabled) {
-          sizes = new ResizeObserver(schedule);
-          mutations = new MutationObserver(records => {
-            if (needsDiscovery && frame) return;
-            if (relevant(records)) { needsDiscovery = true; schedule(); }
-          });
-          mutations.observe(document, {childList:true,subtree:true,attributes:true,
-            attributeFilter:['id','hidden','inert','aria-hidden','data-testid','data-native-composer-hidden']});
-          viewportKey = readViewportKey();
-          addEventListener('resize', viewportEvent, {passive:true});
-          window.visualViewport?.addEventListener('resize', viewportEvent, {passive:true});
-          window.visualViewport?.addEventListener('scroll', viewportEvent, {passive:true});
-          schedule();
-        } else {
-          if (frame) cancelAnimationFrame(frame);
-          if (viewportTimer !== null) clearTimeout(viewportTimer);
-          viewportTimer = null; viewportKey = ''; viewportChangedAt = -Infinity;
-          frame = 0; last = ''; owner = null; editorNode = null; needsDiscovery = true;
-          sizes?.disconnect(); sizes = null;
-          mutations?.disconnect(); mutations = null;
-          removeEventListener('resize', viewportEvent);
-          window.visualViewport?.removeEventListener('resize', viewportEvent);
-          window.visualViewport?.removeEventListener('scroll', viewportEvent);
-        }
-      };
-    })();
-    """
-
-    private static let pageScript = """
-    (() => {
-      if (location.hostname !== 'chatgpt.com') return;
-
-      // WKWebView does not expose the Web Share API. Bridge it to UIKit so ChatGPT's
-      // Share action opens the real iOS activity sheet instead of silently doing nothing.
-      const postNative = payload => {
-        try {
-          const handler = window.webkit?.messageHandlers?.chatWrapper;
-          if (!handler || typeof handler.postMessage !== 'function') return false;
-          handler.postMessage(payload);
-          return true;
-        } catch (_) { return false; }
-      };
-
-      // Keep functional composer buttons from focusing the text editor on iOS.
-      // Preserve normal click dispatch, native file pickers, and deliberate text editing.
-      const promptSelector = '#prompt-textarea,textarea[name="prompt"],[contenteditable="true"][role="textbox"]';
-      const actionSelector = 'button,[role="button"],[role="menuitem"],[role="tab"],a[href]';
-      const interactiveSelector = actionSelector + ',input,textarea,[contenteditable="true"],select,[role="checkbox"],[role="switch"]';
-      const targetElement = event => {
-        const node = event.target;
-        return node && typeof node.closest === 'function' ? node : node?.parentElement;
-      };
-      const composerPromptSelector = '#prompt-textarea,textarea[name="prompt"],[data-testid="composer"] [contenteditable="true"],[data-testid="composer"] textarea';
-      const composerEditorForControl = control => {
-        // Resolve the local editor once; never search the entire document
-        // or interfere with another textbox, modal, or inline message editor.
-        for (let parent=control.parentElement, i=0; parent && i<6; i++, parent=parent.parentElement) {
-          if (parent.matches('main,body,html,[role="main"]')) break;
-          const editor=parent.querySelector(composerPromptSelector);
-          if (editor) return editor;
-        }
-        return null;
-      };
-      let guardedEditor = null, suppressFocusUntil = 0, pointerDecision = null;
-      const clearFocusGuard = () => { guardedEditor=null; suppressFocusUntil=0; pointerDecision=null; };
-      const focusGesture = event => {
-        if (!event.isTrusted) return;
-        const node = targetElement(event);
-        if (!node) return;
-        if (node.closest(promptSelector) || node.closest('input,textarea,select,[contenteditable="true"]')) {
-          clearFocusGuard();
-          return;
-        }
-        const control=node.closest(actionSelector);
-        if (!control) { clearFocusGuard(); return; }
-        const now=performance.now();
-        let editor;
-        if (event.type==='mousedown' && pointerDecision?.control===control &&
-            now-pointerDecision.at<600) {
-          editor=pointerDecision.editor;
-          pointerDecision=null;
-        } else {
-          editor=composerEditorForControl(control);
-          pointerDecision=event.type==='mousedown'?null:{control,editor,at:now};
-        }
-        if (!editor || document.activeElement===editor || editor.contains(document.activeElement)) {
-          guardedEditor=null; suppressFocusUntil=0;
-          return;
-        }
-        guardedEditor=editor;
-        suppressFocusUntil=now+1000;
-        if (event.type==='mousedown' && event.cancelable) event.preventDefault();
-      };
-      addEventListener('pointerdown', focusGesture, {capture:true, passive:true});
-      if (!('PointerEvent' in window)) addEventListener('touchstart', focusGesture, {capture:true, passive:true});
-      addEventListener('mousedown', focusGesture, {capture:true, passive:false});
-      // WebKit itself keeps deliberate typing/selection and IME composition.
-      // The guard applies only to the specific editor of a recent control tap.
-      const blocksFocus = node => node===guardedEditor && performance.now()<suppressFocusUntil;
-      try {
-        const nativeFocus = HTMLElement.prototype.focus;
-        HTMLElement.prototype.focus = function(...args) {
-          if (blocksFocus(this)) return;
-          return nativeFocus.apply(this,args);
-        };
-      } catch (_) {}
-      addEventListener('focusin', event => {
-        if (blocksFocus(targetElement(event))) event.target.blur();
-      }, {capture:true});
-      addEventListener('click', event => {
-        if (!event.isTrusted) return;
-        const node = targetElement(event);
-        if (node?.closest(interactiveSelector)) postNative({type:'haptic'});
-      }, {capture:true, passive:true});
-
-      // Some web UI buttons open a download via window.open after a click instead of
-      // creating a conventional link. Forward explicit HTTP(S) file URLs only.
-      const isDirectFile = url => {
-        if (!['https:', 'http:'].includes(url.protocol)) return false;
-        const host = url.hostname.toLowerCase(), path = url.pathname.toLowerCase();
-        if (host === 'github.com') return path.includes('/releases/download/') || path.includes('/releases/latest/download/');
-        if (['release-assets.githubusercontent.com','objects.githubusercontent.com','codeload.github.com'].includes(host)) return true;
-        if (host === 'chatgpt.com' && ((path.startsWith('/backend-api/files/') && path.endsWith('/download')) || path === '/backend-api/estuary/content')) return true;
-        return /\\.(ipa|apk|zip|rar|7z|tar|gz|xz|dmg|exe|msi|pdf|docx|xlsx|pptx|csv|epub|mobileconfig|deb|pkg)$/i.test(path);
-      };
-      const isOAuthProvider = url => {
-        if (url.protocol !== 'https:' || url.username || url.password) return false;
-        const host = url.hostname.toLowerCase(), path = url.pathname.toLowerCase();
-        if (host === 'appleid.apple.com') return path.startsWith('/auth');
-        if (host === 'login.microsoftonline.com' || host === 'login.live.com' || host.endsWith('.microsoftonline.com'))
-          return path.includes('oauth') || path.includes('authorize') || path.includes('login');
-        if (host === 'accounts.google.com')
-          return path.startsWith('/o/oauth2') || path.startsWith('/signin/oauth') || path.startsWith('/v3/signin') || path.startsWith('/accountchooser');
-        return false;
-      };
-      const isExternalWeb = url => {
-        if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return false;
-        if (isOAuthProvider(url)) return false;
-        const host = url.hostname.toLowerCase();
-        return !(url.protocol === 'https:' && (host === 'chatgpt.com' || host.endsWith('.chatgpt.com') ||
-                 host === 'openai.com' || host.endsWith('.openai.com')));
-      };
-      const routeURL = url => {
-        if (url.username || url.password) return false;
-        if (isDirectFile(url)) return postNative({type:'download', url:url.href});
-        if (isExternalWeb(url)) return postNative({type:'openURL', url:url.href});
-        return false;
-      };
-      let lastFileGesture = -Infinity;
-      let imageSequence = 0;
-      let imagePending = false;
-      const maxImageBytes = 16 * 1024 * 1024;
-      const readImage = blob => new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const value = String(reader.result || '');
-          const comma = value.indexOf(',');
-          if (comma < 0) reject(new Error('Invalid image data'));
-          else resolve(value.slice(comma + 1));
-        };
-        reader.onerror = () => reject(new Error('Image read failed'));
-        reader.readAsDataURL(blob);
-      });
-      const imageCandidate = node => {
-        let image = node?.closest('img');
-        if (!image) {
-          const button = node?.closest('button,[role="button"]');
-          const images = button?.querySelectorAll?.('img');
-          if (images?.length === 1) image = images[0];
-        }
-        if (!image || !image.complete || image.naturalWidth < 96 || image.naturalHeight < 96) return null;
-        if (!image.closest('[data-message-author-role],[data-testid^="conversation-turn-"],main,[role="main"]')) return null;
-        if (image.closest('header,nav,aside,form,[role="dialog"],[contenteditable="true"],a[href]')) return null;
-        const rect = image.getBoundingClientRect();
-        if (rect.width < 72 || rect.height < 72) return null;
-        try {
-          const url = new URL(image.currentSrc || image.src, location.href);
-          if (!['https:', 'blob:', 'data:'].includes(url.protocol) || url.username || url.password) return null;
-          return {image,url};
-        } catch (_) { return null; }
-      };
-      const previewImage = async ({image,url}, id) => {
-        let timer;
-        const page = location.pathname;
-        try {
-          let base64;
-          if (url.protocol === 'data:') {
-            const raw = url.href;
-            const comma = raw.indexOf(',');
-            if (comma < 0 || !raw.slice(0, comma).toLowerCase().startsWith('data:image/') ||
-                !raw.slice(0, comma).toLowerCase().includes(';base64')) {
-              throw new Error('Unsupported data image');
-            }
-            base64 = raw.slice(comma + 1);
-            if (!base64 || base64.length > 22369624) throw new Error('Image too large');
-          } else {
-            const controller = new AbortController();
-            timer = setTimeout(() => controller.abort(), 12000);
-            const response = await fetch(url.href, {credentials:'same-origin', referrerPolicy:'no-referrer', signal:controller.signal});
-            if (!response.ok || Number(response.headers.get('content-length') || 0) > maxImageBytes) throw new Error('Image unavailable');
-            let blob;
-            if (response.body?.getReader) {
-              const reader = response.body.getReader();
-              const parts = [];
-              let size = 0;
-              try {
-                for (;;) {
-                  const {done,value} = await reader.read();
-                  if (done) break;
-                  size += value.byteLength;
-                  if (size > maxImageBytes) {
-                    await reader.cancel();
-                    throw new Error('Image too large');
-                  }
-                  parts.push(value);
-                }
-              } finally { reader.releaseLock(); }
-              blob = new Blob(parts,{type:response.headers.get('content-type') || ''});
-            } else {
-              blob = await response.blob();
-            }
-            if (!blob.type.startsWith('image/') || !blob.size || blob.size > maxImageBytes) throw new Error('Unsupported image');
-            base64 = await readImage(blob);
-          }
-          if (location.pathname !== page || !image.isConnected) throw new Error('Page changed');
-          if (!postNative({type:'imagePreview',id,base64})) throw new Error('Preview unavailable');
-        } catch (_) {
-          postNative({type:'imageFailed',id});
-          // Restore the website's own preview when native loading is unavailable.
-          if (image.isConnected && location.pathname === page) image.click();
-        } finally {
-          clearTimeout(timer);
-          imagePending = false;
-        }
-      };
-      addEventListener('click', e => {
-        if (!e.isTrusted) return;
-        lastFileGesture = performance.now();
-        const node = targetElement(e);
-        if (!node || e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (e.button != null && e.button !== 0)) return;
-        const anchor = node.closest('a[href]');
-        if (anchor && !anchor.hasAttribute('download')) {
-          try {
-            if (routeURL(new URL(anchor.href, location.href))) {
-              e.preventDefault();
-              e.stopImmediatePropagation();
-              return;
-            }
-          } catch (_) {}
-        }
-        const candidate = imageCandidate(node);
-        if (candidate) {
-          if (imagePending) {
-            e.preventDefault();
-            e.stopImmediatePropagation();
-            return;
-          }
-          const id = 'image-' + (++imageSequence) + '-' + Math.floor(performance.now());
-          if (postNative({type:'imageLoading',id})) {
-            imagePending = true;
-            e.preventDefault();
-            e.stopImmediatePropagation();
-            void previewImage(candidate,id);
-          }
-        }
-      }, {capture:true, passive:false});
-      try {
-        const originalOpen = window.open;
-        window.open = function(url, ...args) {
-          try {
-            if ((typeof url === 'string' || url instanceof URL) &&
-                (navigator.userActivation?.isActive || performance.now() - lastFileGesture < 1500)) {
-              if (routeURL(new URL(url, location.href))) return null;
-            }
-          } catch (_) {}
-          return originalOpen.apply(this, [url, ...args]);
-        };
-      } catch (_) {}
-
-      const writeNativeClipboard = (text, html = '') => {
-        const payload = {type:'copy', text:String(text)};
-        if (typeof html === 'string' && html.length > 0 && html.length <= 1000000) payload.html = html;
-        if (!postNative(payload)) {
-          return Promise.reject(new Error('Native clipboard is unavailable.'));
-        }
-        return Promise.resolve();
-      };
-      const htmlToPlainText = html => {
-        try {
-          if (typeof DOMParser === 'function') {
-            const doc = new DOMParser().parseFromString(html, 'text/html');
-            return String(doc?.body?.textContent || '').trim();
-          }
-        } catch (_) {}
-        return '';
-      };
-      const writeNativeClipboardItems = async items => {
-        const item = Array.from(items || [])[0];
-        if (!item) throw new TypeError('No clipboard item.');
-        const types = Array.from(item.types || []);
-        const imageType = types.find(type=>type.startsWith('image/'));
-        if (imageType) {
-          // Preserve the image even when ClipboardItem also contains text/URL.
-          if (!(navigator.userActivation?.isActive || performance.now()-lastFileGesture<1500)) {
-            throw new Error('Image copy requires a user action.');
-          }
-          const blob = await item.getType(imageType);
-          if (!blob.size || blob.size>maxImageBytes) throw new Error('Image is too large.');
-          const base64 = await readImage(blob);
-          if (!postNative({type:'copyImage',base64})) throw new Error('Native clipboard is unavailable.');
-          return;
-        }
-        const hasPlain = types.includes('text/plain');
-        const hasHTML = types.includes('text/html');
-        if (!hasPlain && !hasHTML) throw new TypeError('Unsupported clipboard type.');
-        const html = hasHTML ? await (await item.getType('text/html')).text() : '';
-        const text = hasPlain ? await (await item.getType('text/plain')).text() : htmlToPlainText(html);
-        if (!text) throw new TypeError('Empty clipboard text.');
-        return writeNativeClipboard(text, html);
-      };
-
-      try {
-        const originalClipboard = navigator.clipboard;
-        const clipboardBridge = new Proxy(originalClipboard || {}, {
-          get(target, property) {
-            if (property === 'writeText') return text => writeNativeClipboard(text);
-            if (property === 'write') return writeNativeClipboardItems;
-            const value = Reflect.get(target, property, target);
-            return typeof value === 'function' ? value.bind(target) : value;
-          }
-        });
-        Object.defineProperty(navigator, 'clipboard', {
-          configurable: true,
-          get: () => clipboardBridge
-        });
-      } catch (_) {
-        try {
-          Object.defineProperty(navigator.clipboard, 'writeText', {
-            configurable: true,
-            value: text => writeNativeClipboard(text)
-          });
-        } catch (_) {}
-      }
-
-      const canShareFiles = files => {
-        if (!files) return false;
-        const list = Array.from(files);
-        if (!list.length || list.length > 4) return false;
-        let total = 0;
-        for (const file of list) {
-          if (!file || typeof file.size !== 'number' || file.size <= 0) return false;
-          total += file.size;
-          if (total > maxImageBytes) return false;
-        }
-        return true;
-      };
-      const canShareNative = data => {
-        if (!data) return false;
-        const hasFiles = data.files != null;
-        if (hasFiles && !canShareFiles(data.files)) return false;
-        return hasFiles || !!(data.text || data.url || data.title);
-      };
-      const shareNative = async data => {
-        const payload = {
-          type: 'share',
-          title: typeof data?.title === 'string' ? data.title : '',
-          text: typeof data?.text === 'string' ? data.text : '',
-          url: typeof data?.url === 'string' ? data.url : ''
-        };
-        if (data?.files != null) {
-          if (!(navigator.userActivation?.isActive || performance.now()-lastFileGesture<1500)) {
-            throw new Error('File sharing requires a user action.');
-          }
-          if (!canShareFiles(data.files)) {
-            throw new TypeError('Unsupported share files.');
-          }
-          const serialized = [];
-          for (const file of Array.from(data.files)) {
-            const base64 = await readImage(file);
-            serialized.push({
-              name: typeof file.name === 'string' && file.name ? file.name : 'Shared',
-              mime: typeof file.type === 'string' && file.type ? file.type : 'application/octet-stream',
-              base64
-            });
-          }
-          payload.files = serialized;
-        }
-        if (!payload.text && !payload.url && !payload.files && payload.title) payload.text = payload.title;
-        if (!payload.text && !payload.url && !payload.files) {
-          throw new TypeError('Share data must contain text, a URL, or files.');
-        }
-        if (!postNative(payload)) throw new Error('Native sharing is unavailable.');
-      };
-
-      // Older web code may still call execCommand('copy') instead of the Clipboard API.
-      try {
-        const originalExecCommand = document.execCommand.bind(document);
-        document.execCommand = (command, ...args) => {
-          if (String(command).toLowerCase() === 'copy') {
-            const active = document.activeElement;
-            const selected = active && typeof active.value === 'string'
-              ? active.value.slice(active.selectionStart || 0, active.selectionEnd || active.value.length)
-              : String(window.getSelection?.() || '');
-            if (selected && postNative({type:'copy', text:selected})) return true;
-          }
-          return originalExecCommand(command, ...args);
-        };
-      } catch (_) {}
-
-      try {
-        Object.defineProperty(navigator, 'share', {
-          configurable: true, writable: true, value: shareNative
-        });
-        Object.defineProperty(navigator, 'canShare', {
-          configurable: true,
-          writable: true,
-          value: canShareNative
-        });
-      } catch (_) {
-        try { navigator.share = shareNative; } catch (_) {}
-        try { navigator.canShare = canShareNative; } catch (_) {}
-      }
-
-      // Only actual conversations own a persisted transcript offset.
-      // Settings, app directories, project lists and other SPA pages retain
-      // their own native/WebKit scrolling and history restoration.
-      const isConversationPath = path => {
-        const parts=path.split('/').filter(Boolean);
-        return (parts.length===2 && parts[0]==='c') ||
-          (parts.length===4 && parts[0]==='g' && parts[2]==='c');
-      };
-      let scroller = null, touchedPath = null, scrollPath = location.pathname, pendingScrollRestore = null;
-      let responseJump = null;
-      const touch = () => {
-        responseJump = null;
-        touchedPath = location.pathname;
-        if (pendingScrollRestore?.path === touchedPath) pendingScrollRestore = null;
-      };
-      addEventListener('pointerdown', touch, {passive:true, capture:true});
-      if (!('PointerEvent' in window)) addEventListener('touchstart', touch, {passive:true, capture:true});
-      addEventListener('wheel', touch, {passive:true, capture:true});
-
-      // One passive listener, one pending timer. Avoid cancel/recreate and
-      // repeated ancestor walks on every frame during a long scroll.
-      let scrollSaveTimer = null, lastScrollAt = 0, lastSavedPath = '', lastSavedY = -1;
-      let lastScrollTarget = null, pageScrollTarget = null;
-      let persistScroll = isConversationPath(scrollPath);
-      const scrollPosition = () => !isConversationPath(location.pathname) ||
-        pendingScrollRestore?.path === location.pathname ? null : (find()?.scrollTop ?? window.scrollY);
-      const scrollSnapshot = () => ({
-        path: location.pathname, y: scrollPosition(), sampledAt: performance.timeOrigin + performance.now()
-      });
-      const saveScrollWhenIdle = () => {
-        const remaining = 500 - (performance.now() - lastScrollAt);
-        if (remaining > 0) {
-          scrollSaveTimer = setTimeout(saveScrollWhenIdle, remaining);
-          return;
-        }
-        scrollSaveTimer = null;
-        if (!isConversationPath(location.pathname) || scrollPath !== location.pathname || pendingScrollRestore?.path === scrollPath) return;
-        const snapshot = scrollSnapshot();
-        const y = snapshot.y;
-        if (lastSavedPath === scrollPath && lastSavedY === y) return;
-        lastSavedPath = scrollPath;
-        lastSavedY = y;
-        postNative({type:'scroll', ...snapshot});
-      };
-      addEventListener('scroll', e => {
-        const t = e.target;
-        if (scrollPath !== location.pathname) {
-          scroller = null; lastScrollTarget = null; pageScrollTarget = null; scrollPath = location.pathname;
-          persistScroll = isConversationPath(scrollPath);
-          lastSavedPath = ''; lastSavedY = -1;
-          if (pendingScrollRestore?.path !== location.pathname) pendingScrollRestore = null;
-        }
-        lastScrollAt = performance.now();
-        if (!persistScroll) {
-          // Only remember the target; never measure or mutate it while panning.
-          if (t instanceof Element) pageScrollTarget = t;
-          return;
-        }
-        if (t !== lastScrollTarget) {
-          lastScrollTarget = t;
-          if (t instanceof Element && t.closest('main,[role=main]') &&
-              !t.closest('[hidden],[inert],[aria-hidden="true"],[role="dialog"],[role="menu"],textarea,[contenteditable="true"]')) scroller = t;
-        }
-        if (scrollSaveTimer === null) scrollSaveTimer = setTimeout(saveScrollWhenIdle,500);
-      }, {passive:true, capture:true});
-      const find = () => {
-        if (scrollPath === location.pathname && scroller?.isConnected &&
-            !scroller.closest?.('[hidden],[inert],[aria-hidden="true"],[role="dialog"],[role="menu"]') &&
-            scroller.scrollHeight > scroller.clientHeight + 1) return scroller;
-        const timeline = Array.from(document.querySelectorAll('[data-app-action-timeline-scroll],[data-swipable-detail-body]')).find(n =>
-          n.clientHeight > 80 && n.scrollHeight > n.clientHeight+1 &&
-          !n.closest('[hidden],[inert],[aria-hidden="true"],[role="dialog"],[role="menu"]') &&
-          /^(auto|scroll|overlay)$/.test(getComputedStyle(n).overflowY));
-        if (timeline) { scroller=timeline; scrollPath=location.pathname; return timeline; }
-        const root = document.querySelector('main,[role=main]');
-        if (!root) return document.scrollingElement;
-        if (root.scrollHeight > root.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(root).overflowY)) return root;
-        const nodes = root.querySelectorAll('[class*="overflow-y"],[data-testid*="scroll"]');
-        let best = null;
-        for (const n of nodes) {
-          if (n.clientHeight > 100 && n.scrollHeight > n.clientHeight + 1 &&
-              !n.closest('[hidden],[inert],[aria-hidden="true"],[role="dialog"],[role="menu"],textarea,[contenteditable="true"]') &&
-              /auto|scroll/.test(getComputedStyle(n).overflowY) &&
-              (!best || n.clientHeight > best.clientHeight)) best = n;
-        }
-        return best || document.scrollingElement;
-      };
-      // Native clipboard payloads are delivered only after a user presses Paste.
-      // Never access the actual system clipboard from page JavaScript.
-      // ChatGPT is a SPA: new, existing and temporary chats can use different
-      // composer layouts. Resolve the current visible editor, never cache a DOM node.
-      const editorSelectors = [
-        '#prompt-textarea[contenteditable="true"],#prompt-textarea textarea,textarea#prompt-textarea,#prompt-textarea [contenteditable="true"]',
-        '#prompt-textarea,textarea[name="prompt"]',
-        '[data-testid="composer"] [contenteditable="true"],[data-testid="composer"] textarea,form .ProseMirror[contenteditable="true"]',
-        'form [contenteditable="true"][role="textbox"],form textarea',
-        'main [contenteditable="true"][role="textbox"],main .ProseMirror[contenteditable="true"]'
-      ];
-      const visible = element => !!element && element.isConnected !== false &&
-        !element.closest?.('[hidden],[inert],[aria-hidden="true"]') &&
-        (!element.getClientRects || element.getClientRects().length>0) &&
-        (!window.getComputedStyle || window.getComputedStyle(element).visibility==='visible');
-      const isPasteEditor = candidate => visible(candidate) && !candidate.disabled && !candidate.readOnly &&
-        candidate.getAttribute('aria-disabled')!=='true' &&
-        (candidate.isContentEditable || candidate.tagName==='TEXTAREA');
-      const getPasteEditor = () => {
-        const active = document.activeElement;
-        if (active) {
-          for (const selector of editorSelectors) {
-            const candidates = Array.from(document.querySelectorAll(selector)).filter(isPasteEditor);
-            const focused = candidates.find(node=>node===active || node.contains(active));
-            if (focused) return focused;
-          }
-        }
-        for (const selector of editorSelectors) {
-          const candidates = Array.from(document.querySelectorAll(selector)).filter(isPasteEditor);
-          if (!candidates.length) continue;
-          if (candidates.length===1) return candidates[0];
-          // Never pick the hidden or inactive composer simply because it is first.
-          // Multiple visible candidates without a focused editor are ambiguous.
-          return null;
-        }
-        return null;
-      };
-      const composerRouteKey = () => location.pathname+'|'+
-        (new URLSearchParams(location.search || '').get('temporary-chat') || '');
-      const waitForPasteEditor = async route => {
-        for (let attempt=0; attempt<40; attempt++) {
-          if (composerRouteKey()!==route) return null;
-          const editor = getPasteEditor();
-          if (editor) return editor;
-          await new Promise(resolve=>setTimeout(resolve,60));
-        }
-        return null;
-      };
-      const focusPasteEditor = editor => {
-        suppressFocusUntil = 0;
-        if (editor.isContentEditable) {
-          const selection = window.getSelection();
-          if (!selection) return false;
-          const inside = () => selection.rangeCount > 0 &&
-            editor.contains(selection.getRangeAt(0).startContainer) &&
-            editor.contains(selection.getRangeAt(0).endContainer);
-          const retained = inside() ? selection.getRangeAt(0).cloneRange?.() : null;
-          editor.focus({preventScroll:true});
-          if (!inside()) {
-            const range = retained || document.createRange();
-            if (!retained) { range.selectNodeContents(editor); range.collapse(false); }
-            selection.removeAllRanges();
-            selection.addRange(range);
-          }
-        } else {
-          const start = editor.selectionStart ?? editor.value.length;
-          const end = editor.selectionEnd ?? start;
-          editor.focus({preventScroll:true});
-          editor.setSelectionRange(start,end);
-        }
-        return true;
-      };
-      const dispatchPaste = (editor, transfer) => {
-        const event = new ClipboardEvent('paste', {bubbles:true,cancelable:true,composed:true,clipboardData:transfer});
-        if (!event.clipboardData) return false;
-        return !editor.dispatchEvent(event);
-      };
-      const pasteText = text => {
-        if (location.protocol && location.protocol !== 'https:') return false;
-        if (typeof text !== 'string' || !text.length || text.length > 1000000) return false;
-        const editor = getPasteEditor();
-        if (!editor) return false;
-        try {
-          if (!focusPasteEditor(editor)) return false;
-          // Rich editors such as ProseMirror can consume the paste event directly.
-          try {
-            const transfer = new DataTransfer();
-            transfer.setData('text/plain',text);
-            if (dispatchPaste(editor,transfer)) return true;
-          } catch (_) {}
-          if (document.execCommand('insertText',false,text)) return true;
-          // On iOS a native button -> JS call need not have editing activation.
-          // Fall back to a literal insertion + input event, never HTML or submission.
-          const before = new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:'insertText',data:text});
-          if (!editor.dispatchEvent(before)) return true;
-          if (editor.tagName === 'TEXTAREA') {
-            editor.setRangeText(text,editor.selectionStart,editor.selectionEnd,'end');
-          } else {
-            const selection = window.getSelection();
-            if (!selection?.rangeCount) return false;
-            const range = selection.getRangeAt(0);
-            if (!editor.contains(range.startContainer) || !editor.contains(range.endContainer)) return false;
-            const node = document.createTextNode(text);
-            range.deleteContents();
-            range.insertNode(node);
-            range.setStartAfter(node);
-            range.collapse(true);
-            selection.removeAllRanges();
-            selection.addRange(range);
-          }
-          editor.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:text}));
-          return true;
-        } catch (_) { return false; }
-      };
-      // Remember portal ownership only for the same connected composer and
-      // route, not its transient editable child. Weak keys avoid retaining old DOM.
-      const portalOwners = new WeakMap();
-      const pasteFiles = async (files, route) => {
-        if (!Array.isArray(files) || !files.length || files.length>12) return false;
-        try {
-          const transfer = new DataTransfer();
-          let size = 0;
-          for (const item of files) {
-            if (typeof item.base64!=='string' || typeof item.name!=='string' || typeof item.mime!=='string') return false;
-            // Bound encoded input before decoding. A typed-array loop avoids
-            // millions of JS callback invocations from Uint8Array.from.
-            if(item.base64.length>Math.ceil((16*1024*1024-size)/3)*4) return false;
-            const raw = atob(item.base64);
-            size += raw.length;
-            if (size>16*1024*1024) return false;
-            const bytes = new Uint8Array(raw.length);
-            const chunk = 512*1024;
-            for(let offset=0;offset<raw.length;offset+=chunk) {
-              const end=Math.min(offset+chunk,raw.length);
-              for(let i=offset;i<end;i++) bytes[i]=raw.charCodeAt(i);
-              // Yield between large chunks so scrolling and web input stay
-              // responsive, and never attach after the user switches chats.
-              if(end<raw.length) {
-                await new Promise(resolve=>setTimeout(resolve,0));
-                if(composerRouteKey()!==route) return false;
-              }
-            }
-            transfer.items.add(new File([bytes],item.name,{type:item.mime}));
-          }
-          if (transfer.files.length!==files.length) return false;
-          const allImages = files.every(file=>file.mime.startsWith('image/'));
-          const compatible = input => {
-            if (!input || !input.isConnected || input.disabled || input.hasAttribute('capture') ||
-                input.closest('[inert],[aria-hidden="true"]') ||
-                input.parentElement?.closest('[hidden]') ||
-                (files.length>1 && !input.multiple)) return false;
-            const accepted = (input.accept || '').toLowerCase().split(',').map(x=>x.trim()).filter(Boolean);
-            return !accepted.length || files.every(file=>accepted.some(a=>a==='*/*' ||
-              (a.startsWith('.') ? file.name.toLowerCase().endsWith(a) :
-              a.endsWith('/*') ? file.mime.toLowerCase().startsWith(a.slice(0,-1)) : file.mime.toLowerCase()===a)));
-          };
-          const ancestors = editor => {
-            const scopes=[];
-            for(let parent=editor.parentElement;parent && scopes.length<10;parent=parent.parentElement) {
-              if(parent.matches('main,body,html,[role="main"]')) break;
-              scopes.push(parent);
-            }
-            return scopes;
-          };
-          const rankInput = candidates => {
-            const known = allImages ? ['upload-photos','upload-files'] : ['upload-files'];
-            for (const id of known) {
-              const matches=candidates.filter(input=>input.id===id);
-              if(matches.length===1) return matches[0];
-              if(matches.length>1) return null;
-            }
-            const general=candidates.filter(input=>!input.accept.trim());
-            const photo=candidates.filter(input=>input.accept.trim().toLowerCase()==='image/*');
-            if(allImages && photo.length===1) return photo[0];
-            if(general.length===1) return general[0];
-            return candidates.length===1 ? candidates[0] : null;
-          };
-          const uploadInputs = root => Array.from(root.querySelectorAll('input[type="file"]')).filter(compatible);
-          const findUploadInput = (editor, beforeMenu) => {
-            for(const scope of ancestors(editor)) {
-              const candidates=uploadInputs(scope);
-              if(candidates.length) return rankInput(candidates);
-            }
-            // Inputs can be rendered in a portal outside the composer.
-            // Only known upload controls, or controls mounted by our menu action.
-            const global=uploadInputs(document);
-            const known=global.filter(input=>input.id==='upload-photos' || input.id==='upload-files');
-            if(known.length) return rankInput(known);
-            const owner = editor.closest('form,[data-testid="composer"]') || editor.parentElement;
-            const owned = global.filter(input=>{
-              const match=portalOwners.get(input);
-              return match && match.route===route && match.owner===owner;
-            });
-            if(owned.length) return rankInput(owned);
-            if(beforeMenu) {
-              const mounted=rankInput(global.filter(input=>!beforeMenu.has(input)));
-              if(mounted && owner) portalOwners.set(mounted,{route,owner});
-              return mounted;
-            }
-            return null;
-          };
-          const findAttachmentMenu = editor => {
-            const exact='#composer-plus-btn,button[data-testid="composer-plus-btn"],button[data-testid="composer-attachment-button"],button[data-testid="attach-file-button"]';
-            for(const scope of ancestors(editor)) {
-              const buttons=Array.from(scope.querySelectorAll(exact)).filter(button=>visible(button)&&!button.disabled);
-              if(buttons.length===1) return buttons[0];
-              if(buttons.length>1) return null;
-            }
-            const global=Array.from(document.querySelectorAll(exact)).filter(button=>visible(button)&&!button.disabled);
-            return global.length===1 ? global[0] : null;
-          };
-          let editor=await waitForPasteEditor(route);
-          if(!editor) return false;
-          let chosen=findUploadInput(editor,null);
-          let beforeMenu=null, openedMenu=false;
-          // Home/new-chat layouts often mount the upload controls only after
-          // opening +, and React may replace the composer during that operation.
-          if(!chosen) {
-            const menu=findAttachmentMenu(editor);
-            if(menu && menu.getAttribute('aria-expanded')!=='true' && menu.getAttribute('data-state')!=='open') {
-              beforeMenu=new Set(document.querySelectorAll('input[type="file"]'));
-              menu.click();
-              openedMenu=true;
-            }
-            // Also wait if an already-open menu is still mounting its controls.
-            const attempts=menu ? 30 : 6;
-            for(let attempt=0;attempt<attempts && !chosen;attempt++) {
-              await new Promise(resolve=>setTimeout(resolve,60));
-              if(composerRouteKey()!==route) return false;
-              editor=getPasteEditor();
-              if(editor) chosen=findUploadInput(editor,beforeMenu);
-            }
-          }
-          if(composerRouteKey()!==route) return false;
-          editor=getPasteEditor();
-          if(!editor) return false;
-          chosen=findUploadInput(editor,beforeMenu);
-          if(chosen && compatible(chosen)) {
-            chosen.files=transfer.files;
-            if(chosen.files.length!==files.length) return false;
-            chosen.dispatchEvent(new Event('input',{bubbles:true}));
-            chosen.dispatchEvent(new Event('change',{bubbles:true}));
-            return true;
-          }
-          // Do not retry by a second dispatch once a handler has claimed data:
-          // that would risk duplicate attachments. Close only a menu we opened.
-          if(openedMenu) {
-            const menu=findAttachmentMenu(editor);
-            if(menu && (menu.getAttribute('aria-expanded')==='true' || menu.getAttribute('data-state')==='open')) menu.click();
-            editor=getPasteEditor();
-          }
-          if(composerRouteKey()!==route || !editor) return false;
-          if(focusPasteEditor(editor) && dispatchPaste(editor,transfer)) return 'forwarded';
-          // Some layouts only handle drag/drop. No duplicate when paste was claimed.
-          const drop=new DragEvent('drop',{bubbles:true,cancelable:true,composed:true,dataTransfer:transfer});
-          if(drop.dataTransfer && !editor.dispatchEvent(drop)) return 'forwarded';
-          return false;
-        } catch (_) { return false; }
-      };
-      const pasteClipboard = async (text, files) => {
-        if (location.protocol && location.protocol !== 'https:') return 'page-changed';
-        const route=composerRouteKey();
-        const hasText=typeof text==='string' && text.length>0;
-        const hasFiles=Array.isArray(files) && files.length>0;
-        if(!hasText && !hasFiles) return 'empty';
-        if(!await waitForPasteEditor(route)) return composerRouteKey()===route ? 'no-editor' : 'page-changed';
-        const textOK=!hasText || pasteText(text);
-        const fileOK=!hasFiles || await pasteFiles(files,route);
-        if(composerRouteKey()!==route) return 'page-changed';
-        if(fileOK==='forwarded') return textOK ? 'files-forwarded' : 'partial';
-        if(textOK && fileOK) return 'ok';
-        if((hasText && textOK) || (hasFiles && fileOK)) return 'partial';
-        return hasFiles ? 'files-rejected' : 'no-editor';
-      };
-      // ChatGPT has both conventional and reversed timeline containers.
-      // In column-reverse, scrollTop is zero at the bottom and negative above.
-      const responseScrollBounds = el => {
-        const extent = Math.max(0, el.scrollHeight-el.clientHeight);
-        const reversed = getComputedStyle(el).flexDirection === 'column-reverse';
-        return {min:reversed ? -extent : 0,max:reversed ? 0 : extent};
-      };
-      // On demand only. Resolve user-sent messages across supported transcript variants.
-      const resolveResponses = () => {
-        const route = composerRouteKey();
-        const roleSelector = '[data-message-author-role="user"]';
-        const turnSelector = '[data-turn="user"]';
-        const unitSelector = '[data-content-search-unit-key$=":user"],[data-chatgpt-search-unit-key$=":user"]';
-        const messageSelector = '[data-message-role="user"],[data-message-author="user"]';
-        const headingSelector = '[data-conversation-role="user"]';
-        const bodySelector = '[data-user-message-bubble]';
-        const wrapperSelector = '[data-testid="conversation-turn"],[data-testid^="conversation-turn-"],[data-turn-id]';
-        const assistantSelector = '[data-message-author-role="assistant"],[data-turn="assistant"],[data-message-role="assistant"],[data-message-author="assistant"],[data-content-search-unit-key$=":assistant"],[data-chatgpt-search-unit-key$=":assistant"],[data-conversation-role="assistant"],[data-assistant-markdown],[data-markdown-text-style="assistant-message"]';
-        const markerSelector = [turnSelector,roleSelector,unitSelector,messageSelector,headingSelector,bodySelector].join(',');
-        const root = document.scrollingElement;
-        const isVisible = node => node.isConnected !== false &&
-          !node.closest('[hidden],[inert],[aria-hidden="true"]') &&
-          node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
-        const anchors = [];
-        const seen = new Set();
-        for (const marker of document.querySelectorAll(markerSelector)) {
-          if (marker.closest('[hidden],[inert],[aria-hidden="true"]') || marker.closest(assistantSelector)) continue;
-          const unit = marker.closest(unitSelector);
-          const modernTurn = marker.closest('[data-content-search-turn-key]') || marker.closest('[data-turn-key]');
-          // A mixed-role turn may contain the answer below the prompt.
-          // Only promote to a wrapper when it contains no assistant marker.
-          const legacyTurn = marker.closest(wrapperSelector);
-          const userOnly = node => node && !node.querySelector?.(assistantSelector);
-          const semantic = marker.closest(turnSelector) || marker.closest(messageSelector);
-          const role = marker.closest(roleSelector);
-          const bubble = marker.closest(bodySelector);
-          const anchor = (userOnly(semantic) ? semantic : null) ||
-            (userOnly(modernTurn) ? modernTurn : null) ||
-            (userOnly(legacyTurn) ? legacyTurn : null) || unit || role || bubble ||
-            (marker.getAttribute('data-conversation-role') === 'user' ? marker.parentElement : marker);
-          if (!anchor || !userOnly(anchor) || seen.has(anchor) || !isVisible(anchor)) continue;
-          // If a message body or heading also matched inside an already
-          // recognized sent message, retain only its enclosing message anchor.
-          let nested = false;
-          for (let parent=anchor.parentElement; parent; parent=parent.parentElement) {
-            if (seen.has(parent)) { nested=true; break; }
-          }
-          if (nested) continue;
-          seen.add(anchor);
-          const id = anchor.getAttribute('data-turn-id') || anchor.getAttribute('data-turn-key') ||
-            anchor.getAttribute('data-content-search-turn-key') ||
-            anchor.getAttribute('data-content-search-unit-key') || anchor.getAttribute('data-chatgpt-search-unit-key') ||
-            marker.getAttribute('data-message-id') || anchor.getAttribute('data-message-id') ||
-            anchor.getAttribute('id') ||
-            (anchor.getAttribute('data-testid') !== 'conversation-turn' ? anchor.getAttribute('data-testid') : null) || null;
-          anchors.push({node:anchor,id});
-        }
-        if (!anchors.length) return {error:'not-found'};
-
-        // Group by actual scroll ancestor. A secondary pane/hidden duplicate
-        // must not force the entire conversation onto document.scrollingElement.
-        const scrollParent = node => {
-          let hiddenFallback = null;
-          for (let parent=node.parentElement; parent && parent!==root; parent=parent.parentElement) {
-            if (parent === document.body || parent.clientHeight <= 80 || parent.scrollHeight <= parent.clientHeight+1) continue;
-            const overflow = getComputedStyle(parent).overflowY;
-            if (/^(auto|scroll|overlay)$/.test(overflow)) return parent;
-            if (!hiddenFallback && overflow === 'hidden') hiddenFallback = parent;
-          }
-          return hiddenFallback || root;
-        };
-        const groups = new Map();
-        for (const item of anchors) {
-          const el=scrollParent(item.node);
-          if (!el) continue;
-          if (!groups.has(el)) groups.set(el,[]);
-          groups.get(el).push(item);
-        }
-        if (!groups.size) return {error:'not-found'};
-        const groupScore = ([el,items]) => {
-          // Transcript wins over a sidebar/small panel, including when
-          // content is mounted outside the first main in the document.
-          const primary = items.some(item=>item.node.closest('main,[role="main"]'));
-          const timeline = el.getAttribute?.('data-app-action-timeline-scroll') != null ||
-            el.getAttribute?.('data-swipable-detail-body') != null;
-          return (timeline ? 2000000 : 0) + (primary ? 1000000 : 0) + items.length*1000 + Math.min(el.clientHeight,999);
-        };
-        const [el,items] = Array.from(groups).sort((a,b)=>groupScore(b)-groupScore(a))[0];
-        const isRoot=el===root;
-        const current=el.scrollTop;
-        const bounds=responseScrollBounds(el);
-        const viewportTop=isRoot ? 0 : el.getBoundingClientRect().top+(el.clientTop||0);
-        const inset=Math.max(12,parseFloat(getComputedStyle(el).scrollPaddingTop)||0);
-        const candidates=items.map(item=>({...item,y:current+item.node.getBoundingClientRect().top-viewportTop-inset}))
-          .filter(item=>Number.isFinite(item.y)).sort((a,b)=>a.y-b.y);
-        if (!candidates.length) return {error:'not-found'};
-        return {route,el,isRoot,current,bounds,inset,candidates};
-      };
-      const sameResponse=(a,b)=>a&&b&&(a.node===b.node || (a.id&&a.id===b.id));
-      let responseListSnapshot=null, responseListGeneration=0;
-      // Keep broad scroll anchors, but read only the prompt body for previews.
-      const sentMessagePreview = node => {
-        const body = '[data-user-message-bubble],[data-markdown-text-style="user-message"],[data-message-content],.whitespace-pre-wrap';
-        const chrome = '[hidden],[inert],[aria-hidden="true"],.sr-only,.visually-hidden,[data-message-attribution],h1[data-conversation-role],h2[data-conversation-role],h3[data-conversation-role],h4[data-conversation-role],h5[data-conversation-role],h6[data-conversation-role],button,[role="button"],[role="status"],[role="toolbar"],[data-testid*="duration"],[data-testid*="status"],[data-testid*="action"],[data-testid*="processing"],script,style,svg';
-        const attachments = 'img,video,audio,[data-attachment-id],[data-file-id],[data-testid*="attachment"],[data-testid*="file-preview"]';
-        const primary = node.matches?.(body) ? [node] : Array.from(node.querySelectorAll?.(body)||[]);
-        const roots = primary.length ? primary.filter(n=>!primary.some(p=>p!==n && p.contains(n))) : [node];
-        const parts=[];
-        let hasAttachment=false;
-        const visit = n => {
-          if(n.nodeType===3){parts.push(n.nodeValue||'');return;}
-          if(n.matches?.(attachments)){hasAttachment=true;return;}
-          if(n.matches?.(chrome))return;
-          if(n.nodeType===1 && getComputedStyle(n).display==='none')return;
-          if(n.childNodes) {
-            for(const child of n.childNodes)visit(child);
-            if(n.matches?.('div,p,li,br,pre,blockquote'))parts.push(' ');
-          } else if(n.textContent) parts.push(n.textContent);
-        };
-        for(const root of roots)visit(root);
-        hasAttachment=hasAttachment || !!node.querySelector?.(attachments);
-        const text=parts.join('').trim().replace(/\\s+/g,' ');
-        const chars=Array.from(text);
-        return {preview:chars.slice(0,240).join('')+(chars.length>240?'…':''),hasAttachment};
-      };
-      const responseList = () => {
-        const resolved=resolveResponses();
-        if (resolved.error) { responseListSnapshot=null; return {ticket:'',items:[]}; }
-        const {route,el,candidates}=resolved;
-        const ticket=String(++responseListGeneration);
-        // Only DOM identity and short plain-text previews, scoped to this page.
-        responseListSnapshot={ticket,route,el,items:candidates};
-        return {ticket,items:candidates.map((item,index)=>{
-          return {index,...sentMessagePreview(item.node)};
-        }).reverse()};
-      };
-      const clearResponseList = ticket => {
-        if (responseListSnapshot?.ticket===ticket) responseListSnapshot=null;
-        return true;
-      };
-      const selectResponse = (ticket,index) => {
-        const snapshot=responseListSnapshot;
-        if (!snapshot || snapshot.ticket!==ticket || snapshot.route!==composerRouteKey() ||
-            !Number.isInteger(index) || !snapshot.items[index]) return 'not-found';
-        responseListSnapshot=null;
-        const resolved=resolveResponses();
-        if (resolved.error || resolved.el!==snapshot.el) return 'not-found';
-        const target=resolved.candidates.find(item=>sameResponse(item,snapshot.items[index]));
-        return target ? jumpToResponse(resolved,target) : 'not-found';
-      };
-      const previousResponse = () => {
-        const resolved=resolveResponses();
-        if (resolved.error) { responseJump=null; return resolved.error; }
-        const {route,el,current,bounds,candidates}=resolved;
-        const clamp=y=>Math.max(bounds.min,Math.min(bounds.max,y));
-        const newest=candidates[candidates.length-1];
-        const previous=responseJump;
-        let index=-1;
-        if (previous && previous.route===route && previous.el===el && sameResponse(previous.newest,newest)) {
-          const last=candidates.findIndex(item=>sameResponse(item,previous.target));
-          if (last>=0 && Math.abs(current-clamp(candidates[last].y))<=24) {
-            index=last-1;
-            if (index<0) return 'at-start';
-          }
-        }
-        if (index<0) {
-          // From the bottom, read the latest sent message, even if its start
-          // is already on screen. From a manual position, move strictly up.
-          if (bounds.max-current<=24) index=candidates.length-1;
-          else {
-            for (let k=candidates.length-1;k>=0;k--) {
-              if (candidates[k].y<current-2) { index=k; break; }
-            }
-          }
-        }
-        if (index<0) { responseJump=null; return 'at-start'; }
-        return jumpToResponse(resolved,candidates[index]);
-      };
-      const jumpToResponse = (resolved,target) => {
-        const {route,el,isRoot,bounds,inset,candidates}=resolved;
-        const newest=candidates[candidates.length-1];
-        const top=Math.max(bounds.min,Math.min(bounds.max,target.y));
-        touchedPath=location.pathname;
-        pendingScrollRestore=null;
-        const jump={route,el,newest,target};
-        responseJump=jump;
-        // Keep the ordinary edge-navigation and persistence bridge pointed
-        // at this same transcript, even when it is not the first main.
-        scroller=el;
-        scrollPath=location.pathname;
-
-        // Always jump immediately, including pages that set scroll-behavior:
-        // smooth. Use a direct assignment with a temporary CSS override if
-        // WebKit does not accept/execute the instant option.
-        const move=position=>{
-          try { el.scrollTo({top:position,behavior:'instant'}); } catch (_) {}
-          if (Math.abs(el.scrollTop-position)<=2) return;
-          const style=el.style;
-          const old=style?.getPropertyValue('scroll-behavior')||'';
-          const priority=style?.getPropertyPriority('scroll-behavior')||'';
-          try {
-            style?.setProperty('scroll-behavior','auto','important');
-            el.scrollTop=position;
-          } finally {
-            if (old) style?.setProperty('scroll-behavior',old,priority);
-            else style?.removeProperty('scroll-behavior');
-          }
-        };
-        move(top);
-        if (Math.abs(el.scrollTop-top)>3) {
-          responseJump=null;
-          return 'blocked';
-        }
-        // Correct a single immediate layout/scroll-anchor adjustment by the
-        // host SPA. Never start a timer loop or fight a subsequent user tap.
-        if (typeof requestAnimationFrame==='function') requestAnimationFrame(()=>{
-          if (responseJump!==jump || composerRouteKey()!==route || !el.isConnected ||
-              !target.node.isConnected) return;
-          const start=isRoot ? 0 : el.getBoundingClientRect().top+(el.clientTop||0);
-          const limits=responseScrollBounds(el);
-          const updated=Math.max(limits.min,Math.min(limits.max,
-            el.scrollTop+target.node.getBoundingClientRect().top-start-inset));
-          if (Math.abs(el.scrollTop-updated)>3) move(updated);
-        });
-        return 'jumped';
-      };
-
-      window.__chatWrapper = {
-        pasteText,
-        previousResponse,
-        responseList,
-        selectResponse,
-        clearResponseList,
-        pasteClipboard,
-        position: scrollPosition,
-        scrollSnapshot,
-        scrollToEdge: edge => {
-          responseJump = null;
-          pendingScrollRestore = null;
-          // Explicit edge commands may target the most recently scrolled
-          // pane outside a chat, including a settings dialog.
-          const pageTarget = !isConversationPath(location.pathname) &&
-            scrollPath === location.pathname && pageScrollTarget?.isConnected &&
-            !pageScrollTarget.closest?.('[hidden],[inert],[aria-hidden="true"]') &&
-            pageScrollTarget.scrollHeight > pageScrollTarget.clientHeight + 1 ? pageScrollTarget : null;
-          const el = pageTarget || find();
-          if (!el) return false;
-          const bounds = responseScrollBounds(el);
-          const top = edge === 'top' ? bounds.min : bounds.max;
-          if (typeof el.scrollTo === 'function') {
-            try { el.scrollTo({top, behavior: 'smooth'}); return true; } catch (_) {}
-          }
-          el.scrollTop = top;
-          return true;
-        },
-        restore: (path, y) => {
-          if (!isConversationPath(path) || path !== location.pathname || path === touchedPath || !Number.isFinite(y) || y <= 0) return;
-          const restore = {path};
-          pendingScrollRestore = restore;
-          let attempts = 0;
-          const apply = () => {
-            if (pendingScrollRestore !== restore) return;
-            if (path !== location.pathname || attempts++ >= 8) {
-              pendingScrollRestore = null;
-              return;
-            }
-            const el = find();
-            if (el && !el.closest?.('[hidden],[inert],[aria-hidden="true"],[role="dialog"],[role="menu"]') &&
-                el.scrollHeight - el.clientHeight >= y - 2) {
-              el.scrollTop = y;
-              pendingScrollRestore = null;
-              return;
-            }
-            setTimeout(apply, 300);
-          };
-          apply();
-        }
-      };
-
-      // Inspect only newly added nodes containing the actual App Store listing.
-      // Avoid full-page querySelectorAll + layout reads on each streaming token.
-      const selector = 'a[href*="apps.apple.com"][href*="6448311069"],a[href^="itms-apps:"][href*="6448311069"]';
-      const hide = a => {
-        let n = a;
-        for (let i=0;i<5 && n && n!==document.body;i++,n=n.parentElement) {
-          const p = getComputedStyle(n).position;
-          if (p !== 'fixed' && p !== 'sticky' && n.getAttribute('role') !== 'banner') continue;
-          const r = n.getBoundingClientRect();
-          if (r.height > 0 && r.height < 180 && r.width > innerWidth*.5) {
-            n.style.setProperty('display','none','important'); break;
-          }
-        }
-      };
-      const boot = () => {
-        if (!document.body) return;
-        document.body.querySelectorAll(selector).forEach(hide);
-        const pending = new Set();
-        let timer = null, queuedAt = 0;
-        const transcript = '[data-message-author-role],[data-testid^="conversation-turn-"],[data-message-role],[data-message-author],[data-turn],[data-turn-key],[data-content-search-turn-key],[data-content-search-unit-key],[data-chatgpt-search-unit-key],[data-conversation-transcript]';
-        const flush = () => {
-          const now = performance.now();
-          // Give active scroll gestures priority, but bound banner delay.
-          if (now-lastScrollAt < 250 && now-queuedAt < 1800) {
-            timer = setTimeout(flush,300); return;
-          }
-          timer = null;
-          const roots = Array.from(pending);
-          pending.clear();
-          for (const n of roots) {
-            if (!n.isConnected || n.closest(transcript)) continue;
-            if (n.matches(selector)) hide(n);
-            else if (n.childElementCount) {
-              for (const a of n.querySelectorAll(selector)) if (!a.closest(transcript)) hide(a);
-            }
-          }
-        };
-        new MutationObserver(records => {
-          for (const r of records) {
-            if (r.target.closest?.(transcript)) continue;
-            for (const n of r.addedNodes) {
-              if (!(n instanceof Element) || n.closest(transcript)) continue;
-              if (!n.childElementCount && !n.matches(selector)) continue;
-              if (pending.size >= 32) { pending.clear(); pending.add(document.body); break; }
-              if (!pending.has(document.body)) pending.add(n);
-            }
-            if (pending.has(document.body)) break;
-          }
-          if (!pending.size || timer !== null) return;
-          queuedAt = performance.now();
-          timer = setTimeout(flush,400);
-        }).observe(document.body, {childList:true, subtree:true});
-      };
-      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, {once:true});
-      else boot();
-    })();
-    """
 }

@@ -27,6 +27,7 @@ struct ToolbarSettingsTest {
         config.add(.previousResponse)
         precondition(config.actions.last == .previousResponse)
         precondition(ToolbarAction.previousResponse.accessibilityIdentifier == "toolbar.previousResponse")
+        precondition(ToolbarAction.previousResponse.localizedAccessibilityHint == NSLocalizedString("Hold to choose a sent message", comment: ""))
         precondition(config.remove(.previousResponse))
 
         var single = ToolbarConfiguration(actions: [.reload])
@@ -118,6 +119,38 @@ struct ToolbarSettingsTest {
             precondition(error == .untrustedURL)
         } catch {
             preconditionFailure("Unexpected error: \(error)")
+        }
+
+        // Foreign GitHub repository URL and prerelease builds must not prompt stable users.
+        let foreignRepoJSON = """
+        {
+          "tag_name": "v9.0.0",
+          "html_url": "https://github.com/another-owner/other-repo/releases/tag/v9.0.0",
+          "draft": false,
+          "assets": []
+        }
+        """.data(using: .utf8)!
+        do {
+            _ = try AppUpdateChecker.parseLatestRelease(data: foreignRepoJSON, currentVersion: "1.0.0")
+            preconditionFailure("Foreign repo URL must throw")
+        } catch let error as AppUpdateChecker.ParseError {
+            precondition(error == .untrustedURL)
+        } catch {
+            preconditionFailure("Unexpected error: \(error)")
+        }
+
+        let prereleaseJSON = """
+        {
+          "tag_name": "v9.0.0-beta.1",
+          "html_url": "https://github.com/quangtruong2003/chatgpt-ios-wrapper/releases/tag/v9.0.0-beta.1",
+          "draft": false,
+          "prerelease": true,
+          "assets": []
+        }
+        """.data(using: .utf8)!
+        let prereleaseOutcome = try! AppUpdateChecker.parseLatestRelease(data: prereleaseJSON, currentVersion: "1.10.0")
+        guard case .upToDate = prereleaseOutcome else {
+            preconditionFailure("Prerelease must be treated as upToDate for stable channel")
         }
 
         print("Toolbar settings customization, persistence, and update checker: PASS")

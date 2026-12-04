@@ -278,6 +278,7 @@ struct ToolbarSettingsScreen: View {
 
 private struct ToolbarLivePreviewCard: View {
     let config: ToolbarConfiguration
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -300,17 +301,15 @@ private struct ToolbarLivePreviewCard: View {
                     .background(Color(white: 0.20), in: Capsule())
 
                     HStack(spacing: 0) {
-                        ForEach(config.actions.prefix(8)) { action in
-                            Image(systemName: action.symbolName)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                        }
-                        if config.actions.count > 8 {
-                            Text("+\(config.actions.count - 8)")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 0) {
+                                ForEach(config.actions) { action in
+                                    Image(systemName: action.symbolName)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(minWidth: 34, maxWidth: .infinity)
+                                }
+                            }
                         }
                         Rectangle()
                             .fill(Color.white.opacity(0.20))
@@ -318,7 +317,7 @@ private struct ToolbarLivePreviewCard: View {
                         Image(systemName: "keyboard.chevron.compact.down")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
+                            .frame(width: 34)
                     }
                     .padding(.horizontal, 4)
                     .frame(height: 36)
@@ -329,7 +328,7 @@ private struct ToolbarLivePreviewCard: View {
                     .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
                 }
                 .padding(.vertical, 6)
-                .animation(.easeOut(duration: 0.15), value: config.dockedComposerGap)
+                .transition(.opacity)
             } else {
                 HStack(alignment: .center, spacing: 14) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -342,18 +341,19 @@ private struct ToolbarLivePreviewCard: View {
                             .frame(height: 12)
                             .frame(maxWidth: 120)
                     }
-                    Spacer()
+                    Spacer(minLength: 8)
                     HStack(spacing: 8) {
-                        ForEach(config.actions.prefix(6)) { action in
-                            Image(systemName: action.symbolName)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.white)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(config.actions) { action in
+                                    Image(systemName: action.symbolName)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                            .padding(.vertical, 2)
                         }
-                        if config.actions.count > 6 {
-                            Text("+\(config.actions.count - 6)")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
+                        .frame(maxWidth: 184)
                         Rectangle()
                             .fill(Color.white.opacity(0.20))
                             .frame(width: 1, height: 16)
@@ -367,9 +367,13 @@ private struct ToolbarLivePreviewCard: View {
                     .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
                 }
                 .padding(.vertical, 6)
+                .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity)
+        .animation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.28, dampingFraction: 0.92), value: config.docked)
+        .animation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.24, dampingFraction: 0.94), value: config.actions)
+        .animation(.easeOut(duration: 0.15), value: config.dockedComposerGap)
         .accessibilityHidden(true)
     }
 }
