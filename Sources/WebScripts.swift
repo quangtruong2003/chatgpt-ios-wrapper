@@ -1556,6 +1556,15 @@ enum WebScripts {
           if (!el) return false;
           const bounds = responseScrollBounds(el);
           const top = edge === 'top' ? bounds.min : bounds.max;
+          let reduced = false;
+          try { reduced = typeof window.matchMedia === 'function' && !!window.matchMedia('(prefers-reduced-motion: reduce)')?.matches; } catch (_) {}
+          if (reduced) {
+            if (typeof el.scrollTo === 'function') {
+              try { el.scrollTo({top, behavior: 'instant'}); } catch (_) {}
+            }
+            if (Math.abs(el.scrollTop - top) > 2) el.scrollTop = top;
+            return true;
+          }
           if (typeof el.scrollTo === 'function') {
             try { el.scrollTo({top, behavior: 'smooth'}); return true; } catch (_) {}
           }

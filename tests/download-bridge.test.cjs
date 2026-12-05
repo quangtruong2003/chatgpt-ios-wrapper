@@ -1134,6 +1134,58 @@ checkComposerViewportCoalescing();
     assert.deepEqual(Array.from(attachedFiles[0].bytes), [7, 8, 9]);
   }
 
+  // scrollToEdge must respect prefers-reduced-motion: reduce (instant) vs default (smooth).
+  {
+    const prevPath = sandbox.location.pathname;
+    const prevQSA = sandbox.document.querySelectorAll;
+    const prevQS = sandbox.document.querySelector;
+    const prevGCS = sandbox.getComputedStyle;
+    const prevScrollEl = sandbox.document.scrollingElement;
+    const prevMatchMedia = sandbox.window.matchMedia;
+    const calls = [];
+    const scrollerEl = {
+      scrollHeight: 2000, clientHeight: 600, scrollTop: 500,
+      closest: () => null,
+      scrollTo(opts) { calls.push(opts); this.scrollTop = opts.top; }
+    };
+    sandbox.location.pathname = '/c/reduced-motion-edge';
+    sandbox.document.querySelectorAll = () => [];
+    sandbox.document.querySelector = () => null;
+    sandbox.document.scrollingElement = scrollerEl;
+    sandbox.getComputedStyle = () => ({ flexDirection: 'column', overflowY: 'auto' });
+
+    sandbox.window.matchMedia = q => ({ matches: false });
+    assert.equal(bridge.scrollToEdge('top'), true);
+    assert.equal(calls.at(-1).top, 0);
+    assert.equal(calls.at(-1).behavior, 'smooth');
+
+    sandbox.window.matchMedia = q => ({ matches: q.includes('prefers-reduced-motion') });
+    assert.equal(bridge.scrollToEdge('bottom'), true);
+    assert.equal(calls.at(-1).top, 1400);
+    assert.equal(calls.at(-1).behavior, 'instant');
+
+    // If WebKit ignores behavior:'instant', scrollTop must still jump immediately.
+    scrollerEl.scrollTop = 500;
+    scrollerEl.scrollTo = opts => { calls.push(opts); };
+    assert.equal(bridge.scrollToEdge('top'), true);
+    assert.equal(calls.at(-1).behavior, 'instant');
+    assert.equal(scrollerEl.scrollTop, 0);
+
+    // If matchMedia throws, gracefully fall back to smooth scroll without throwing.
+    sandbox.window.matchMedia = () => { throw new Error('blocked'); };
+    scrollerEl.scrollTo = opts => { calls.push(opts); scrollerEl.scrollTop = opts.top; };
+    assert.equal(bridge.scrollToEdge('bottom'), true);
+    assert.equal(calls.at(-1).behavior, 'smooth');
+    assert.equal(scrollerEl.scrollTop, 1400);
+
+    sandbox.location.pathname = prevPath;
+    sandbox.document.querySelectorAll = prevQSA;
+    sandbox.document.querySelector = prevQS;
+    sandbox.getComputedStyle = prevGCS;
+    sandbox.document.scrollingElement = prevScrollEl;
+    sandbox.window.matchMedia = prevMatchMedia;
+  }
+
   // Verify 100% zero-waste localization parity across Swift sources and .strings bundles.
   const parseStrings = filePath => {
     const raw = fs.readFileSync(filePath, 'utf8');

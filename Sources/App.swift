@@ -86,25 +86,131 @@ struct BrowserNotice: Identifiable, Equatable {
 }
 
 @MainActor
-final class BrowserStatus: ObservableObject {
+final class BrowserProgressState: ObservableObject {
     @Published var progress: Double?
+}
+
+@MainActor
+final class BrowserFailureState: ObservableObject {
     @Published var failure: String?
+}
+
+@MainActor
+final class BrowserBannerState: ObservableObject {
+    @Published var isOffline = false
+    @Published var imageLoading = false
+    @Published var notice: BrowserNotice?
+}
+
+@MainActor
+final class BrowserDownloadState: ObservableObject {
     @Published var download: DownloadedFile?
-    @Published var showDownloads = false
-    @Published var showSettings = false
-    @Published var toolbarSettings = ToolbarConfiguration()
-    @Published var checkingForUpdates = false
     @Published var downloadCount = 0
     @Published var downloadProgress: Double?
     @Published var activeDownloadName: String?
-    @Published var imageLoading = false
+    @Published var canCancelDownloads = false
+}
+
+@MainActor
+final class BrowserToolbarState: ObservableObject {
     @Published var canGoBack = false
     @Published var canGoForward = false
     @Published var capturingScreenshot = false
     @Published var pasting = false
-    @Published var canCancelDownloads = false
-    @Published var notice: BrowserNotice?
-    @Published var isOffline = false
+    @Published var toolbarSettings = ToolbarConfiguration()
+}
+
+@MainActor
+final class BrowserPresentationState: ObservableObject {
+    @Published var showDownloads = false
+    @Published var showSettings = false
+    @Published var checkingForUpdates = false
+}
+
+/// Domain-isolated observable state container so high-frequency updates
+/// (page load progress, 10 Hz download progress, transient banners, continuous
+/// slider drags) only invalidate their own minimal SwiftUI subtree.
+@MainActor
+final class BrowserStatus {
+    let progressState = BrowserProgressState()
+    let failureState = BrowserFailureState()
+    let bannerState = BrowserBannerState()
+    let downloadState = BrowserDownloadState()
+    let toolbarState = BrowserToolbarState()
+    let presentationState = BrowserPresentationState()
+
+    var progress: Double? {
+        get { progressState.progress }
+        set { if progressState.progress != newValue { progressState.progress = newValue } }
+    }
+    var failure: String? {
+        get { failureState.failure }
+        set { if failureState.failure != newValue { failureState.failure = newValue } }
+    }
+    var download: DownloadedFile? {
+        get { downloadState.download }
+        set { if downloadState.download?.id != newValue?.id { downloadState.download = newValue } }
+    }
+    var showDownloads: Bool {
+        get { presentationState.showDownloads }
+        set { if presentationState.showDownloads != newValue { presentationState.showDownloads = newValue } }
+    }
+    var showSettings: Bool {
+        get { presentationState.showSettings }
+        set { if presentationState.showSettings != newValue { presentationState.showSettings = newValue } }
+    }
+    var toolbarSettings: ToolbarConfiguration {
+        get { toolbarState.toolbarSettings }
+        set { if toolbarState.toolbarSettings != newValue { toolbarState.toolbarSettings = newValue } }
+    }
+    var checkingForUpdates: Bool {
+        get { presentationState.checkingForUpdates }
+        set { if presentationState.checkingForUpdates != newValue { presentationState.checkingForUpdates = newValue } }
+    }
+    var downloadCount: Int {
+        get { downloadState.downloadCount }
+        set { if downloadState.downloadCount != newValue { downloadState.downloadCount = newValue } }
+    }
+    var downloadProgress: Double? {
+        get { downloadState.downloadProgress }
+        set { if downloadState.downloadProgress != newValue { downloadState.downloadProgress = newValue } }
+    }
+    var activeDownloadName: String? {
+        get { downloadState.activeDownloadName }
+        set { if downloadState.activeDownloadName != newValue { downloadState.activeDownloadName = newValue } }
+    }
+    var imageLoading: Bool {
+        get { bannerState.imageLoading }
+        set { if bannerState.imageLoading != newValue { bannerState.imageLoading = newValue } }
+    }
+    var canGoBack: Bool {
+        get { toolbarState.canGoBack }
+        set { if toolbarState.canGoBack != newValue { toolbarState.canGoBack = newValue } }
+    }
+    var canGoForward: Bool {
+        get { toolbarState.canGoForward }
+        set { if toolbarState.canGoForward != newValue { toolbarState.canGoForward = newValue } }
+    }
+    var capturingScreenshot: Bool {
+        get { toolbarState.capturingScreenshot }
+        set { if toolbarState.capturingScreenshot != newValue { toolbarState.capturingScreenshot = newValue } }
+    }
+    var pasting: Bool {
+        get { toolbarState.pasting }
+        set { if toolbarState.pasting != newValue { toolbarState.pasting = newValue } }
+    }
+    var canCancelDownloads: Bool {
+        get { downloadState.canCancelDownloads }
+        set { if downloadState.canCancelDownloads != newValue { downloadState.canCancelDownloads = newValue } }
+    }
+    var notice: BrowserNotice? {
+        get { bannerState.notice }
+        set { if bannerState.notice != newValue { bannerState.notice = newValue } }
+    }
+    var isOffline: Bool {
+        get { bannerState.isOffline }
+        set { if bannerState.isOffline != newValue { bannerState.isOffline = newValue } }
+    }
 }
 
 struct DownloadedFile: Identifiable {
@@ -114,8 +220,202 @@ struct DownloadedFile: Identifiable {
 
 struct BrowserScreen: View {
     let browser: Browser
-    @ObservedObject var status: BrowserStatus
+    let status: BrowserStatus
+
+    var body: some View {
+        ZStack {
+            Color(white: 0.06).ignoresSafeArea()
+            WebSurfaceHost(
+                browser: browser,
+                toolbarState: status.toolbarState,
+                failureState: status.failureState
+            )
+            FailureOverlayView(browser: browser, failureState: status.failureState)
+        }
+        .overlay(alignment: .top) {
+            VStack(spacing: 0) {
+                TopProgressStrip(progressState: status.progressState)
+                TopStatusBanners(browser: browser, bannerState: status.bannerState)
+                TopDownloadBanners(browser: browser, downloadState: status.downloadState)
+            }
+        }
+        .modifier(BrowserSheetHost(browser: browser, presentationState: status.presentationState))
+    }
+}
+
+private struct WebSurfaceHost: View {
+    let browser: Browser
+    @ObservedObject var toolbarState: BrowserToolbarState
+    @ObservedObject var failureState: BrowserFailureState
+
+    var body: some View {
+        WebContainer(
+            browser: browser,
+            canBack: toolbarState.canGoBack,
+            canForward: toolbarState.canGoForward,
+            capturing: toolbarState.capturingScreenshot,
+            pasting: toolbarState.pasting,
+            toolbarSettings: toolbarState.toolbarSettings
+        )
+        // Keep the top safe area for the status bar, but let ChatGPT
+        // use the bottom Home Indicator inset instead of wasting it as a blank gap.
+        // The container-only region keeps keyboard avoidance intact.
+        .ignoresSafeArea(.container, edges: .bottom)
+        .accessibilityHidden(failureState.failure != nil)
+    }
+}
+
+private struct FailureOverlayView: View {
+    let browser: Browser
+    @ObservedObject var failureState: BrowserFailureState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            if let failure = failureState.failure {
+                VStack(spacing: 20) {
+                    ZStack {
+                        Circle()
+                            .fill(Color.white.opacity(0.08))
+                            .frame(width: 64, height: 64)
+                            .overlay(
+                                Circle()
+                                    .stroke(Color.white.opacity(0.14), lineWidth: 0.5)
+                            )
+                        Image(systemName: "wifi.exclamationmark")
+                            .font(.system(size: 28, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityHidden(true)
+
+                    VStack(spacing: 8) {
+                        Text(NSLocalizedString("Unable to load page", comment: ""))
+                            .font(.title3.weight(.semibold))
+                            .multilineTextAlignment(.center)
+                        Text(failure)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: 340)
+
+                    VStack(spacing: 10) {
+                        Button {
+                            browser.retry()
+                        } label: {
+                            Text(NSLocalizedString("Try again", comment: ""))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 24)
+                                .frame(minWidth: 168, minHeight: 46)
+                                .background(Color.white, in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            browser.openHome()
+                        } label: {
+                            Text(NSLocalizedString("New chat", comment: ""))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: 120, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(28)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(white: 0.06))
+                .transition(.opacity)
+            }
+        }
+        .animation(MotionTokens.SwiftUIMotion.standard(reduceMotion: reduceMotion), value: failureState.failure != nil)
+    }
+}
+
+private struct TopProgressStrip: View {
+    @ObservedObject var progressState: BrowserProgressState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            if let progress = progressState.progress {
+                let clamped = max(0.04, min(progress, 1.0))
+                Rectangle()
+                    .fill(Color.primary.opacity(0.85))
+                    .frame(height: 2)
+                    .scaleEffect(x: clamped, y: 1, anchor: .leading)
+                    .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 2, maxHeight: 2)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .animation(MotionTokens.SwiftUIMotion.progress(reduceMotion: reduceMotion), value: progressState.progress)
+    }
+}
+
+/// Interactive 1:1 upward swipe dismissal with soft downward rubber-banding
+/// and velocity projection so top banners feel fluid and interruptible.
+private struct InteractiveDismissBanner<Content: View>: View {
+    let reduceMotion: Bool
+    let onDismiss: () -> Void
+    @ViewBuilder let content: () -> Content
+    @GestureState private var gestureActive = false
+    @State private var dragOffset: CGFloat = 0
+    @State private var dismissed = false
+
+    var body: some View {
+        let upProgress = min(1, max(0, -dragOffset / 72))
+        content()
+            .offset(y: reduceMotion ? 0 : dragOffset)
+            .opacity(reduceMotion ? 1 : (1 - upProgress * 0.45))
+            .gesture(
+                DragGesture(minimumDistance: 10)
+                    .updating($gestureActive) { _, active, _ in
+                        active = true
+                    }
+                    .onChanged { value in
+                        let dy = value.translation.height
+                        guard abs(dy) >= abs(value.translation.width) * 0.75 || dragOffset != 0 else { return }
+                        if dy < 0 {
+                            dragOffset = dy
+                        } else {
+                            dragOffset = MotionTokens.Geometry.rubberband(dy, dimension: 24, constant: 0.35)
+                        }
+                    }
+                    .onEnded { value in
+                        let dy = value.translation.height
+                        let predicted = value.predictedEndTranslation.height
+                        let vertical = abs(dy) > abs(value.translation.width)
+                            || abs(predicted) > abs(value.predictedEndTranslation.width)
+                        if vertical && (dy < -18 || predicted < -54) {
+                            dismissed = true
+                            onDismiss()
+                        } else {
+                            withAnimation(MotionTokens.SwiftUIMotion.snappy(reduceMotion: reduceMotion)) {
+                                dragOffset = 0
+                            }
+                        }
+                    }
+            )
+            .onChange(of: gestureActive) { active in
+                if !active && !dismissed && dragOffset != 0 {
+                    withAnimation(MotionTokens.SwiftUIMotion.snappy(reduceMotion: reduceMotion)) {
+                        dragOffset = 0
+                    }
+                }
+            }
+    }
+}
+
+private struct TopStatusBanners: View {
+    let browser: Browser
+    @ObservedObject var bannerState: BrowserBannerState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private func noticeActionButton(title: String, action: @escaping () -> Void) -> some View {
@@ -130,7 +430,7 @@ struct BrowserScreen: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(Color.primary.opacity(0.14), in: Capsule())
-                .frame(minHeight: 36)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -154,87 +454,51 @@ struct BrowserScreen: View {
     }
 
     private var bannerTransition: AnyTransition {
-        reduceMotion
-            ? .opacity
-            : .asymmetric(
-                insertion: .move(edge: .top).combined(with: .opacity),
-                removal: .move(edge: .top).combined(with: .opacity)
-            )
+        MotionTokens.SwiftUIMotion.bannerTransition(reduceMotion: reduceMotion)
     }
 
     private var bannerAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.30, dampingFraction: 0.92)
+        MotionTokens.SwiftUIMotion.standard(reduceMotion: reduceMotion)
     }
 
     var body: some View {
-        ZStack {
-            Color(white: 0.06).ignoresSafeArea()
-            WebContainer(browser: browser, canBack: status.canGoBack, canForward: status.canGoForward, capturing: status.capturingScreenshot, pasting: status.pasting, toolbarSettings: status.toolbarSettings)
-                // Keep the top safe area for the status bar, but let ChatGPT
-                // use the bottom Home Indicator inset instead of wasting it as a blank gap.
-                // The container-only region keeps keyboard avoidance intact.
-                .ignoresSafeArea(.container, edges: .bottom)
-                .accessibilityHidden(status.failure != nil)
-            if let failure = status.failure {
-                VStack(spacing: 16) {
-                    Image(systemName: "wifi.exclamationmark")
-                        .font(.system(size: 35, weight: .light))
-                        .foregroundStyle(.secondary)
-                    Text(NSLocalizedString("Unable to load page", comment: ""))
-                        .font(.title3.weight(.semibold))
-                    Text(failure)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                    Button(NSLocalizedString("Try again", comment: "")) { browser.retry() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.white)
-                        .foregroundStyle(.black)
-                    Button(NSLocalizedString("New chat", comment: "")) { browser.openHome() }
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(28)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(white: 0.06))
-                .transition(.opacity)
-            }
-        }
-        .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.18), value: status.failure != nil)
-        .overlay(alignment: .top) {
-            if status.progress != nil || status.isOffline || status.imageLoading ||
-                status.downloadCount > 0 || status.download != nil || status.notice != nil {
-            VStack(spacing: 0) {
-                if let progress = status.progress {
-                    GeometryReader { geometry in
-                        Capsule()
-                            .fill(Color.primary.opacity(0.85))
-                            .frame(width: geometry.size.width * max(0.04, min(progress, 1)), height: 2)
-                    }
-                    .frame(height: 2)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                    .transition(.opacity)
-                }
-                if status.isOffline {
-                    HStack(spacing: 8) {
-                        Image(systemName: "wifi.slash")
-                        Text(NSLocalizedString("No internet connection", comment: ""))
-                            .font(.footnote.weight(.medium))
-                        Spacer(minLength: 8)
-                        Button(NSLocalizedString("Retry", comment: "")) { browser.retry() }
+        VStack(spacing: 0) {
+            if bannerState.isOffline {
+                HStack(spacing: 8) {
+                    Image(systemName: "wifi.slash")
+                    Text(NSLocalizedString("No internet connection", comment: ""))
+                        .font(.footnote.weight(.medium))
+                    Spacer(minLength: 8)
+                    Button {
+                        browser.retry()
+                    } label: {
+                        Text(NSLocalizedString("Retry", comment: ""))
                             .font(.footnote.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .shadow(color: .black.opacity(0.26), radius: 10, y: 4)
-                    .frame(maxWidth: 560)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 6)
-                    .transition(bannerTransition)
+                    .buttonStyle(.plain)
                 }
-                if let notice = status.notice {
+                .padding(.leading, 14)
+                .padding(.trailing, 6)
+                .padding(.vertical, 2)
+                .background {
+                    if reduceTransparency {
+                        Capsule().fill(Color(white: 0.14))
+                    } else {
+                        Capsule().fill(.ultraThinMaterial)
+                    }
+                }
+                .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.26), radius: 10, y: 4)
+                .frame(maxWidth: 560)
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                .transition(bannerTransition)
+            }
+            if let notice = bannerState.notice {
+                InteractiveDismissBanner(reduceMotion: reduceMotion, onDismiss: { browser.dismissNotice() }) {
                     HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: 10) {
                         Image(systemName: noticeSymbol(notice.kind))
                             .foregroundStyle(noticeTint(notice.kind))
@@ -263,165 +527,264 @@ struct BrowserScreen: View {
                             Image(systemName: "xmark")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
-                                .frame(minWidth: 36, minHeight: 36)
+                                .frame(minWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(Text(NSLocalizedString("Dismiss", comment: "")))
                     }
                     .padding(.leading, 14)
-                    .padding(.trailing, 4)
-                    .padding(.vertical, 6)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
-                    .frame(maxWidth: 560)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 6)
-                    .gesture(
-                        DragGesture(minimumDistance: 12)
-                            .onEnded { value in
-                                if value.translation.height < -14 && abs(value.translation.height) > abs(value.translation.width) {
-                                    browser.dismissNotice()
-                                }
-                            }
+                    .padding(.trailing, 2)
+                    .padding(.vertical, 2)
+                    .background {
+                        if reduceTransparency {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(white: 0.14))
+                        } else {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.regularMaterial)
+                        }
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Color.white.opacity(0.14), lineWidth: 0.5)
                     )
-                    .transition(bannerTransition)
-                }
-                if status.imageLoading {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text(NSLocalizedString("Opening image…", comment: "")).font(.footnote.weight(.medium))
-                    }
-                    .padding(12)
-                    .background(.regularMaterial, in: Capsule())
-                    .shadow(color: .black.opacity(0.24), radius: 10, y: 4)
-                    .padding(.top, 6)
-                    .allowsHitTesting(false)
-                    .transition(bannerTransition)
-                }
-                if status.downloadCount > 0 {
-                    HStack(spacing: 10) {
-                        Button { browser.openDownloadsHub() } label: {
-                            HStack(spacing: 10) {
-                                if let fraction = status.downloadProgress {
-                                    ProgressView(value: fraction)
-                                        .frame(width: 64)
-                                } else {
-                                    ProgressView()
-                                }
-                                Text(status.downloadCount > 1
-                                     ? String(format: NSLocalizedString("Downloading %d files…", comment: ""), status.downloadCount)
-                                     : (status.activeDownloadName ?? NSLocalizedString("Downloading file…", comment: "")))
-                                    .font(.footnote.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer(minLength: 4)
-                                if let fraction = status.downloadProgress {
-                                    Text(fraction, format: .percent.precision(.fractionLength(0)))
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .frame(minHeight: 32)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        if status.canCancelDownloads {
-                            Button { browser.cancelActiveDownloads() } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 21))
-                                    .foregroundStyle(.secondary)
-                                    .frame(minWidth: 36, minHeight: 36)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(Text(NSLocalizedString("Cancel downloads", comment: "")))
-                        }
-                    }
-                    .padding(.leading, 12)
-                    .padding(.trailing, status.canCancelDownloads ? 4 : 12)
-                    .padding(.vertical, 6)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
                     .frame(maxWidth: 560)
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
-                    .transition(bannerTransition)
                 }
-                if let file = status.download {
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(NSLocalizedString("Download complete", comment: ""))
-                                .font(.footnote.weight(.semibold))
-                            Text(file.url.lastPathComponent)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                .id(notice.id)
+                .transition(bannerTransition)
+            }
+            if bannerState.imageLoading {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text(NSLocalizedString("Opening image…", comment: ""))
+                        .font(.footnote.weight(.medium))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background {
+                    if reduceTransparency {
+                        Capsule().fill(Color(white: 0.14))
+                    } else {
+                        Capsule().fill(.regularMaterial)
+                    }
+                }
+                .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.24), radius: 10, y: 4)
+                .padding(.top, 6)
+                .allowsHitTesting(false)
+                .transition(bannerTransition)
+            }
+        }
+        .animation(bannerAnimation, value: bannerState.isOffline)
+        .animation(bannerAnimation, value: bannerState.notice)
+        .animation(bannerAnimation, value: bannerState.imageLoading)
+    }
+}
+
+private struct TopDownloadBanners: View {
+    let browser: Browser
+    @ObservedObject var downloadState: BrowserDownloadState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var bannerTransition: AnyTransition {
+        MotionTokens.SwiftUIMotion.bannerTransition(reduceMotion: reduceMotion)
+    }
+
+    private var bannerAnimation: Animation {
+        MotionTokens.SwiftUIMotion.standard(reduceMotion: reduceMotion)
+    }
+
+    private func downloadCompleteActions(for file: DownloadedFile) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                browser.openDownloadedFile(file)
+            } label: {
+                Text(NSLocalizedString("Open", comment: ""))
+                    .font(.footnote.weight(.semibold))
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(0.14), in: Capsule())
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            Button {
+                browser.shareDownloadedFile(file)
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.footnote.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(NSLocalizedString("Share", comment: "")))
+            Button { downloadState.download = nil } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(NSLocalizedString("Dismiss", comment: "")))
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if downloadState.downloadCount > 0 {
+                HStack(spacing: 10) {
+                    Button { browser.openDownloadsHub() } label: {
+                        HStack(spacing: 10) {
+                            if let fraction = downloadState.downloadProgress {
+                                ProgressView(value: fraction)
+                                    .frame(width: 64)
+                            } else {
+                                ProgressView()
+                            }
+                            Text(downloadState.downloadCount > 1
+                                 ? String(format: NSLocalizedString("Downloading %d files…", comment: ""), downloadState.downloadCount)
+                                 : (downloadState.activeDownloadName ?? NSLocalizedString("Downloading file…", comment: "")))
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.primary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
+                            Spacer(minLength: 4)
+                            if let fraction = downloadState.downloadProgress {
+                                Text(fraction, format: .percent.precision(.fractionLength(0)))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                        Spacer(minLength: 4)
-                        Button(NSLocalizedString("Open", comment: "")) {
-                            browser.openDownloadedFile(file)
-                        }
-                        .font(.footnote.weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 8)
-                        Button {
-                            browser.shareDownloadedFile(file)
-                        } label: {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.footnote.weight(.semibold))
-                                .frame(minWidth: 36, minHeight: 36)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if downloadState.canCancelDownloads {
+                        Button { browser.cancelActiveDownloads() } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 21))
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(Text(NSLocalizedString("Share", comment: "")))
-                        Button { status.download = nil } label: {
-                            Image(systemName: "xmark")
-                                .font(.caption.weight(.semibold))
-                                .frame(minWidth: 36, minHeight: 36)
-                                .contentShape(Rectangle())
+                        .accessibilityLabel(Text(NSLocalizedString("Cancel downloads", comment: "")))
+                    }
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, downloadState.canCancelDownloads ? 2 : 12)
+                .padding(.vertical, 2)
+                .background {
+                    if reduceTransparency {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(white: 0.14))
+                    } else {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.regularMaterial)
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(Color.white.opacity(0.14), lineWidth: 0.5)
+                )
+                .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
+                .frame(maxWidth: 560)
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                .transition(bannerTransition)
+            }
+            if let file = downloadState.download {
+                InteractiveDismissBanner(reduceMotion: reduceMotion, onDismiss: { downloadState.download = nil }) {
+                    Group {
+                        if dynamicTypeSize >= .xxLarge {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(alignment: .top, spacing: 6) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(.green)
+                                        .padding(.top, 2)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(NSLocalizedString("Download complete", comment: ""))
+                                            .font(.footnote.weight(.semibold))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Text(file.url.lastPathComponent)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                            .truncationMode(.middle)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                downloadCompleteActions(for: file)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
+                        } else {
+                            HStack(spacing: 6) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(.green)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(NSLocalizedString("Download complete", comment: ""))
+                                        .font(.footnote.weight(.semibold))
+                                        .lineLimit(1)
+                                    Text(file.url.lastPathComponent)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                downloadCompleteActions(for: file)
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text(NSLocalizedString("Dismiss", comment: "")))
                     }
                     .padding(.leading, 12)
-                    .padding(.trailing, 4)
-                    .padding(.vertical, 6)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(.trailing, 2)
+                    .padding(.vertical, 2)
+                    .background {
+                        if reduceTransparency {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(white: 0.14))
+                        } else {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.regularMaterial)
+                        }
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Color.white.opacity(0.14), lineWidth: 0.5)
+                    )
                     .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
                     .frame(maxWidth: 560)
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
-                    .gesture(
-                        DragGesture(minimumDistance: 12)
-                            .onEnded { value in
-                                if value.translation.height < -14 && abs(value.translation.height) > abs(value.translation.width) {
-                                    status.download = nil
-                                }
-                            }
-                    )
-                    .transition(bannerTransition)
                 }
-            }
-            .animation(bannerAnimation, value: status.isOffline)
-            .animation(bannerAnimation, value: status.notice)
-            .animation(bannerAnimation, value: status.imageLoading)
-            .animation(bannerAnimation, value: status.downloadCount > 0)
-            .animation(bannerAnimation, value: status.download?.id)
-            .animation(.linear(duration: 0.12), value: status.progress)
-            .allowsHitTesting(status.isOffline || status.download != nil || status.downloadCount > 0 || status.canCancelDownloads || status.notice != nil)
+                .id(file.id)
+                .transition(bannerTransition)
             }
         }
-        .sheet(isPresented: $status.showDownloads) {
-            DownloadsScreen(browser: browser, status: status)
-        }
-        .sheet(isPresented: $status.showSettings) {
-            ToolbarSettingsScreen(browser: browser, status: status)
-        }
+        .animation(bannerAnimation, value: downloadState.downloadCount > 0)
+        .animation(bannerAnimation, value: downloadState.download?.id)
+    }
+}
+
+private struct BrowserSheetHost: ViewModifier {
+    let browser: Browser
+    @ObservedObject var presentationState: BrowserPresentationState
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $presentationState.showDownloads) {
+                DownloadsScreen(browser: browser, downloadState: browser.status.downloadState)
+            }
+            .sheet(isPresented: $presentationState.showSettings) {
+                ToolbarSettingsScreen(
+                    browser: browser,
+                    toolbarState: browser.status.toolbarState,
+                    presentationState: browser.status.presentationState
+                )
+            }
     }
 }
 
@@ -532,6 +895,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     let webView: WKWebView
     let status = BrowserStatus()
     private let toolbarSettingsStore = ToolbarSettingsPersistence()
+    private var settingsSaveWorkItem: DispatchWorkItem?
     let home = URL(string: "https://chatgpt.com/")!
     private let temporaryChatHome = URL(string: "https://chatgpt.com/?temporary-chat=true")!
     private let session = ConversationSession(defaults: .standard)
@@ -627,6 +991,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if !isAwaitingMediaPermission {
             cancelQuickCamera()
         }
+        flushToolbarSettingsPersistence()
         releaseIdleResources()
         save()
     }
@@ -636,6 +1001,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         cancelQuickCamera()
         cancelScreenshot()
         cancelPaste()
+        flushToolbarSettingsPersistence()
         save()
         releaseIdleResources()
     }
@@ -996,7 +1362,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         status.showSettings = true
     }
 
-    func updateToolbarSettings(_ mutate: (inout ToolbarConfiguration) -> Void) {
+    func updateToolbarSettings(saveImmediately: Bool = true, _ mutate: (inout ToolbarConfiguration) -> Void) {
         var next = status.toolbarSettings
         mutate(&next)
         next = ToolbarConfiguration(
@@ -1012,7 +1378,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         let zoomChanged = abs(next.webPageZoom - status.toolbarSettings.webPageZoom) >= 0.005
         let fastCameraChanged = next.fastCameraCapture != status.toolbarSettings.fastCameraCapture
         status.toolbarSettings = next
-        toolbarSettingsStore.save(next)
+        if saveImmediately {
+            settingsSaveWorkItem?.cancel()
+            settingsSaveWorkItem = nil
+            toolbarSettingsStore.save(next)
+        } else {
+            scheduleToolbarSettingsPersistence()
+        }
         if zoomChanged {
             webView.pageZoom = CGFloat(next.webPageZoom)
             if next.docked {
@@ -1021,6 +1393,24 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             }
         }
         if fastCameraChanged && cameraToken == nil { releaseIdleResources() }
+    }
+
+    private func scheduleToolbarSettingsPersistence() {
+        settingsSaveWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.settingsSaveWorkItem = nil
+            self.toolbarSettingsStore.save(self.status.toolbarSettings)
+        }
+        settingsSaveWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: work)
+    }
+
+    func flushToolbarSettingsPersistence() {
+        guard settingsSaveWorkItem != nil else { return }
+        settingsSaveWorkItem?.cancel()
+        settingsSaveWorkItem = nil
+        toolbarSettingsStore.save(status.toolbarSettings)
     }
 
     func adjustPageZoom(_ delta: Int) {
@@ -1042,6 +1432,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         var next = status.toolbarSettings
         next.docked = docked
         status.toolbarSettings = next
+        settingsSaveWorkItem?.cancel()
+        settingsSaveWorkItem = nil
         toolbarSettingsStore.save(next)
     }
 
@@ -1215,6 +1607,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             })
             let nav = UINavigationController(rootViewController: picker)
             nav.modalPresentationStyle = .pageSheet
+            let preferredHeight: CGFloat = entries.count < 8
+                ? min(620, max(280, 120 + CGFloat(entries.count) * 70))
+                : 620
+            nav.preferredContentSize = CGSize(width: 540, height: preferredHeight)
             if let sheet = nav.sheetPresentationController {
                 let count = entries.count
                 if count < 8 && !root.traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
@@ -1228,6 +1624,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                     sheet.selectedDetentIdentifier = .large
                 }
                 sheet.prefersGrabberVisible = true
+                sheet.preferredCornerRadius = 22
             }
             root.present(nav, animated: true)
         }
