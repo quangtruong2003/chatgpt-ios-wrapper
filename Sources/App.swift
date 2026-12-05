@@ -368,10 +368,10 @@ private struct InteractiveDismissBanner<Content: View>: View {
     @State private var dismissed = false
 
     var body: some View {
-        let upProgress = min(1, max(0, -dragOffset / 72))
+        let upProgress = Double(min(1, max(0, -dragOffset / 72)))
         content()
             .offset(y: reduceMotion ? 0 : dragOffset)
-            .opacity(reduceMotion ? 1 : (1 - upProgress * 0.45))
+            .opacity(reduceMotion ? 1.0 : (1.0 - upProgress * 0.45))
             .gesture(
                 DragGesture(minimumDistance: 10)
                     .updating($gestureActive) { _, active, _ in
