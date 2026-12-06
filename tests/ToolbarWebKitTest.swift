@@ -1,6 +1,7 @@
 import AppKit
 import WebKit
 import Foundation
+import Network
 
 @main
 @MainActor
@@ -15,11 +16,15 @@ struct ToolbarWebKitTest {
         }
     }
 
-    static func js(_ web: WKWebView, _ code: String, arguments: [String: Any] = [:]) throws -> Any {
+    static func js(_ web: WKWebView, _ code: String, arguments: [String: Any] = [:], line: UInt = #line) throws -> Any {
         var result: Result<Any, Error>?
         web.callAsyncJavaScript(code, arguments: arguments, in: nil, in: .page) { result = $0 }
-        try wait("JavaScript") { result != nil }
-        return try result!.get()
+        try wait("JavaScript (line \(line))") { result != nil }
+        do {
+            return try result!.get()
+        } catch {
+            throw Failure.assertion("JavaScript failed at line \(line): \(error)")
+        }
     }
 
     static func require(_ condition: Bool, _ label: String) throws {
@@ -507,170 +512,181 @@ struct ToolbarWebKitTest {
         </script>
         </body></html>
         """
-        delegate.finished=false
-        web.loadHTMLString(originHTML, baseURL: URL(string: "https://chatgpt.com/")!)
-        try wait("chatgpt origin page") { delegate.finished }
-        messageSink.messages.removeAll()
-        try require((try js(web, """
-            const main = document.querySelector('main');
-            const origFetch = window.fetch;
-            const createdURLs = [];
-            const cleanupNodes = [];
-            window.__allowSyntheticClick = true;
-            try {
-                // 1) Credentialed URLs must not be bridged by routeURL (click or window.open).
-                window.openedURLs.length = 0;
-                const credDownload = 'https://user:pass@github.com/quangtruong2003/chatgpt-ios-wrapper/releases/latest/download/ChatGPTWeb-unsigned.ipa';
-                const credExternal = 'https://user:pass@example.com/landing';
-                const probeBtn = document.createElement('button');
-                probeBtn.type = 'button';
-                probeBtn.textContent = 'Gesture';
-                main.append(probeBtn);
-                cleanupNodes.push(probeBtn);
-                probeBtn.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, button: 0}));
+        let server = try LoopbackHTMLServer(html: originHTML)
+        defer { server.stop() }
+        do {
+            let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 390, height: 680), configuration: config)
+            window.contentView = web
+            let bridgeDelegate = LoadDelegate()
+            web.navigationDelegate = bridgeDelegate
+            web.load(URLRequest(url: URL(string: "http://127.0.0.1:\(server.port)/")!))
+            try wait("loopback origin page") { bridgeDelegate.finished }
+            messageSink.messages.removeAll()
+            let bridgeResult = try js(web, """
+                const main = document.querySelector('main');
+                const origFetch = window.fetch;
+                const createdURLs = [];
+                const cleanupNodes = [];
+                window.__allowSyntheticClick = true;
+                try {
+                    // 1) Credentialed URLs must not be bridged by routeURL (click or window.open).
+                    window.openedURLs.length = 0;
+                    const credDownload = 'https://user:pass@github.com/quangtruong2003/chatgpt-ios-wrapper/releases/latest/download/ChatGPTWeb-unsigned.ipa';
+                    const credExternal = 'https://user:pass@example.com/landing';
+                    const probeBtn = document.createElement('button');
+                    probeBtn.type = 'button';
+                    probeBtn.textContent = 'Gesture';
+                    main.append(probeBtn);
+                    cleanupNodes.push(probeBtn);
+                    probeBtn.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, button: 0}));
 
-                if (window.open(credDownload, '_blank') === null) return false;
-                if (window.open(credExternal, '_blank') === null) return false;
-                if (window.openedURLs.length !== 2) return false;
-                if (window.open('https://example.com/landing', '_blank') !== null) return false;
+                    if (window.open(credDownload, '_blank') === null) return 'FAIL:credDownload-window-open';
+                    if (window.open(credExternal, '_blank') === null) return 'FAIL:credExternal-window-open';
+                    if (window.openedURLs.length !== 2) return 'FAIL:openedURLs-count:' + window.openedURLs.length;
+                    if (window.open('https://example.com/landing', '_blank') !== null) return 'FAIL:normal-external-open';
 
-                for (const href of [credDownload, credExternal]) {
-                    const a = document.createElement('a');
-                    a.href = href;
-                    a.textContent = 'CredLink';
-                    let bubbleReached = false;
-                    let sawDefaultPrevented = true;
-                    a.addEventListener('click', ev => {
-                        bubbleReached = true;
-                        sawDefaultPrevented = ev.defaultPrevented;
-                        ev.preventDefault();
-                    });
-                    main.append(a);
-                    cleanupNodes.push(a);
-                    a.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, button: 0}));
-                    if (!bubbleReached || sawDefaultPrevented) return false;
-                }
-
-                // 2) previewImage aborts in-flight fetch on history.pushState('/c/route-b'),
-                //    ?temporary-chat=true toggle, and history.back() popstate without image.click() fallback.
-                const canvas = document.createElement('canvas');
-                canvas.width = 120;
-                canvas.height = 120;
-                const ctx = canvas.getContext('2d');
-                ctx.fillStyle = '#22aa66';
-                ctx.fillRect(0, 0, 120, 120);
-                const pngBlob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-                const makeImage = () => {
-                    const blobURL = URL.createObjectURL(pngBlob);
-                    createdURLs.push(blobURL);
-                    const img = document.createElement('img');
-                    img.style.cssText = 'display:block;width:120px;height:120px';
-                    img.src = blobURL;
-                    main.append(img);
-                    cleanupNodes.push(img);
-                    return img;
-                };
-                const img1 = makeImage();
-                const img2 = makeImage();
-                const img3 = makeImage();
-                const img4 = makeImage();
-                const img5 = makeImage();
-                await Promise.all([img1.decode(), img2.decode(), img3.decode(), img4.decode(), img5.decode()]);
-
-                let pendingSignals = [];
-                let holdPending = true;
-                window.fetch = (url, options) => {
-                    if (holdPending) {
-                        return new Promise((resolve, reject) => {
-                            const sig = options?.signal;
-                            pendingSignals.push(sig);
-                            if (sig?.aborted) {
-                                reject(new DOMException('Aborted', 'AbortError'));
-                                return;
-                            }
-                            sig?.addEventListener('abort', () => {
-                                reject(new DOMException('Aborted', 'AbortError'));
-                            }, {once: true});
+                    for (const href of [credDownload, credExternal]) {
+                        const a = document.createElement('a');
+                        a.href = href;
+                        a.textContent = 'CredLink';
+                        let bubbleReached = false;
+                        let sawDefaultPrevented = true;
+                        a.addEventListener('click', ev => {
+                            bubbleReached = true;
+                            sawDefaultPrevented = ev.defaultPrevented;
+                            ev.preventDefault();
                         });
+                        main.append(a);
+                        cleanupNodes.push(a);
+                        a.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, button: 0}));
+                        if (!bubbleReached || sawDefaultPrevented) return 'FAIL:cred-anchor:' + href;
                     }
-                    return Promise.resolve(new Response(pngBlob, {status: 200, headers: {'content-type': 'image/png'}}));
-                };
 
-                let fallback1 = 0;
-                const origClick1 = img1.click.bind(img1);
-                img1.click = () => { fallback1++; return origClick1(); };
-                img1.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, button: 0}));
-                if (pendingSignals.length !== 1 || pendingSignals[0].aborted) return false;
+                    // 2) previewImage aborts in-flight fetch on history.pushState('/c/route-b'),
+                    //    ?temporary-chat=true toggle, and history.back() popstate without image.click() fallback.
+                    const canvas = document.createElement('canvas');
+                    canvas.width = 120;
+                    canvas.height = 120;
+                    const ctx = canvas.getContext('2d');
+                    ctx.fillStyle = '#22aa66';
+                    ctx.fillRect(0, 0, 120, 120);
+                    const pngBlob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+                    if (!pngBlob) return 'FAIL:canvas-toBlob';
+                    const makeImage = () => {
+                        const blobURL = URL.createObjectURL(pngBlob);
+                        createdURLs.push(blobURL);
+                        const img = document.createElement('img');
+                        img.style.cssText = 'display:block;width:120px;height:120px';
+                        img.src = blobURL;
+                        main.append(img);
+                        cleanupNodes.push(img);
+                        return img;
+                    };
+                    const img1 = makeImage();
+                    const img2 = makeImage();
+                    const img3 = makeImage();
+                    const img4 = makeImage();
+                    const img5 = makeImage();
+                    await Promise.all([img1.decode(), img2.decode(), img3.decode(), img4.decode(), img5.decode()]);
 
-                // pushState changing route path must abort synchronously and clear imagePending.
-                history.pushState({}, '', '/c/route-b');
-                if (!pendingSignals[0].aborted) return false;
+                    let pendingSignals = [];
+                    let holdPending = true;
+                    window.fetch = (url, options) => {
+                        if (holdPending) {
+                            return new Promise((resolve, reject) => {
+                                const sig = options?.signal;
+                                pendingSignals.push(sig);
+                                if (sig?.aborted) {
+                                    reject(new DOMException('Aborted', 'AbortError'));
+                                    return;
+                                }
+                                sig?.addEventListener('abort', () => {
+                                    reject(new DOMException('Aborted', 'AbortError'));
+                                }, {once: true});
+                            });
+                        }
+                        return Promise.resolve(new Response(pngBlob, {status: 200, headers: {'content-type': 'image/png'}}));
+                    };
 
-                holdPending = false;
-                img2.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, button: 0}));
-                await new Promise(resolve => setTimeout(resolve, 60));
-                if (fallback1 !== 0) return false;
+                    let fallback1 = 0;
+                    const origClick1 = img1.click.bind(img1);
+                    img1.click = () => { fallback1++; return origClick1(); };
+                    img1.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, button: 0}));
+                    if (pendingSignals.length !== 1 || pendingSignals[0].aborted) return 'FAIL:img1-start:' + pendingSignals.length;
 
-                // pushState toggling ?temporary-chat=true must also abort synchronously and clear imagePending.
-                holdPending = true;
-                let fallback3 = 0;
-                const origClick3 = img3.click.bind(img3);
-                img3.click = () => { fallback3++; return origClick3(); };
-                img3.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, button: 0}));
-                if (pendingSignals.length !== 2 || pendingSignals[1].aborted) return false;
+                    // pushState changing route path must abort synchronously and clear imagePending.
+                    history.pushState({}, '', '/c/route-b');
+                    if (!pendingSignals[0].aborted) return 'FAIL:pushState-path-abort';
 
-                history.pushState({}, '', '?temporary-chat=true');
-                if (!pendingSignals[1].aborted) return false;
-                await new Promise(resolve => setTimeout(resolve, 30));
-                if (fallback3 !== 0) return false;
+                    holdPending = false;
+                    img2.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, button: 0}));
+                    await new Promise(resolve => setTimeout(resolve, 60));
+                    if (fallback1 !== 0) return 'FAIL:img1-fallback:' + fallback1;
 
-                // popstate via history.back() must also abort in-flight fetch without image.click() fallback.
-                let fallback4 = 0;
-                const origClick4 = img4.click.bind(img4);
-                img4.click = () => { fallback4++; return origClick4(); };
-                img4.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, button: 0}));
-                if (pendingSignals.length !== 3 || pendingSignals[2].aborted) return false;
+                    // pushState toggling ?temporary-chat=true must also abort synchronously and clear imagePending.
+                    holdPending = true;
+                    let fallback3 = 0;
+                    const origClick3 = img3.click.bind(img3);
+                    img3.click = () => { fallback3++; return origClick3(); };
+                    img3.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, button: 0}));
+                    if (pendingSignals.length !== 2 || pendingSignals[1].aborted) return 'FAIL:img3-start:' + pendingSignals.length;
 
-                history.back();
-                for (let attempt = 0; attempt < 30 && !pendingSignals[2].aborted; attempt++) {
-                    await new Promise(resolve => setTimeout(resolve, 15));
+                    history.pushState({}, '', '?temporary-chat=true');
+                    if (!pendingSignals[1].aborted) return 'FAIL:pushState-temp-abort';
+                    await new Promise(resolve => setTimeout(resolve, 30));
+                    if (fallback3 !== 0) return 'FAIL:img3-fallback:' + fallback3;
+
+                    // popstate via history.back() must also abort in-flight fetch without image.click() fallback.
+                    let fallback4 = 0;
+                    const origClick4 = img4.click.bind(img4);
+                    img4.click = () => { fallback4++; return origClick4(); };
+                    img4.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, button: 0}));
+                    if (pendingSignals.length !== 3 || pendingSignals[2].aborted) return 'FAIL:img4-start:' + pendingSignals.length;
+
+                    history.back();
+                    for (let attempt = 0; attempt < 30 && !pendingSignals[2].aborted; attempt++) {
+                        await new Promise(resolve => setTimeout(resolve, 15));
+                    }
+                    if (!pendingSignals[2].aborted) return 'FAIL:popstate-abort';
+                    await new Promise(resolve => setTimeout(resolve, 30));
+                    if (fallback4 !== 0) return 'FAIL:img4-fallback:' + fallback4;
+
+                    // Explicit non-image MIME rejection triggers imageFailed + fallback click.
+                    window.fetch = async () => new Response('<html>not-an-image</html>', {
+                        status: 200,
+                        headers: {'content-type': 'text/html; charset=utf-8'}
+                    });
+                    let fallback5 = 0;
+                    const origClick5 = img5.click.bind(img5);
+                    img5.click = () => { fallback5++; return origClick5(); };
+                    img5.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, button: 0}));
+                    for (let attempt = 0; attempt < 30 && fallback5 === 0; attempt++) {
+                        await new Promise(resolve => setTimeout(resolve, 15));
+                    }
+                    return fallback5 === 1 ? 'ok' : 'FAIL:img5-fallback:' + fallback5;
+                } catch (err) {
+                    return 'ERR:' + String(err && (err.stack || err.message || err));
+                } finally {
+                    window.__allowSyntheticClick = false;
+                    window.fetch = origFetch;
+                    for (const node of cleanupNodes) node.remove();
+                    for (const url of createdURLs) URL.revokeObjectURL(url);
                 }
-                if (!pendingSignals[2].aborted) return false;
-                await new Promise(resolve => setTimeout(resolve, 30));
-                if (fallback4 !== 0) return false;
-
-                // Explicit non-image MIME rejection triggers imageFailed + fallback click.
-                window.fetch = async () => new Response('<html>not-an-image</html>', {
-                    status: 200,
-                    headers: {'content-type': 'text/html; charset=utf-8'}
-                });
-                let fallback5 = 0;
-                const origClick5 = img5.click.bind(img5);
-                img5.click = () => { fallback5++; return origClick5(); };
-                img5.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, button: 0}));
-                for (let attempt = 0; attempt < 30 && fallback5 === 0; attempt++) {
-                    await new Promise(resolve => setTimeout(resolve, 15));
-                }
-                return fallback5 === 1;
-            } finally {
-                window.__allowSyntheticClick = false;
-                window.fetch = origFetch;
-                for (const node of cleanupNodes) node.remove();
-                for (const url of createdURLs) URL.revokeObjectURL(url);
+                """) as? String ?? "nil"
+            try require(bridgeResult == "ok", "Real WKWebView bridge checks failed: \(bridgeResult)")
+            try wait("WKScriptMessageHandler bridge messages") {
+                let msgs = messageSink.messages
+                return msgs.contains { ($0["type"] as? String) == "openURL" && ($0["url"] as? String) == "https://example.com/landing" } &&
+                       msgs.contains { ($0["type"] as? String) == "imagePreview" } &&
+                       msgs.contains { ($0["type"] as? String) == "imageFailed" }
             }
-            """) as? Bool) == true, "Real WKWebView enforces credentialed URL rejection, route-change preview abort, and non-image MIME rejection")
-        try wait("WKScriptMessageHandler bridge messages") {
-            let msgs = messageSink.messages
-            return msgs.contains { ($0["type"] as? String) == "openURL" && ($0["url"] as? String) == "https://example.com/landing" } &&
-                   msgs.contains { ($0["type"] as? String) == "imagePreview" } &&
-                   msgs.contains { ($0["type"] as? String) == "imageFailed" }
+            let bridgeMessages = messageSink.messages
+            try require(!bridgeMessages.contains {
+                let type = $0["type"] as? String
+                let url = $0["url"] as? String ?? ""
+                return (type == "openURL" || type == "download") && url.contains("user:pass@")
+            }, "Credentialed URLs never reach native download/openURL handler")
         }
-        let bridgeMessages = messageSink.messages
-        try require(!bridgeMessages.contains {
-            let type = $0["type"] as? String
-            let url = $0["url"] as? String ?? ""
-            return (type == "openURL" || type == "download") && url.contains("user:pass@")
-        }, "Credentialed URLs never reach native download/openURL handler")
         print("Real macOS WKWebView: rich-text paste, input events, screenshot, and back history: PASS")
     }
 }
@@ -688,5 +704,58 @@ final class ScriptMessageSink: NSObject, WKScriptMessageHandler {
         if let body = message.body as? [String: Any] {
             messages.append(body)
         }
+    }
+}
+
+final class LoopbackHTMLServer {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "test.loopback.http")
+    private let responseData: Data
+    private(set) var port: UInt16 = 0
+
+    init(html: String) throws {
+        let body = Data(html.utf8)
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        var data = Data(header.utf8)
+        data.append(body)
+        self.responseData = data
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
+        self.listener = try NWListener(using: params)
+        let ready = DispatchSemaphore(value: 0)
+        var signaled = false
+        var startError: Error?
+        listener.stateUpdateHandler = { [weak self] state in
+            guard !signaled else { return }
+            switch state {
+            case .ready:
+                self?.port = self?.listener.port?.rawValue ?? 0
+                signaled = true
+                ready.signal()
+            case .failed(let error):
+                startError = error
+                signaled = true
+                ready.signal()
+            default:
+                break
+            }
+        }
+        listener.newConnectionHandler = { [responseData, queue] connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { _, _, _, _ in
+                connection.send(content: responseData, completion: .contentProcessed { _ in
+                    connection.cancel()
+                })
+            }
+        }
+        listener.start(queue: queue)
+        guard ready.wait(timeout: .now() + 5) == .success, startError == nil, port > 0 else {
+            listener.cancel()
+            throw startError ?? ToolbarWebKitTest.Failure.timeout("Loopback server start")
+        }
+    }
+
+    func stop() {
+        listener.cancel()
     }
 }
