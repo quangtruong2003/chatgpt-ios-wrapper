@@ -145,8 +145,9 @@ struct ImagePreviewFileTest {
         }
         for idx in 0..<3 {
             let name = longStaged!.urls[idx].lastPathComponent
-            precondition(name.count <= 180)
-            precondition(name.utf8.count <= 200)
+            precondition(name.count <= 180, "idx \(idx) char count \(name.count) exceeded 180")
+            precondition(name.utf8.count <= 200, "idx \(idx) utf8 count \(name.utf8.count) exceeded 200")
+            precondition(name.decomposedStringWithCanonicalMapping.utf8.count <= 200, "idx \(idx) NFD utf8 count exceeded 200")
         }
         precondition(longStaged!.urls[3].lastPathComponent != longStaged!.urls[0].lastPathComponent)
         precondition(longStaged!.urls[3].lastPathComponent.hasSuffix("-4.pdf"))

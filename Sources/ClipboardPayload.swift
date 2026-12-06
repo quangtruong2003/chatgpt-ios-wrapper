@@ -550,12 +550,16 @@ enum ClipboardPayload {
         }
     }
 
+    private static func utf8FilesystemByteCount(_ value: String) -> Int {
+        max(value.utf8.count, value.decomposedStringWithCanonicalMapping.utf8.count)
+    }
+
     private static func truncateFilenameComponent(_ value: String, maxCharacters: Int, maxUTF8Bytes: Int) -> String {
         var result = ""
         var chars = 0
         var bytes = 0
         for ch in value {
-            let chBytes = ch.utf8.count
+            let chBytes = utf8FilesystemByteCount(String(ch))
             if chars + 1 > maxCharacters || bytes + chBytes > maxUTF8Bytes { break }
             result.append(ch)
             chars += 1
@@ -588,14 +592,15 @@ enum ClipboardPayload {
         }
         let maxChars = 180
         let maxBytes = 200
-        guard name.count > maxChars || name.utf8.count > maxBytes else { return name }
+        guard name.count > maxChars || utf8FilesystemByteCount(name) > maxBytes else { return name }
         let ext = (name as NSString).pathExtension
-        if !ext.isEmpty, ext.count <= 20, ext.utf8.count <= 32 {
+        let extBytes = utf8FilesystemByteCount(ext)
+        if !ext.isEmpty, ext.count <= 20, extBytes <= 32 {
             let stem = (name as NSString).deletingPathExtension
             let shortened = truncateFilenameComponent(
                 stem,
                 maxCharacters: max(1, maxChars - ext.count - 1),
-                maxUTF8Bytes: max(1, maxBytes - ext.utf8.count - 1)
+                maxUTF8Bytes: max(1, maxBytes - extBytes - 1)
             )
             let resolvedStem = shortened.isEmpty ? "Clipboard" : shortened
             return resolvedStem + "." + ext
