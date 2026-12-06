@@ -207,6 +207,24 @@ final class ToolbarUITests: XCTestCase {
         searchScreenshot.name = "Downloads search"
         searchScreenshot.lifetime = .keepAlways
         add(searchScreenshot)
+
+        search.typeText("-missing")
+        let emptySearch = app.staticTexts["No matching files."]
+        XCTAssertTrue(emptySearch.waitForExistence(timeout: 5))
+        let archiveHidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: archive)
+        XCTAssertEqual(XCTWaiter.wait(for: [archiveHidden], timeout: 5), .completed)
+        XCTAssertFalse(report.exists)
+
+        let clearSearch = search.buttons["Clear text"]
+        if clearSearch.exists && clearSearch.isHittable {
+            clearSearch.tap()
+        } else if app.buttons["Cancel"].exists {
+            app.buttons["Cancel"].tap()
+        }
+        XCTAssertTrue(report.waitForExistence(timeout: 5))
+        XCTAssertTrue(archive.waitForExistence(timeout: 5))
+        let emptyCleared = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: emptySearch)
+        XCTAssertEqual(XCTWaiter.wait(for: [emptyCleared], timeout: 5), .completed)
     }
 
     func testPreviousSentMessageJumpsImmediatelyThroughNativeToolbar() throws {
@@ -291,6 +309,38 @@ final class ToolbarUITests: XCTestCase {
                 start.press(forDuration: 0.05, thenDragTo: end)
             }
         }
+
+        let layoutPicker = app.segmentedControls["settings.layoutPicker"]
+        let dockedSegment = layoutPicker.exists ? layoutPicker.buttons["Docked toolbar"] : app.buttons["Docked toolbar"]
+        reveal(dockedSegment)
+        XCTAssertTrue(dockedSegment.waitForExistence(timeout: 5))
+        if !dockedSegment.isSelected { dockedSegment.tap() }
+
+        let gapSlider = app.sliders["settings.gapSlider"]
+        reveal(gapSlider)
+        XCTAssertTrue(gapSlider.waitForExistence(timeout: 5))
+        let initialGap = gapSlider.value as? String ?? ""
+        XCTAssertTrue(initialGap.hasSuffix(" pt"), "Expected gap slider accessibilityValue in pt, got '\(initialGap)'")
+        XCTAssertEqual(app.staticTexts["settings.gapValue"].label, initialGap)
+        gapSlider.adjust(toNormalizedSliderPosition: 0.5)
+        let gapUpdated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let value = gapSlider.value as? String ?? ""
+            return value.hasSuffix(" pt") && value != initialGap
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [gapUpdated], timeout: 5), .completed)
+        XCTAssertEqual(app.staticTexts["settings.gapValue"].label, gapSlider.value as? String)
+
+        let opacitySlider = app.sliders["settings.opacitySlider"]
+        reveal(opacitySlider)
+        XCTAssertTrue(opacitySlider.waitForExistence(timeout: 5))
+        let initialOpacity = opacitySlider.value as? String ?? ""
+        XCTAssertTrue(initialOpacity.hasSuffix("%"), "Expected opacity slider accessibilityValue in %, got '\(initialOpacity)'")
+        opacitySlider.adjust(toNormalizedSliderPosition: 0.25)
+        let opacityUpdated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let value = opacitySlider.value as? String ?? ""
+            return value.hasSuffix("%") && value != initialOpacity
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [opacityUpdated], timeout: 5), .completed)
 
         let zoomIn = app.buttons["settings.zoomIn"]
         reveal(zoomIn)

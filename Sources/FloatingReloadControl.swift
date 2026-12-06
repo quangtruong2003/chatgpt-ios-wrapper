@@ -162,6 +162,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
     private var laidOutExpanded: Bool?
     private var laidOutDocked: Bool?
     private var laidOutActionCount: Int?
+    private var laidOutDisplayScale: CGFloat?
+    private var dismissingTouchTimestamp: TimeInterval?
     private var hairline: CGFloat { 1 / max(1, traitCollection.displayScale) }
     private lazy var clipboardSymbol = UIImage(systemName: "clipboard")
     private lazy var hourglassSymbol = UIImage(systemName: "hourglass")
@@ -268,6 +270,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
 
     private func triggerFeedback() {
         guard hapticsEnabled else { return }
+        feedback.prepare()
         feedback.impactOccurred()
     }
 
@@ -488,6 +491,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         applyPanelBorderAppearance()
+        if previousTraitCollection?.displayScale != traitCollection.displayScale {
+            setNeedsLayout()
+        }
         if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory { hideStylePicker() }
         if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory,
            clipboardPicker != nil {
@@ -1304,21 +1310,61 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
     func showClipboardPicker(_ choices: [ClipboardPayload.Choice]) {
         guard clipboardHolding else { return }
         resetPanelDragLift(animated: false)
+        layoutIfNeeded()
         let rowHeight = clipboardRowHeight
         let headerFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
         let preferredHeaderHeight = max(40, ceil(headerFont.lineHeight * 2 + 8))
         let headerHeight = min(preferredHeaderHeight, max(32, bounds.height - 60))
         let anchorView = pasteButton ?? panel
         let anchor = anchorView.convert(anchorView.bounds, to: self)
-        let layout = ClipboardPickerLayout(viewWidth: Double(bounds.width), viewHeight: Double(bounds.height),
-            panelMinX: Double(panel.frame.minX), panelMaxX: Double(panel.frame.maxX),
-            anchorY: Double(anchor.midY), count: choices.count,
-            rowHeight: Double(rowHeight), headerHeight: Double(headerHeight),
-            safeAreaTop: Double(safeAreaInsets.top), safeAreaBottom: Double(safeAreaInsets.bottom),
-            safeAreaLeft: Double(safeAreaInsets.left), safeAreaRight: Double(safeAreaInsets.right))
-        let pickerFrame = docked ? popupAbovePanel(anchorX: anchor.midX, preferredHeight: headerHeight + 4 + CGFloat(max(1, choices.count)) * rowHeight) :
-            CGRect(x: layout.x, y: layout.y, width: layout.width, height: layout.height)
-        guard pickerFrame.width >= 70, pickerFrame.height >= 70 else { hideClipboardPicker(); clipboardEnd(nil); return }
+        let preferredContentHeight: CGFloat = choices.isEmpty
+            ? headerHeight + 8
+            : headerHeight + 4 + CGFloat(choices.count) * rowHeight
+        let pickerFrame: CGRect
+        if docked {
+            let popup = ToolbarPopupLayout(
+                viewWidth: Double(bounds.width), viewHeight: Double(bounds.height),
+                panelMinX: Double(panel.frame.minX), panelMinY: Double(panel.frame.minY),
+                panelMaxX: Double(panel.frame.maxX), panelMaxY: Double(panel.frame.maxY),
+                anchorX: Double(anchor.midX), anchorY: Double(anchor.midY),
+                preferredWidth: 260, preferredHeight: Double(preferredContentHeight),
+                docked: true,
+                safeAreaTop: Double(safeAreaInsets.top), safeAreaBottom: Double(safeAreaInsets.bottom),
+                safeAreaLeft: Double(safeAreaInsets.left), safeAreaRight: Double(safeAreaInsets.right)
+            )
+            if choices.isEmpty {
+                let compactHeight = min(CGFloat(popup.height), preferredContentHeight)
+                let adjustedY: CGFloat
+                if CGFloat(popup.y + popup.height) <= panel.frame.minY + 0.5 {
+                    adjustedY = CGFloat(popup.y + popup.height) - compactHeight
+                } else if CGFloat(popup.y) >= panel.frame.maxY - 0.5 {
+                    adjustedY = CGFloat(popup.y)
+                } else {
+                    adjustedY = CGFloat(popup.y) + (CGFloat(popup.height) - compactHeight) / 2
+                }
+                pickerFrame = CGRect(x: CGFloat(popup.x), y: adjustedY, width: CGFloat(popup.width), height: compactHeight)
+            } else {
+                pickerFrame = CGRect(x: popup.x, y: popup.y, width: popup.width, height: popup.height)
+            }
+        } else {
+            let layout = ClipboardPickerLayout(viewWidth: Double(bounds.width), viewHeight: Double(bounds.height),
+                panelMinX: Double(panel.frame.minX), panelMaxX: Double(panel.frame.maxX),
+                anchorY: Double(anchor.midY), count: choices.count,
+                rowHeight: Double(rowHeight), headerHeight: Double(headerHeight),
+                safeAreaTop: Double(safeAreaInsets.top), safeAreaBottom: Double(safeAreaInsets.bottom),
+                safeAreaLeft: Double(safeAreaInsets.left), safeAreaRight: Double(safeAreaInsets.right))
+            if choices.isEmpty {
+                let compactHeight = min(CGFloat(layout.height), preferredContentHeight)
+                let minY = safeAreaInsets.top + 8
+                let maxY = max(minY, bounds.height - safeAreaInsets.bottom - 8 - compactHeight)
+                let adjustedY = max(minY, min(maxY, anchor.midY - compactHeight / 2))
+                pickerFrame = CGRect(x: CGFloat(layout.x), y: adjustedY, width: CGFloat(layout.width), height: compactHeight)
+            } else {
+                pickerFrame = CGRect(x: layout.x, y: layout.y, width: layout.width, height: layout.height)
+            }
+        }
+        let minHeight: CGFloat = choices.isEmpty ? max(40, headerHeight) : 70
+        guard pickerFrame.width >= 70, pickerFrame.height >= minHeight else { hideClipboardPicker(); clipboardEnd(nil); return }
         let picker = UIVisualEffectView(effect: UIAccessibility.isReduceTransparencyEnabled ? nil : UIBlurEffect(style: .systemMaterialDark))
         if UIAccessibility.isReduceTransparencyEnabled {
             picker.backgroundColor = UIColor(white: 0.14, alpha: 1)
@@ -1332,7 +1378,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
         picker.clipsToBounds = true
         picker.accessibilityIdentifier = "clipboard.picker"
         picker.accessibilityViewIsModal = true
-        let header = UILabel(frame: CGRect(x: 12, y: 0, width: picker.bounds.width-24, height: headerHeight))
+        let headerY: CGFloat = choices.isEmpty ? min(4, max(0, (pickerFrame.height - headerHeight) / 2)) : 0
+        let header = UILabel(frame: CGRect(x: 12, y: headerY, width: picker.bounds.width-24, height: headerHeight))
         header.font = headerFont
         header.adjustsFontForContentSizeCategory = true
         header.numberOfLines = 2
@@ -1348,9 +1395,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
                                          target: self, selector: #selector(accessibilityCancelClipboardPicker(_:)))
         ]
         picker.contentView.addSubview(header)
-        let scroll = UIScrollView(frame: CGRect(x: 4, y: headerHeight, width: picker.bounds.width-8, height: picker.bounds.height-headerHeight-4))
+        let scroll = UIScrollView(frame: CGRect(x: 4, y: headerHeight, width: picker.bounds.width-8, height: max(0, picker.bounds.height-headerHeight-4)))
         scroll.contentSize = CGSize(width: scroll.bounds.width, height: CGFloat(choices.count)*rowHeight)
-        scroll.showsVerticalScrollIndicator = true
+        scroll.showsVerticalScrollIndicator = !choices.isEmpty
         scroll.contentInsetAdjustmentBehavior = .never
         scroll.bounces = false
         picker.contentView.addSubview(scroll)
@@ -1598,25 +1645,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             hideClipboardPicker()
             clipboardEnd(nil)
         }
-        if let preview = cameraPreview {
-            preview.frame = bounds
-            cameraLoadingIndicator?.frame = CGRect(x: preview.bounds.midX - 30, y: preview.bounds.midY - 30, width: 60, height: 60)
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            previewLayer?.frame = preview.bounds
-            CATransaction.commit()
-            let fallbackAnchor = cameraButton ?? panel
-            let origin = cameraOrigin ?? fallbackAnchor.convert(CGPoint(x: fallbackAnchor.bounds.midX, y: fallbackAnchor.bounds.midY), to: self)
-            let cancelWidth: CGFloat = 44
-            let side: CGFloat = origin.x >= bounds.midX ? -1 : 1
-            let x = min(bounds.width - safeAreaInsets.right - cancelWidth - 8,
-                        max(safeAreaInsets.left + 8, origin.x + side * (cancelWidth / 2 + 56) - cancelWidth / 2))
-            let desiredY = docked ? panel.frame.minY - 56 : origin.y - 24
-            let y = min(bounds.height - safeAreaInsets.bottom - 48, max(safeAreaInsets.top + 8, desiredY))
-            cameraCancelButton?.frame = CGRect(x: x, y: y, width: cancelWidth, height: 44)
-        }
+        let displayScale = traitCollection.displayScale
         let size = CGSize(width: docked ? CGFloat(dockLayout.panelWidth) : panelWidth, height: panelHeight)
-        if laidOutPanelSize != size || laidOutExpanded != expanded || laidOutDocked != docked || laidOutActionCount != actionButtons.count {
+        if laidOutPanelSize != size || laidOutExpanded != expanded || laidOutDocked != docked || laidOutActionCount != actionButtons.count || laidOutDisplayScale != displayScale {
             panel.bounds = CGRect(origin: .zero, size: size)
             panel.layer.cornerRadius = docked ? min(24, panelHeight / 2) : panelWidth / 2
             applyPanelAppearance()
@@ -1656,33 +1687,57 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
                 divider.frame = CGRect(x: 10, y: 0, width: max(0, size.width - 20), height: hairline)
                 toggleButton.frame = CGRect(origin: .zero, size: size)
             } else {
-                let insetY: CGFloat = 4
-                let innerHeight = max(0, size.height - insetY * 2)
-                let naturalSlot = innerHeight / CGFloat(total)
-                let overflows = naturalSlot < 44
-                let toggleHeight = overflows ? min(46, innerHeight) : naturalSlot
-                let scrollHeight = max(0, innerHeight - toggleHeight)
-                let contentHeight = overflows ? CGFloat(actionButtons.count) * 44 : scrollHeight
-                actionsScrollView.frame = CGRect(x: 0, y: insetY, width: size.width, height: scrollHeight)
-                actionsScrollView.contentSize = CGSize(width: size.width, height: contentHeight)
-                actionsScrollView.isScrollEnabled = contentHeight > scrollHeight + 0.5
-                let maxOffsetY = max(0, contentHeight - scrollHeight)
+                let metrics = floatingExpandedMetrics(for: size)
+                actionsScrollView.frame = CGRect(x: 0, y: metrics.insetY, width: size.width, height: metrics.scrollHeight)
+                actionsScrollView.contentSize = CGSize(width: size.width, height: metrics.contentHeight)
+                actionsScrollView.isScrollEnabled = metrics.contentHeight > metrics.scrollHeight + 0.5
+                let maxOffsetY = max(0, metrics.contentHeight - metrics.scrollHeight)
                 let clampedY = actionsScrollView.isScrollEnabled ? min(maxOffsetY, max(0, actionsScrollView.contentOffset.y)) : 0
                 if actionsScrollView.contentOffset.x != 0 || actionsScrollView.contentOffset.y != clampedY {
                     actionsScrollView.contentOffset = CGPoint(x: 0, y: clampedY)
                 }
-                stack.frame = CGRect(x: 0, y: 0, width: size.width, height: contentHeight)
+                stack.frame = CGRect(x: 0, y: 0, width: size.width, height: metrics.contentHeight)
                 stack.layoutIfNeeded()
-                divider.frame = CGRect(x: 10, y: insetY + scrollHeight, width: max(0, size.width - 20), height: hairline)
-                toggleButton.frame = CGRect(x: 0, y: insetY + scrollHeight, width: size.width, height: toggleHeight)
+                divider.frame = CGRect(x: 10, y: metrics.insetY + metrics.scrollHeight, width: max(0, size.width - 20), height: hairline)
+                toggleButton.frame = CGRect(x: 0, y: metrics.insetY + metrics.scrollHeight, width: size.width, height: metrics.toggleHeight)
             }
             laidOutPanelSize = size
             laidOutExpanded = expanded
             laidOutDocked = docked
             laidOutActionCount = actionButtons.count
+            laidOutDisplayScale = displayScale
             updateActionsScrollFade()
         }
         updatePanelPosition()
+        if let preview = cameraPreview {
+            preview.frame = bounds
+            cameraLoadingIndicator?.frame = CGRect(x: preview.bounds.midX - 30, y: preview.bounds.midY - 30, width: 60, height: 60)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            previewLayer?.frame = preview.bounds
+            CATransaction.commit()
+            let fallbackAnchor = cameraButton ?? panel
+            let origin = cameraOrigin ?? fallbackAnchor.convert(CGPoint(x: fallbackAnchor.bounds.midX, y: fallbackAnchor.bounds.midY), to: self)
+            let cancelWidth: CGFloat = 44
+            let side: CGFloat = origin.x >= bounds.midX ? -1 : 1
+            let x = min(bounds.width - safeAreaInsets.right - cancelWidth - 8,
+                        max(safeAreaInsets.left + 8, origin.x + side * (cancelWidth / 2 + 56) - cancelWidth / 2))
+            let desiredY = docked ? panel.frame.minY - 56 : origin.y - 24
+            let y = min(bounds.height - safeAreaInsets.bottom - 48, max(safeAreaInsets.top + 8, desiredY))
+            cameraCancelButton?.frame = CGRect(x: x, y: y, width: cancelWidth, height: 44)
+        }
+    }
+
+    private func floatingExpandedMetrics(for size: CGSize) -> (insetY: CGFloat, toggleHeight: CGFloat, scrollHeight: CGFloat, contentHeight: CGFloat) {
+        let total = max(1, actionButtons.count + 1)
+        let insetY: CGFloat = 4
+        let innerHeight = max(0, size.height - insetY * 2)
+        let naturalSlot = innerHeight / CGFloat(total)
+        let overflows = naturalSlot < 44
+        let toggleHeight = overflows ? min(46, innerHeight) : naturalSlot
+        let scrollHeight = max(0, innerHeight - toggleHeight)
+        let contentHeight = overflows ? CGFloat(actionButtons.count) * 44 : scrollHeight
+        return (insetY, toggleHeight, scrollHeight, contentHeight)
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -1766,10 +1821,13 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01, isUserInteractionEnabled,
               bounds.contains(point) else { return nil }
+        if let timestamp = dismissingTouchTimestamp,
+           let event, event.type == .touches, event.timestamp == timestamp {
+            return self
+        }
         if let picker = stylePicker {
             let local = convert(point, to: picker)
             if picker.bounds.contains(local) { return picker.hitTest(local, with: event) ?? picker }
-            hideStylePicker()
             return self
         }
         if let picker = clipboardPicker {
@@ -1777,9 +1835,6 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             if picker.bounds.contains(local) {
                 return picker.hitTest(local, with: event) ?? picker
             }
-            // Dismiss without replaying this touch onto send/navigation.
-            hideClipboardPicker()
-            clipboardEnd(nil)
             return self
         }
         if !panel.isHidden,
@@ -1789,6 +1844,45 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
         }
         if let preview = cameraPreview { return preview.hitTest(convert(point, to: preview), with: event) ?? preview }
         return webView.hitTest(convert(point, to: webView), with: event)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        guard let touch = touches.first else { return }
+        let touchTimestamp = event?.timestamp ?? touch.timestamp
+        if dismissingTouchTimestamp != touchTimestamp {
+            dismissingTouchTimestamp = nil
+        }
+        if let picker = stylePicker {
+            let local = touch.location(in: picker)
+            if !picker.bounds.contains(local) {
+                dismissingTouchTimestamp = touchTimestamp
+                hideStylePicker()
+            }
+        } else if let picker = clipboardPicker {
+            let local = touch.location(in: picker)
+            if !picker.bounds.contains(local) {
+                dismissingTouchTimestamp = touchTimestamp
+                hideClipboardPicker()
+                clipboardEnd(nil)
+            }
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        if let timestamp = dismissingTouchTimestamp,
+           event?.timestamp == timestamp || touches.contains(where: { $0.timestamp == timestamp }) {
+            dismissingTouchTimestamp = nil
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        if let timestamp = dismissingTouchTimestamp,
+           event?.timestamp == timestamp || touches.contains(where: { $0.timestamp == timestamp }) {
+            dismissingTouchTimestamp = nil
+        }
     }
 
     private func refreshExpandedState(animatedIcons: Bool = false) {
@@ -1871,6 +1965,22 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
         if wasHidden {
             divider.alpha = 0
         }
+        if expanded && !actionButtons.isEmpty {
+            let targetSize = CGSize(width: panelWidth, height: panelHeight)
+            let metrics = floatingExpandedMetrics(for: targetSize)
+            UIView.performWithoutAnimation {
+                if self.actionsScrollView.frame.width != targetSize.width {
+                    self.actionsScrollView.frame = CGRect(x: 0, y: 0, width: targetSize.width, height: 0)
+                }
+                self.actionsScrollView.contentSize = CGSize(width: targetSize.width, height: metrics.contentHeight)
+                self.actionsScrollView.isScrollEnabled = metrics.contentHeight > metrics.scrollHeight + 0.5
+                if wasHidden {
+                    self.actionsScrollView.contentOffset = .zero
+                }
+                self.stack.frame = CGRect(x: 0, y: 0, width: targetSize.width, height: metrics.contentHeight)
+                self.stack.layoutIfNeeded()
+            }
+        }
         setButtonImage(toggleButton, image: UIImage(systemName: expanded ? "chevron.up" : "ellipsis"), animated: true)
         toggleButton.accessibilityLabel = NSLocalizedString(expanded ? "Collapse toolbar" : "Expand toolbar", comment: "")
         toggleButton.accessibilityValue = NSLocalizedString(expanded ? "Expanded" : "Collapsed", comment: "")
@@ -1904,17 +2014,12 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
         if composerHidden { setComposerHidden(false) }
     }
 
-    private func setComposerHidden(_ hidden: Bool) {
+    private func setComposerHidden(_ hidden: Bool, refresh: Bool = true) {
         composerHidden = hidden
         composerVisibilityChanged(hidden)
-        refreshExpandedState(animatedIcons: true)
-    }
-
-    private func popupAbovePanel(anchorX: CGFloat, preferredHeight: CGFloat) -> CGRect {
-        let width = min(260, max(0, bounds.width - safeAreaInsets.left - safeAreaInsets.right - 16))
-        let height = min(preferredHeight, max(0, panel.frame.minY - safeAreaInsets.top - 16))
-        let x = min(bounds.width - safeAreaInsets.right - width - 8, max(safeAreaInsets.left + 8, anchorX - width / 2))
-        return CGRect(x: x, y: panel.frame.minY - 8 - height, width: width, height: height)
+        if refresh {
+            refreshExpandedState(animatedIcons: true)
+        }
     }
 
     @objc private func openToolbarStyle(_ action: UIAccessibilityCustomAction) -> Bool {
@@ -2269,8 +2374,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             button.alpha = restingAlpha(for: button)
         }
         divider.alpha = 1
-        if !newValue { setComposerHidden(false) }
         docked = newValue
+        if !newValue { setComposerHidden(false, refresh: false) }
         actionsScrollView.contentOffset = .zero
         resetComposerGeometry()
         defaults.set(docked, forKey: "toolbarDocked")

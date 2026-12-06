@@ -63,7 +63,25 @@ const sandbox = {
     if(imageFetchFails) throw new Error('blocked by CORS');
     return {ok:true,headers:{get:()=>null},blob:async()=>({type:'image/png',size:68})};
   },
-  location: {hostname:'chatgpt.com', pathname:'/', href:'https://chatgpt.com/'},
+  location: {hostname:'chatgpt.com', pathname:'/', search:'', href:'https://chatgpt.com/'},
+  history: {
+    pushState(_state, _title, url) {
+      if (url != null) {
+        const next = new URL(String(url), sandbox.location.href);
+        sandbox.location.pathname = next.pathname;
+        sandbox.location.search = next.search;
+        sandbox.location.href = next.href;
+      }
+    },
+    replaceState(_state, _title, url) {
+      if (url != null) {
+        const next = new URL(String(url), sandbox.location.href);
+        sandbox.location.pathname = next.pathname;
+        sandbox.location.search = next.search;
+        sandbox.location.href = next.href;
+      }
+    }
+  },
   navigator: {userActivation:{isActive:false}},
   performance:{timeOrigin:1700000000000, now:()=>clock},
   window: {
@@ -1184,6 +1202,182 @@ checkComposerViewportCoalescing();
     sandbox.getComputedStyle = prevGCS;
     sandbox.document.scrollingElement = prevScrollEl;
     sandbox.window.matchMedia = prevMatchMedia;
+  }
+
+  // previewImage route-abort, non-image MIME rejection, and credentialed URL rejection.
+  {
+    const prevFetch = sandbox.fetch;
+    const prevSetTimeout = sandbox.setTimeout;
+    const prevClearTimeout = sandbox.clearTimeout;
+    const prevImageFetchFails = imageFetchFails;
+    const prevPath = sandbox.location.pathname;
+    const prevSearch = sandbox.location.search;
+    const prevHref = sandbox.location.href;
+    sandbox.setTimeout = setTimeout;
+    sandbox.clearTimeout = clearTimeout;
+    imageFetchFails = false;
+
+    const createAbortableFetch = () => {
+      const pending = [];
+      sandbox.fetch = (url, options) => {
+        fetchCalls++;
+        assert.equal(options.credentials, 'same-origin');
+        return new Promise((resolve, reject) => {
+          const entry = { url, signal: options.signal, resolve, reject };
+          if (options.signal?.aborted) {
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+            return;
+          }
+          options.signal?.addEventListener('abort', () => {
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+          }, { once: true });
+          pending.push(entry);
+        });
+      };
+      return pending;
+    };
+
+    // 1) history.pushState mid-fetch aborts AbortController, resets imagePending immediately,
+    // skips image.click() fallback on stale route, and permits immediate preview on new chat.
+    let pending = createAbortableFetch();
+    sandbox.history.pushState({}, '', '/c/route-a');
+    const staleImg = new MockImage('https://chatgpt.com/backend-api/estuary/content?id=stale-1');
+    assert.equal(click(staleImg).defaultPrevented, true);
+    assert.equal(messages.at(-1).type, 'imageLoading');
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].signal.aborted, false);
+    // Same-route click while fetch is pending is blocked by imagePending.
+    const sameRouteImg = new MockImage('https://chatgpt.com/backend-api/estuary/content?id=same-route');
+    const beforeSameRouteCount = messages.length;
+    assert.equal(click(sameRouteImg).defaultPrevented, true);
+    assert.equal(messages.length, beforeSameRouteCount, 'same-route click blocked while imagePending is true');
+    assert.equal(pending.length, 1);
+
+    sandbox.history.pushState({}, '', '/c/route-b');
+    assert.equal(pending[0].signal.aborted, true, 'pushState aborts in-flight image fetch immediately');
+
+    // Immediate preview on the new chat must not be blocked by the aborted fetch.
+    const newChatImg = new MockImage('https://chatgpt.com/backend-api/estuary/content?id=new-chat-1');
+    assert.equal(click(newChatImg).defaultPrevented, true);
+    assert.equal(messages.at(-1).type, 'imageLoading', 'imagePending reset immediately on route change');
+    assert.equal(pending.length, 2);
+    pending[1].resolve({ ok: true, headers: { get: () => 'image/png' }, blob: async () => ({ type: 'image/png', size: 68 }) });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(messages.at(-1).type, 'imagePreview');
+    assert.equal(staleImg.fallbackClicks, 0, 'aborted old-route fetch must not trigger image.click() fallback');
+    assert.equal(newChatImg.fallbackClicks, 0);
+
+    // 2) history.replaceState toggling ?temporary-chat=true aborts in-flight fetch.
+    pending = createAbortableFetch();
+    sandbox.history.replaceState({}, '', '/');
+    const tempOldImg = new MockImage('https://chatgpt.com/backend-api/estuary/content?id=temp-old');
+    assert.equal(click(tempOldImg).defaultPrevented, true);
+    assert.equal(pending[0].signal.aborted, false);
+    sandbox.history.replaceState({}, '', '/?temporary-chat=true');
+    assert.equal(pending[0].signal.aborted, true, 'temporary-chat=true change aborts in-flight image fetch');
+    const tempNewImg = new MockImage('https://chatgpt.com/backend-api/estuary/content?id=temp-new');
+    assert.equal(click(tempNewImg).defaultPrevented, true);
+    assert.equal(messages.at(-1).type, 'imageLoading');
+    pending[1].resolve({ ok: true, headers: { get: () => 'image/png' }, blob: async () => ({ type: 'image/png', size: 68 }) });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(messages.at(-1).type, 'imagePreview');
+    assert.equal(tempOldImg.fallbackClicks, 0);
+
+    // 3) popstate mid-fetch aborts in-flight fetch.
+    pending = createAbortableFetch();
+    sandbox.history.pushState({}, '', '/c/pop-a');
+    const popOldImg = new MockImage('https://chatgpt.com/backend-api/estuary/content?id=pop-old');
+    assert.equal(click(popOldImg).defaultPrevented, true);
+    assert.equal(pending[0].signal.aborted, false);
+    sandbox.location.pathname = '/c/pop-b';
+    sandbox.location.search = '';
+    sandbox.location.href = 'https://chatgpt.com/c/pop-b';
+    for (const fn of listeners.popstate || []) fn({ type: 'popstate' });
+    assert.equal(pending[0].signal.aborted, true, 'popstate aborts in-flight image fetch');
+    const popNewImg = new MockImage('https://chatgpt.com/backend-api/estuary/content?id=pop-new');
+    assert.equal(click(popNewImg).defaultPrevented, true);
+    assert.equal(messages.at(-1).type, 'imageLoading');
+    pending[1].resolve({ ok: true, headers: { get: () => 'image/png' }, blob: async () => ({ type: 'image/png', size: 68 }) });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(messages.at(-1).type, 'imagePreview');
+    assert.equal(popOldImg.fallbackClicks, 0);
+
+    // 4) Subsequent click after direct location mutation also aborts stale fetch and resets imagePending.
+    pending = createAbortableFetch();
+    sandbox.location.pathname = '/c/click-a';
+    sandbox.location.href = 'https://chatgpt.com/c/click-a';
+    const clickOldImg = new MockImage('https://chatgpt.com/backend-api/estuary/content?id=click-old');
+    assert.equal(click(clickOldImg).defaultPrevented, true);
+    assert.equal(pending[0].signal.aborted, false);
+    sandbox.location.pathname = '/c/click-b';
+    sandbox.location.href = 'https://chatgpt.com/c/click-b';
+    const clickNewImg = new MockImage('https://chatgpt.com/backend-api/estuary/content?id=click-new');
+    assert.equal(click(clickNewImg).defaultPrevented, true);
+    assert.equal(pending[0].signal.aborted, true, 'subsequent click on new route aborts stale fetch');
+    assert.equal(messages.at(-1).type, 'imageLoading');
+    pending[1].resolve({ ok: true, headers: { get: () => 'image/png' }, blob: async () => ({ type: 'image/png', size: 68 }) });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(messages.at(-1).type, 'imagePreview');
+    assert.equal(clickOldImg.fallbackClicks, 0);
+
+    // 5) Explicit non-image MIME rejection in previewImage (header and blob checks).
+    let blobReadCount = 0;
+    sandbox.fetch = async () => ({
+      ok: true,
+      headers: { get: name => name.toLowerCase() === 'content-type' ? 'text/html; charset=utf-8' : null },
+      blob: async () => { blobReadCount++; return { type: 'text/html', size: 32 }; }
+    });
+    const htmlImg = new MockImage('https://chatgpt.com/backend-api/estuary/content?id=non-image-html');
+    assert.equal(click(htmlImg).defaultPrevented, true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(messages.at(-1).type, 'imageFailed', 'text/html response rejects preview');
+    assert.equal(blobReadCount, 0, 'non-image content-type header rejects before reading blob');
+    assert.equal(htmlImg.fallbackClicks, 1);
+
+    sandbox.fetch = async () => ({
+      ok: true,
+      headers: { get: () => null },
+      blob: async () => ({ type: 'application/json', size: 24 })
+    });
+    const jsonImg = new MockImage('https://chatgpt.com/backend-api/estuary/content?id=non-image-json');
+    assert.equal(click(jsonImg).defaultPrevented, true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(messages.at(-1).type, 'imageFailed', 'non-image blob type rejects preview');
+    assert.equal(jsonImg.fallbackClicks, 1);
+
+    // 6) routeURL / window.open / click reject credentialed URLs for both download and openURL.
+    const credentialedURLs = [
+      'https://user:pass@github.com/quangtruong2003/chatgpt-ios-wrapper/releases/latest/download/ChatGPTWeb-unsigned.ipa',
+      'https://user:pass@chatgpt.com/backend-api/estuary/content?id=secret',
+      'https://user:pass@example.com/report.pdf',
+      'https://user:pass@example.com/landing',
+      'https://user@example.com/landing',
+      'https://:pass@example.com/landing'
+    ];
+    tap();
+    for (const credURL of credentialedURLs) {
+      const beforeOpenCount = messages.length;
+      assert.equal(open(credURL), 'original', `window.open must not bridge credentialed URL: ${credURL}`);
+      assert.equal(messages.length, beforeOpenCount, `no native message emitted for credentialed window.open: ${credURL}`);
+
+      const beforeClickCount = messages.length;
+      const anchorEvent = click(new MockAnchor(credURL));
+      assert.equal(anchorEvent.defaultPrevented, false, `anchor click must not bridge credentialed URL: ${credURL}`);
+      const clickBridgeMessages = messages.slice(beforeClickCount).filter(m => m.type !== 'haptic');
+      assert.equal(clickBridgeMessages.length, 0, `no download/openURL message emitted for credentialed click: ${credURL}`);
+    }
+    const credImg = new MockImage('https://user:pass@example.com/photo.png');
+    const beforeCredImgCount = messages.length;
+    assert.equal(click(credImg).defaultPrevented, false, 'credentialed image URL must not preview');
+    assert.equal(messages.length, beforeCredImgCount);
+
+    sandbox.fetch = prevFetch;
+    sandbox.setTimeout = prevSetTimeout;
+    sandbox.clearTimeout = prevClearTimeout;
+    imageFetchFails = prevImageFetchFails;
+    sandbox.location.pathname = prevPath;
+    sandbox.location.search = prevSearch;
+    sandbox.location.href = prevHref;
   }
 
   // Verify 100% zero-waste localization parity across Swift sources and .strings bundles.

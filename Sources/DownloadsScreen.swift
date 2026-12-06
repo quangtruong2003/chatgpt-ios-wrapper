@@ -62,6 +62,8 @@ struct DownloadsScreen: View {
     @State private var hasReceivedActiveDownloadState = false
     @State private var containerWidth: CGFloat = 0
     @State private var confirmClearAll = false
+    @State private var isClearingAll = false
+    @State private var loadGeneration: UInt64 = 0
     @State private var alertMessage: String?
 
     private var sortOrder: DownloadLibrary.SortOrder {
@@ -136,6 +138,7 @@ struct DownloadsScreen: View {
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                         Button {
+                            state = .loading
                             Task { await load() }
                         } label: {
                             Text(NSLocalizedString("Try again", comment: ""))
@@ -173,7 +176,10 @@ struct DownloadsScreen: View {
                         prompt: Text(NSLocalizedString("Search filenames", comment: "")))
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    if !loadedFiles.isEmpty {
+                    if isClearingAll {
+                        ProgressView()
+                            .accessibilityIdentifier("downloads.clearing")
+                    } else if !loadedFiles.isEmpty {
                         Menu {
                             Picker(NSLocalizedString("Sort by", comment: ""), selection: sortOrderBinding) {
                                 ForEach(DownloadLibrary.SortOrder.allCases, id: \.self) { order in
@@ -186,6 +192,7 @@ struct DownloadsScreen: View {
                             } label: {
                                 Label(NSLocalizedString("Clear all downloads", comment: ""), systemImage: "trash")
                             }
+                            .disabled(isClearingAll)
                         } label: {
                             Label(NSLocalizedString("More options", comment: ""), systemImage: "ellipsis.circle")
                         }
@@ -204,6 +211,7 @@ struct DownloadsScreen: View {
                 Button(NSLocalizedString("Clear all downloads", comment: ""), role: .destructive) {
                     clearAll()
                 }
+                .disabled(isClearingAll)
                 Button(NSLocalizedString("Cancel", comment: ""), role: .cancel) {}
             } message: {
                 Text(summaryText(for: loadedFiles))
@@ -401,25 +409,12 @@ struct DownloadsScreen: View {
                         }
                     }
                 }
-            } else if !files.isEmpty && hasActiveDownloads {
-                Section {
-                    Text(NSLocalizedString("No matching files.", comment: ""))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 12)
-                }
+            } else if !files.isEmpty || !hasActiveDownloads {
+                DownloadsEmptySection(isLibraryEmpty: files.isEmpty)
             }
         }
         .listStyle(.insetGrouped)
         .refreshable { await load() }
-        .overlay {
-            DownloadsEmptyOverlay(
-                isLibraryEmpty: files.isEmpty,
-                hasVisibleFiles: !visible.isEmpty,
-                hasActiveDownloads: hasActiveDownloads,
-                reduceMotion: reduceMotion
-            )
-        }
     }
 
     @MainActor
@@ -442,6 +437,7 @@ struct DownloadsScreen: View {
     private func delete(_ entry: DownloadLibrary.Entry, from files: [DownloadLibrary.Entry]) {
         do {
             try browser.deleteDownloadedFile(entry.url)
+            loadGeneration &+= 1
             let remaining = files.filter { $0.url != entry.url }
             let nextCategory = categories(for: remaining).contains(selectedCategory) ? selectedCategory : .all
             let nextVisible = computeVisible(from: remaining, category: nextCategory, query: query, order: sortOrder)
@@ -457,34 +453,48 @@ struct DownloadsScreen: View {
 
     @MainActor
     private func clearAll() {
-        do {
-            try browser.deleteAllDownloadedFiles()
-            withAnimation(MotionTokens.SwiftUIMotion.standard(reduceMotion: reduceMotion)) {
-                query = ""
-                selectedCategory = .all
-                state = .loaded([])
-                visibleFiles = []
+        guard !isClearingAll else { return }
+        isClearingAll = true
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        Task { @MainActor in
+            defer { isClearingAll = false }
+            do {
+                try await browser.deleteAllDownloadedFilesAsync()
+                if generation == loadGeneration {
+                    loadGeneration &+= 1
+                    withAnimation(MotionTokens.SwiftUIMotion.standard(reduceMotion: reduceMotion)) {
+                        query = ""
+                        selectedCategory = .all
+                        state = .loaded([])
+                        visibleFiles = []
+                    }
+                } else {
+                    await load()
+                }
+            } catch {
+                alertMessage = NSLocalizedString("Could not delete file.", comment: "")
+                await load()
             }
-        } catch {
-            alertMessage = NSLocalizedString("Could not delete file.", comment: "")
-            Task { await load() }
         }
     }
 
     @MainActor
     private func load() async {
+        loadGeneration &+= 1
+        let generation = loadGeneration
         do {
             let folder = try browser.downloadsDirectory()
             let entries = try await Task.detached(priority: .userInitiated) {
                 try DownloadLibrary.entries(in: folder)
             }.value
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
             let nextCategory = categories(for: entries).contains(selectedCategory) ? selectedCategory : .all
             selectedCategory = nextCategory
             state = .loaded(entries)
             visibleFiles = computeVisible(from: entries, category: nextCategory, query: query, order: sortOrder)
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
             state = .failed
         }
     }
@@ -537,39 +547,35 @@ private struct DownloadsActiveSection: View {
     }
 }
 
-private struct DownloadsEmptyOverlay: View {
+private struct DownloadsEmptySection: View {
     let isLibraryEmpty: Bool
-    let hasVisibleFiles: Bool
-    let hasActiveDownloads: Bool
-    let reduceMotion: Bool
 
     var body: some View {
-        let show = !hasVisibleFiles && !hasActiveDownloads
-        ZStack {
-            if show {
-                VStack(spacing: 12) {
-                    ZStack {
-                        Circle()
-                            .fill(Color.white.opacity(0.07))
-                            .frame(width: 56, height: 56)
-                        Image(systemName: isLibraryEmpty ? "arrow.down.circle" : "magnifyingglass")
-                            .font(.system(size: 24, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .accessibilityHidden(true)
-                    Text(isLibraryEmpty
-                         ? NSLocalizedString("No downloaded files yet.", comment: "")
-                         : NSLocalizedString("No matching files.", comment: ""))
-                        .font(.subheadline)
+        Section {
+            VStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Color.white.opacity(0.07))
+                        .frame(width: 56, height: 56)
+                    Image(systemName: isLibraryEmpty ? "arrow.down.circle" : "magnifyingglass")
+                        .font(.system(size: 24, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
                 }
-                .padding(24)
-                .allowsHitTesting(false)
-                .transition(.opacity)
+                .accessibilityHidden(true)
+                Text(isLibraryEmpty
+                     ? NSLocalizedString("No downloaded files yet.", comment: "")
+                     : NSLocalizedString("No matching files.", comment: ""))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 36)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
         }
-        .animation(MotionTokens.SwiftUIMotion.exit(reduceMotion: reduceMotion), value: show)
     }
 }
 
@@ -625,6 +631,7 @@ private struct DownloadFileRow: View {
                             .foregroundStyle(.primary)
                             .lineLimit(2)
                             .truncationMode(.middle)
+                            .layoutPriority(1)
 
                         HStack(spacing: 5) {
                             if let tag = fileExtensionTag {
@@ -654,9 +661,11 @@ private struct DownloadFileRow: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
+                                    .truncationMode(.tail)
                             }
                         }
                     }
+                    .layoutPriority(1)
 
                     Spacer(minLength: 6)
 
@@ -664,6 +673,7 @@ private struct DownloadFileRow: View {
                         Text(Int64(size), format: .byteCount(style: .file))
                             .font(.footnote.monospacedDigit())
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: true, vertical: false)
                             .frame(minWidth: 64, alignment: .trailing)
                     }
                 }

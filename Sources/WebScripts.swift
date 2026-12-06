@@ -378,7 +378,35 @@ enum WebScripts {
       let lastFileGesture = -Infinity;
       let imageSequence = 0;
       let imagePending = false;
+      let activeImagePreview = null;
       const maxImageBytes = 16 * 1024 * 1024;
+      const composerRouteKey = () => location.pathname+'|'+
+        (new URLSearchParams(location.search || '').get('temporary-chat') || '');
+      const abortStaleImagePreview = () => {
+        if (!activeImagePreview) return false;
+        if (composerRouteKey() === activeImagePreview.route) return false;
+        const stale = activeImagePreview;
+        activeImagePreview = null;
+        imagePending = false;
+        stale.abortedForRoute = true;
+        try { stale.controller?.abort(); } catch (_) {}
+        return true;
+      };
+      addEventListener('popstate', abortStaleImagePreview, {passive:true});
+      try {
+        if (typeof history === 'object' && history) {
+          for (const method of ['pushState', 'replaceState']) {
+            if (typeof history[method] === 'function') {
+              const original = history[method];
+              history[method] = function(...args) {
+                const result = original.apply(this, args);
+                abortStaleImagePreview();
+                return result;
+              };
+            }
+          }
+        }
+      } catch (_) {}
       const readImage = blob => new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => {
@@ -410,7 +438,10 @@ enum WebScripts {
       };
       const previewImage = async ({image,url}, id) => {
         let timer;
-        const page = location.pathname;
+        const route = composerRouteKey();
+        const controller = url.protocol === 'data:' ? null : new AbortController();
+        const previewState = { controller, route, abortedForRoute: false };
+        activeImagePreview = previewState;
         try {
           let base64;
           if (url.protocol === 'data:') {
@@ -423,10 +454,11 @@ enum WebScripts {
             base64 = raw.slice(comma + 1);
             if (!base64 || base64.length > 22369624) throw new Error('Image too large');
           } else {
-            const controller = new AbortController();
             timer = setTimeout(() => controller.abort(), 12000);
             const response = await fetch(url.href, {credentials:'same-origin', referrerPolicy:'no-referrer', signal:controller.signal});
             if (!response.ok || Number(response.headers.get('content-length') || 0) > maxImageBytes) throw new Error('Image unavailable');
+            const headerType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+            if (headerType && !headerType.startsWith('image/')) throw new Error('Unsupported image');
             let blob;
             if (response.body?.getReader) {
               const reader = response.body.getReader();
@@ -448,18 +480,22 @@ enum WebScripts {
             } else {
               blob = await response.blob();
             }
-            if (!blob.type.startsWith('image/') || !blob.size || blob.size > maxImageBytes) throw new Error('Unsupported image');
+            const blobType = (blob.type || '').split(';')[0].trim().toLowerCase();
+            if (!blobType.startsWith('image/') || !blob.size || blob.size > maxImageBytes) throw new Error('Unsupported image');
             base64 = await readImage(blob);
           }
-          if (location.pathname !== page || !image.isConnected) throw new Error('Page changed');
+          if (previewState.abortedForRoute || composerRouteKey() !== route || !image.isConnected) throw new Error('Page changed');
           if (!postNative({type:'imagePreview',id,base64})) throw new Error('Preview unavailable');
         } catch (_) {
           postNative({type:'imageFailed',id});
           // Restore the website's own preview when native loading is unavailable.
-          if (image.isConnected && location.pathname === page) image.click();
+          if (!previewState.abortedForRoute && image.isConnected && composerRouteKey() === route) image.click();
         } finally {
           clearTimeout(timer);
-          imagePending = false;
+          if (activeImagePreview === previewState) {
+            activeImagePreview = null;
+            imagePending = false;
+          }
         }
       };
       addEventListener('click', e => {
@@ -479,6 +515,7 @@ enum WebScripts {
         }
         const candidate = imageCandidate(node);
         if (candidate) {
+          abortStaleImagePreview();
           if (imagePending) {
             e.preventDefault();
             e.stopImmediatePropagation();
@@ -774,8 +811,6 @@ enum WebScripts {
         }
         return null;
       };
-      const composerRouteKey = () => location.pathname+'|'+
-        (new URLSearchParams(location.search || '').get('temporary-chat') || '');
       const waitForPasteEditor = async route => {
         for (let attempt=0; attempt<40; attempt++) {
           if (composerRouteKey()!==route) return null;

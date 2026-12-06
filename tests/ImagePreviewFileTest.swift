@@ -104,6 +104,68 @@ struct ImagePreviewFileTest {
             .init(name: "bad.bin", mime: "application/octet-stream", base64: "%%%")
         ]) == nil)
 
+        let sanitized = ImagePreviewFile.stageSharedFiles([
+            .init(name: "..\\..\\evil.txt", mime: "text/plain", base64: Data("evil".utf8).base64EncodedString()),
+            .init(name: "bad\u{0000}\n\tname.txt", mime: "text/plain", base64: Data("ctrl".utf8).base64EncodedString()),
+            .init(name: ".hidden", mime: "text/plain", base64: Data("dot1".utf8).base64EncodedString()),
+            .init(name: "...secret.pdf", mime: "application/pdf", base64: Data("dot2".utf8).base64EncodedString())
+        ])
+        defer { if let folder = sanitized?.folder { try? manager.removeItem(at: folder) } }
+        precondition(sanitized != nil && sanitized!.urls.count == 4)
+        for url in sanitized!.urls {
+            precondition(url.deletingLastPathComponent() == sanitized!.folder)
+            let filename = url.lastPathComponent
+            precondition(!filename.isEmpty && !filename.hasPrefix("."))
+            precondition(!filename.contains("/") && !filename.contains("\\"))
+            precondition(!filename.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }))
+        }
+        precondition(sanitized!.urls[0].lastPathComponent == "evil.txt")
+        precondition(sanitized!.urls[1].pathExtension == "txt")
+        precondition(sanitized!.urls[2].lastPathComponent == "hidden.txt")
+        precondition(sanitized!.urls[3].lastPathComponent == "secret.pdf")
+        precondition(try sanitized!.urls.map { try String(decoding: Data(contentsOf: $0), as: UTF8.self) } == ["evil", "ctrl", "dot1", "dot2"])
+
+        let longASCII = String(repeating: "a", count: 230) + ".pdf"
+        let longMultibyte = String(repeating: "ệ", count: 110) + ".txt"
+        let longEmoji = String(repeating: "🚀", count: 225) + ".png"
+        let longStaged = ImagePreviewFile.stageSharedFiles([
+            .init(name: longASCII, mime: "application/pdf", base64: Data("ascii".utf8).base64EncodedString()),
+            .init(name: longMultibyte, mime: "text/plain", base64: Data("utf8".utf8).base64EncodedString()),
+            .init(name: longEmoji, mime: "image/png", base64: rawPNG.base64EncodedString()),
+            .init(name: longASCII, mime: "application/pdf", base64: Data("ascii2".utf8).base64EncodedString())
+        ])
+        defer { if let folder = longStaged?.folder { try? manager.removeItem(at: folder) } }
+        precondition(longStaged != nil && longStaged!.urls.count == 4)
+        precondition(Set(longStaged!.urls).count == 4)
+        for (idx, expectedExt) in ["pdf", "txt", "png", "pdf"].enumerated() {
+            let url = longStaged!.urls[idx]
+            precondition(url.deletingLastPathComponent() == longStaged!.folder)
+            precondition(url.pathExtension == expectedExt)
+        }
+        for idx in 0..<3 {
+            let name = longStaged!.urls[idx].lastPathComponent
+            precondition(name.count <= 180)
+            precondition(name.utf8.count <= 200)
+        }
+        precondition(longStaged!.urls[3].lastPathComponent != longStaged!.urls[0].lastPathComponent)
+        precondition(longStaged!.urls[3].lastPathComponent.hasSuffix("-4.pdf"))
+        precondition(try Data(contentsOf: longStaged!.urls[0]) == Data("ascii".utf8))
+        precondition(try Data(contentsOf: longStaged!.urls[1]) == Data("utf8".utf8))
+        precondition(try Data(contentsOf: longStaged!.urls[2]) == rawPNG)
+        precondition(try Data(contentsOf: longStaged!.urls[3]) == Data("ascii2".utf8))
+
+        let multibyteColliding = ImagePreviewFile.stageSharedFiles([
+            .init(name: longMultibyte, mime: "text/plain", base64: Data("m1".utf8).base64EncodedString()),
+            .init(name: longMultibyte, mime: "text/plain", base64: Data("m2".utf8).base64EncodedString())
+        ])
+        defer { if let folder = multibyteColliding?.folder { try? manager.removeItem(at: folder) } }
+        precondition(multibyteColliding != nil && multibyteColliding!.urls.count == 2)
+        precondition(Set(multibyteColliding!.urls).count == 2)
+        precondition(multibyteColliding!.urls[0].pathExtension == "txt" && multibyteColliding!.urls[1].pathExtension == "txt")
+        precondition(multibyteColliding!.urls[1].lastPathComponent.hasSuffix("-2.txt"))
+        precondition(try Data(contentsOf: multibyteColliding!.urls[0]) == Data("m1".utf8))
+        precondition(try Data(contentsOf: multibyteColliding!.urls[1]) == Data("m2".utf8))
+
         for invalid in ["", "not-base64!", Data("not an image".utf8).base64EncodedString()] {
             do {
                 let unexpected = try ImagePreviewFile.create(base64: invalid)

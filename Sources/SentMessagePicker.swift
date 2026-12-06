@@ -183,6 +183,7 @@ final class SentMessageCell: UITableViewCell {
         super.prepareForReuse()
         onInsert = nil
         onCopy = nil
+        setActionsEnabled(true)
         for button in [insertButton, copyButton] {
             button.imageView?.layer.removeAllAnimations()
             button.imageView?.transform = .identity
@@ -190,10 +191,17 @@ final class SentMessageCell: UITableViewCell {
         }
     }
 
+    func setActionsEnabled(_ enabled: Bool) {
+        insertButton.isEnabled = enabled
+        copyButton.isEnabled = enabled
+    }
+
     func configure(_ entry: ResponseListEntry, isActive: Bool = false,
+                   actionsEnabled: Bool = true,
                    onInsert: (() -> Void)? = nil, onCopy: (() -> Void)? = nil) {
         self.onInsert = onInsert
         self.onCopy = onCopy
+        setActionsEnabled(actionsEnabled)
         activeBar.isHidden = !isActive
         backgroundColor = isActive ? UIColor.systemBlue.withAlphaComponent(0.08) : .clear
         numberLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
@@ -362,10 +370,19 @@ final class ResponseListController: UITableViewController, UISearchResultsUpdati
         (cell as? SentMessageCell)?.configure(
             entry,
             isActive: entry.index == activeIndex,
+            actionsEnabled: !selected && !isInserting,
             onInsert: insertHandler,
             onCopy: copyHandler
         )
         return cell
+    }
+
+    private func updateInsertionInteractionState() {
+        let enabled = !selected && !isInserting
+        tableView.allowsSelection = enabled
+        for cell in tableView.visibleCells {
+            (cell as? SentMessageCell)?.setActionsEnabled(enabled)
+        }
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
@@ -377,13 +394,17 @@ final class ResponseListController: UITableViewController, UISearchResultsUpdati
     }
 
     override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard visibleEntries.indices.contains(indexPath.row) else { return nil }
+        guard !selected, !isInserting, visibleEntries.indices.contains(indexPath.row) else { return nil }
         let entry = visibleEntries[indexPath.row]
         guard !entry.preview.isEmpty else { return nil }
         var actions: [UIContextualAction] = []
         if copyEntry != nil {
             let copyAction = UIContextualAction(style: .normal, title: NSLocalizedString("Copy", comment: "")) { [weak self] _, _, completion in
-                self?.performCopy(entry.index)
+                guard let self, !self.selected, !self.isInserting else {
+                    completion(false)
+                    return
+                }
+                self.performCopy(entry.index)
                 completion(true)
             }
             copyAction.image = UIImage(systemName: "doc.on.doc")
@@ -392,7 +413,11 @@ final class ResponseListController: UITableViewController, UISearchResultsUpdati
         }
         if insertEntry != nil {
             let insertAction = UIContextualAction(style: .normal, title: NSLocalizedString("Insert", comment: "")) { [weak self] _, _, completion in
-                self?.performInsert(entry.index)
+                guard let self, !self.selected, !self.isInserting else {
+                    completion(false)
+                    return
+                }
+                self.performInsert(entry.index)
                 completion(true)
             }
             insertAction.image = UIImage(systemName: "text.append")
@@ -406,7 +431,7 @@ final class ResponseListController: UITableViewController, UISearchResultsUpdati
     }
 
     override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-        guard visibleEntries.indices.contains(indexPath.row) else { return nil }
+        guard !selected, !isInserting, visibleEntries.indices.contains(indexPath.row) else { return nil }
         let entry = visibleEntries[indexPath.row]
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             var actions: [UIAction] = [
@@ -429,24 +454,32 @@ final class ResponseListController: UITableViewController, UISearchResultsUpdati
     }
 
     private func performCopy(_ entryIndex: Int) {
+        guard !selected, !isInserting else { return }
         copyEntry?(entryIndex) { [weak self] success, message in
-            self?.showToast(message, success: success)
+            guard let self, !self.selected, self.view.window != nil else { return }
+            self.showToast(message, success: success)
         }
     }
 
     private func performInsert(_ entryIndex: Int) {
         guard !selected, !isInserting, let insertEntry else { return }
         isInserting = true
+        updateInsertionInteractionState()
         insertEntry(entryIndex) { [weak self] success, message, afterDismiss in
             guard let self else { return }
             self.isInserting = false
-            guard self.view.window != nil else { return }
+            guard self.view.window != nil else {
+                self.updateInsertionInteractionState()
+                return
+            }
             guard success else {
+                self.updateInsertionInteractionState()
                 self.showToast(message, success: false)
                 return
             }
             guard !self.selected else { return }
             self.selected = true
+            self.updateInsertionInteractionState()
             self.clear()
             if let presenter = self.navigationController?.presentingViewController {
                 presenter.dismiss(animated: true) { afterDismiss?() }
@@ -654,6 +687,11 @@ final class ResponseListController: UITableViewController, UISearchResultsUpdati
         }
     }
 
+    override func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
+        guard !selected, !isInserting else { return nil }
+        return indexPath
+    }
+
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         guard visibleEntries.indices.contains(indexPath.row) else { return }
         selectEntry(entryIndex: visibleEntries[indexPath.row].index, deselecting: indexPath)
@@ -662,6 +700,7 @@ final class ResponseListController: UITableViewController, UISearchResultsUpdati
     private func selectEntry(entryIndex: Int, deselecting indexPath: IndexPath? = nil) {
         guard !selected, !isInserting else { return }
         selected = true
+        updateInsertionInteractionState()
         if let indexPath {
             tableView.deselectRow(at: indexPath, animated: true)
         }

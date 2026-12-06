@@ -933,13 +933,21 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var activeDownloads: [ObjectIdentifier: WKDownload] = [:]
     private var downloadObservers: [ObjectIdentifier: NSKeyValueObservation] = [:]
     private var downloadProgressUpdatePending = false
+    private var downloadEpoch: UInt64 = 0
     private var startingDownloads = 0
     private var cancellingDownloads: Set<ObjectIdentifier> = []
     private var rejectedDownloads: Set<ObjectIdentifier> = []
     private var recentDownloadRequests: [URL: Date] = [:]
     private var lastExternalURL: URL?
     private var pendingImageID: String?
+    private var pendingImageURL: URL?
     private var lastExternalOpenAt = Date.distantPast
+
+    private func clearPendingImagePreview() {
+        pendingImageID = nil
+        pendingImageURL = nil
+        status.imageLoading = false
+    }
     private var noticeDismissTask: Task<Void, Never>?
     private let tapFeedback = UIImpactFeedbackGenerator(style: .light)
     private let notificationFeedback = UINotificationFeedbackGenerator()
@@ -997,6 +1005,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func handleSceneBackground() {
+        clearPendingImagePreview()
         cancelClipboardPicker()
         cancelQuickCamera()
         cancelScreenshot()
@@ -1069,6 +1078,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 self.navigationRevision &+= 1
                 self.remember()
                 self.refreshHistoryAvailability()
+                if self.pendingImageID != nil, self.webView.url != self.pendingImageURL {
+                    self.clearPendingImagePreview()
+                }
                 if let route = self.clipboardRoute, Self.attachmentRoute(self.webView.url) != route {
                     self.cancelClipboardPicker()
                 }
@@ -1159,34 +1171,43 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         case "imageLoading":
             guard let id = body["id"] as? String, id.count <= 80 else { return }
             pendingImageID = id
+            pendingImageURL = webView.url
             status.imageLoading = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
                 guard let self, self.pendingImageID == id else { return }
-                self.pendingImageID = nil
-                self.status.imageLoading = false
+                self.clearPendingImagePreview()
             }
 
         case "imageFailed":
             guard let id = body["id"] as? String, pendingImageID == id else { return }
-            pendingImageID = nil
-            status.imageLoading = false
+            clearPendingImagePreview()
 
         case "imagePreview":
             guard let id = body["id"] as? String, pendingImageID == id else { return }
-            pendingImageID = nil
-            status.imageLoading = false
+            clearPendingImagePreview()
             guard let encoded = body["base64"] as? String, encoded.utf8.count <= 22_369_624 else {
                 showNotice("Unable to preview this image.")
                 return
             }
+            let revision = navigationRevision
+            let sourceURL = webView.url
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 do {
                     let file = try await Task.detached(priority: .userInitiated) {
                         try ImagePreviewFile.create(base64: encoded)
                     }.value
-                    guard let root = self.presenter(), root.viewIfLoaded?.window != nil,
-                          !(root is QLPreviewController), !root.isBeingDismissed else {
+                    guard self.navigationRevision == revision,
+                          self.webView.url == sourceURL,
+                          !self.terminated,
+                          self.status.failure == nil else {
+                        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                        return
+                    }
+                    guard let root = self.presenter(),
+                          root.viewIfLoaded?.window != nil,
+                          !(root is QLPreviewController),
+                          let target = Self.presentationTarget(from: root) else {
                         try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
                         self.showNotice("Unable to preview this image.")
                         return
@@ -1198,9 +1219,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                     }
                     let preview = NativeImagePreviewController(file: file)
                     preview.modalPresentationStyle = .fullScreen
-                    root.present(preview, animated: true)
+                    target.present(preview, animated: true)
                     self.playTapFeedback()
                 } catch {
+                    guard self.navigationRevision == revision,
+                          self.webView.url == sourceURL,
+                          !self.terminated,
+                          self.status.failure == nil else { return }
                     self.showNotice("Unable to preview this image.")
                 }
             }
@@ -1245,7 +1270,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             if let rawURL = body["url"] as? String, rawURL.utf8.count <= 16_384,
                let url = URL(string: rawURL),
                ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-               url.host != nil {
+               url.host != nil, url.user == nil, url.password == nil {
                 textItems.append(url)
             }
             if textItems.isEmpty,
@@ -1290,7 +1315,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
     }
 
-    private func presentShareSheet(items: [Any], sourceRect: CGRect? = nil, cleanupFolder: URL? = nil) {
+    private func presentShareSheet(items: [Any], sourceRect: CGRect? = nil, cleanupFolder: URL? = nil,
+                                   remainingRetries: Int = 4) {
         guard !items.isEmpty else {
             if let cleanupFolder { try? FileManager.default.removeItem(at: cleanupFolder) }
             return
@@ -1305,11 +1331,33 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 self.showNotice("Unable to open the share menu. Please try again.")
                 return
             }
+            if Self.isPresentationDismissing(on: root) {
+                if remainingRetries > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                        guard let self else {
+                            if let cleanupFolder { try? FileManager.default.removeItem(at: cleanupFolder) }
+                            return
+                        }
+                        self.presentShareSheet(items: items, sourceRect: sourceRect, cleanupFolder: cleanupFolder,
+                                               remainingRetries: remainingRetries - 1)
+                    }
+                } else {
+                    if let cleanupFolder { try? FileManager.default.removeItem(at: cleanupFolder) }
+                    self.showNotice("Unable to open the share menu. Please try again.")
+                }
+                return
+            }
+            guard let target = Self.presentationTarget(from: root) else {
+                if let cleanupFolder { try? FileManager.default.removeItem(at: cleanupFolder) }
+                self.showNotice("Unable to open the share menu. Please try again.")
+                return
+            }
 
             let activity = UIActivityViewController(activityItems: items, applicationActivities: nil)
             if let popover = activity.popoverPresentationController {
                 if let sourceRect, !sourceRect.isEmpty, self.webView.bounds.intersects(sourceRect),
-                   self.webView.window === root.view.window, root.presentingViewController == nil {
+                   self.webView.window === root.view.window,
+                   target === root, root.presentingViewController == nil {
                     popover.sourceView = self.webView
                     popover.sourceRect = sourceRect
                     popover.permittedArrowDirections = .any
@@ -1331,7 +1379,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                     self?.showNotice("Unable to complete sharing. Please try again.")
                 }
             }
-            root.present(activity, animated: true)
+            target.present(activity, animated: true)
         }
     }
 
@@ -1355,7 +1403,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func openSettings() {
-        guard !status.showSettings, !status.showDownloads, interaction.isIdle,
+        guard !openingResponseList, !status.showSettings, !status.showDownloads, interaction.isIdle,
               !status.pasting, !status.capturingScreenshot,
               cameraToken == nil, clipboardToken == nil, photoPickerToken == nil,
               webView.window?.rootViewController?.presentedViewController == nil else { return }
@@ -1473,7 +1521,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
               status.failure == nil, !terminated, interaction.isIdle,
               let route = webView.url, Self.internalURL(route),
               webView.window?.rootViewController?.presentedViewController == nil,
-              let root = presenter(), root.presentedViewController == nil else { return }
+              let root = presenter(),
+              Self.presentationTarget(from: root) != nil else { return }
         openingResponseList = true
         let revision = navigationRevision
         webView.evaluateJavaScript("window.__chatWrapper?.responseList?.()") { [weak self, weak root] result, error in
@@ -1483,8 +1532,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                   self.webView.url == route, self.interaction.isIdle,
                   !self.status.showSettings, !self.status.showDownloads,
                   self.webView.window?.rootViewController?.presentedViewController == nil,
-                  root.viewIfLoaded?.window != nil, root.presentedViewController == nil,
-                  !root.isBeingDismissed else { return }
+                  root.viewIfLoaded?.window != nil,
+                  let target = Self.presentationTarget(from: root) else { return }
             guard error == nil, let payload = result as? [String: Any],
                   let ticket = payload["ticket"] as? String,
                   let items = payload["items"] as? [[String: Any]], !items.isEmpty else {
@@ -1496,7 +1545,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 return ResponseListEntry(index: index, preview: String(preview.prefix(241)),
                                          hasAttachment: item["hasAttachment"] as? Bool ?? false)
             }
-            guard !entries.isEmpty else { return }
+            guard !entries.isEmpty else {
+                self.showNotice("Unable to locate a sent message. Please try again.", kind: .warning)
+                return
+            }
             let activeIndex = (payload["activeIndex"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
             let picker = ResponseListController(entries: entries, activeIndex: activeIndex, choose: { [weak self] index in
                 guard let self, self.navigationRevision == revision, self.webView.url == route else { return }
@@ -1626,7 +1678,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 sheet.prefersGrabberVisible = true
                 sheet.preferredCornerRadius = 22
             }
-            root.present(nav, animated: true)
+            target.present(nav, animated: true)
         }
     }
 
@@ -1713,11 +1765,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func checkForUpdates() async {
         guard !status.checkingForUpdates else { return }
-        status.checkingForUpdates = true
-        defer { status.checkingForUpdates = false }
-        let currentVersion = appVersion
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--update-available-ui-test") {
+            status.checkingForUpdates = true
+            defer { status.checkingForUpdates = false }
             let demoUpdate = AppReleaseUpdate(
                 version: "9.9.9",
                 tagName: "v9.9.9",
@@ -1729,6 +1780,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return
         }
         #endif
+        guard !status.isOffline else {
+            presentUpdateCheckErrorAlert()
+            return
+        }
+        status.checkingForUpdates = true
+        defer { status.checkingForUpdates = false }
+        let currentVersion = appVersion
         var request = URLRequest(url: AppUpdateChecker.latestReleaseAPIURL,
                                  cachePolicy: .reloadIgnoringLocalCacheData,
                                  timeoutInterval: 12)
@@ -1748,7 +1806,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     private func presentNativeUpdateAlert(outcome: UpdateCheckOutcome) {
-        guard let root = presenter(), root.viewIfLoaded?.window != nil, !root.isBeingDismissed else { return }
+        guard let root = presenter(),
+              root.viewIfLoaded?.window != nil,
+              let target = Self.presentationTarget(from: root) else { return }
         switch outcome {
         case .updateAvailable(let update):
             let header = String(format: NSLocalizedString("Version %@ is available (you have %@).", comment: ""),
@@ -1764,8 +1824,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 alert.addAction(UIAlertAction(title: NSLocalizedString("Release notes", comment: ""), style: .default) { [weak self] _ in
                     guard let self else { return }
                     self.status.showSettings = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                        self?.openExternal(update.releasePageURL)
+                    Task { @MainActor [weak self] in
+                        guard let self, await self.waitForPresentedSheetDismissal() else { return }
+                        self.openExternal(update.releasePageURL)
                     }
                 })
             }
@@ -1773,16 +1834,20 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 guard let self else { return }
                 self.status.showSettings = false
                 if let ipaURL = update.ipaDownloadURL {
-                    self.startFileDownload(URLRequest(url: ipaURL))
+                    Task { @MainActor [weak self] in
+                        guard let self, await self.waitForPresentedSheetDismissal() else { return }
+                        self.startFileDownload(URLRequest(url: ipaURL))
+                    }
                 } else {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                        self?.openExternal(update.releasePageURL)
+                    Task { @MainActor [weak self] in
+                        guard let self, await self.waitForPresentedSheetDismissal() else { return }
+                        self.openExternal(update.releasePageURL)
                     }
                 }
             }
             alert.addAction(downloadAction)
             alert.preferredAction = downloadAction
-            root.present(alert, animated: true)
+            target.present(alert, animated: true)
 
         case .upToDate(let current, _):
             let alert = UIAlertController(
@@ -1791,12 +1856,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 preferredStyle: .alert
             )
             alert.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: ""), style: .default))
-            root.present(alert, animated: true)
+            target.present(alert, animated: true)
         }
     }
 
     private func presentUpdateCheckErrorAlert() {
-        guard let root = presenter(), root.viewIfLoaded?.window != nil, !root.isBeingDismissed else { return }
+        guard let root = presenter(),
+              root.viewIfLoaded?.window != nil,
+              let target = Self.presentationTarget(from: root) else { return }
         let alert = UIAlertController(
             title: NSLocalizedString("Update Check Failed", comment: ""),
             message: NSLocalizedString("Could not check for updates. Check your connection and try again.", comment: ""),
@@ -1808,7 +1875,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         alert.addAction(retryAction)
         alert.preferredAction = retryAction
-        root.present(alert, animated: true)
+        target.present(alert, animated: true)
     }
 
     private func refreshHistoryAvailability() {
@@ -2773,6 +2840,29 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        downloadEpoch &+= 1
+        openingResponseList = false
+        startingDownloads = 0
+        recentDownloadRequests.removeAll()
+        for observer in downloadObservers.values {
+            observer.invalidate()
+        }
+        downloadObservers.removeAll()
+        let danglingDownloads = Array(activeDownloads.values)
+        activeDownloads.removeAll()
+        cancellingDownloads.removeAll()
+        rejectedDownloads.removeAll()
+        let stagedURLs = Array(downloads.values)
+        downloads.removeAll()
+        for url in stagedURLs {
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        }
+        for download in danglingDownloads {
+            download.delegate = nil
+            download.cancel(nil)
+        }
+        updateDownloadStatus()
+        clearPendingImagePreview()
         cancelClipboardPicker()
         cancelPhotoPicker()
         cancelQuickCamera()
@@ -2788,6 +2878,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         navigationRevision &+= 1
         pendingHomeRequest = nil
         toolbarSurface?.resetComposerGeometry()
+        clearPendingImagePreview()
         cancelClipboardPicker()
         cancelPhotoPicker()
         cancelQuickCamera()
@@ -2909,6 +3000,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     // No HEAD probe, no cookie export, and no extra network request for ordinary links.
     private static func directDownloadURL(_ url: URL) -> Bool {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              url.user == nil, url.password == nil,
               let host = url.host?.lowercased() else { return false }
         let path = url.path.lowercased()
         if host == "github.com" {
@@ -2928,15 +3020,22 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private func startFileDownload(_ request: URLRequest) {
         guard let url = request.url,
               ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              url.user == nil, url.password == nil,
               (request.httpMethod ?? "GET").uppercased() == "GET" else { return }
         let now = Date()
         recentDownloadRequests = recentDownloadRequests.filter { now.timeIntervalSince($0.value) < 1 }
         guard recentDownloadRequests[url] == nil else { return }
         recentDownloadRequests[url] = now
+        let epoch = downloadEpoch
         startingDownloads += 1
         updateDownloadStatus()
         webView.startDownload(using: request) { [weak self] download in
             guard let self else { return }
+            guard self.downloadEpoch == epoch else {
+                download.delegate = nil
+                download.cancel(nil)
+                return
+            }
             self.startingDownloads = max(0, self.startingDownloads - 1)
             self.trackDownload(download)
         }
@@ -2992,7 +3091,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     private func untrackDownload(_ download: WKDownload) {
         let id = ObjectIdentifier(download)
-        downloadObservers.removeValue(forKey: id)
+        downloadObservers.removeValue(forKey: id)?.invalidate()
         activeDownloads.removeValue(forKey: id)
         updateDownloadStatus()
     }
@@ -3029,9 +3128,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             }
             return false
         }
-        if QLPreviewController.canPreview(file.url as NSURL),
-           let root = presenter(), root.viewIfLoaded?.window != nil,
-           !(root is QLPreviewController), !root.isBeingDismissed {
+        if QLPreviewController.canPreview(file.url as NSURL) {
+            guard let root = presenter(), root.viewIfLoaded?.window != nil,
+                  !(root is QLPreviewController),
+                  let target = Self.presentationTarget(from: root) else {
+                return true
+            }
             let previewable = browsing.filter {
                 Self.isRegularFileAvailable(at: $0) && QLPreviewController.canPreview($0 as NSURL)
             }
@@ -3040,7 +3142,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 files: index == nil ? [file.url] : previewable, initialIndex: index ?? 0
             )
             preview.modalPresentationStyle = .fullScreen
-            root.present(preview, animated: true)
+            target.present(preview, animated: true)
             playTapFeedback()
             return true
         }
@@ -3182,8 +3284,35 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if let firstError { throw firstError }
     }
 
+    func deleteAllDownloadedFilesAsync() async throws {
+        let folder = try downloadsDirectory()
+        let result = try await Task.detached(priority: .userInitiated) { () throws -> (removedURLs: Set<URL>, removedAny: Bool, firstError: Error?) in
+            let entries = try DownloadLibrary.entries(in: folder)
+            var firstError: Error?
+            var removedAny = false
+            var removedURLs: Set<URL> = []
+            for entry in entries {
+                do {
+                    try FileManager.default.removeItem(at: entry.url)
+                    removedAny = true
+                    removedURLs.insert(entry.url)
+                } catch let error as CocoaError where error.code == .fileNoSuchFile {
+                    removedURLs.insert(entry.url)
+                } catch {
+                    if firstError == nil { firstError = error }
+                }
+            }
+            return (removedURLs, removedAny, firstError)
+        }.value
+        if let activeURL = status.download?.url, result.removedURLs.contains(activeURL) {
+            status.download = nil
+        }
+        if result.removedAny { playTapFeedback() }
+        if let firstError = result.firstError { throw firstError }
+    }
+
     func openDownloadsHub() {
-        guard !status.showDownloads, !status.showSettings, interaction.isIdle,
+        guard !openingResponseList, !status.showDownloads, !status.showSettings, interaction.isIdle,
               !status.pasting, !status.capturingScreenshot,
               cameraToken == nil, clipboardToken == nil, photoPickerToken == nil,
               webView.window?.rootViewController?.presentedViewController == nil else { return }
@@ -3207,7 +3336,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 self.showNotice("Unable to open this link. Please try again.")
                 return
             }
-            if root.presentedViewController?.isBeingDismissed == true {
+            if Self.isPresentationDismissing(on: root) {
                 if remainingRetries > 0 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                         self?.openSafariSheet(url, remainingRetries: remainingRetries - 1)
@@ -3215,6 +3344,10 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 } else {
                     self.showNotice("Unable to open this link. Please try again.")
                 }
+                return
+            }
+            guard let target = Self.presentationTarget(from: root) else {
+                self.showNotice("Unable to open this link. Please try again.")
                 return
             }
 
@@ -3232,7 +3365,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 sheet.prefersScrollingExpandsWhenScrolledToEdge = true
             }
 
-            root.present(safari, animated: true)
+            target.present(safari, animated: true)
         }
     }
 
@@ -3450,11 +3583,37 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         showDownloadFailureNotice(request: download.originalRequest)
     }
 
+    private static func isInlineSearchController(_ viewController: UIViewController) -> Bool {
+        guard let search = viewController as? UISearchController else { return false }
+        return search.searchResultsController == nil
+    }
+
+    private static func presentationTarget(from root: UIViewController) -> UIViewController? {
+        guard !root.isBeingPresented, !root.isBeingDismissed else { return nil }
+        guard let presented = root.presentedViewController else {
+            return root
+        }
+        guard isInlineSearchController(presented),
+              !presented.isBeingPresented,
+              !presented.isBeingDismissed,
+              presented.viewIfLoaded?.window != nil,
+              presented.presentedViewController == nil else {
+            return nil
+        }
+        return presented
+    }
+
+    private static func isPresentationDismissing(on viewController: UIViewController) -> Bool {
+        viewController.isBeingDismissed
+            || viewController.presentedViewController?.isBeingDismissed == true
+            || viewController.presentedViewController?.presentedViewController?.isBeingDismissed == true
+    }
+
     private func presenter() -> UIViewController? {
         guard let window = webView.window, var current = window.rootViewController else { return nil }
         while true {
             if let presented = current.presentedViewController, !presented.isBeingDismissed {
-                if let search = presented as? UISearchController, search.searchResultsController == nil {
+                if Self.isInlineSearchController(presented) {
                     break
                 }
                 if presented.viewIfLoaded?.window == nil {

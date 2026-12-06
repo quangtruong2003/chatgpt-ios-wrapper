@@ -1,19 +1,115 @@
 import SwiftUI
+import Combine
+
+@MainActor
+private final class ToolbarActionsSlice: ObservableObject {
+    @Published private(set) var actions: [ToolbarAction]
+
+    init(actions: [ToolbarAction]) {
+        self.actions = actions
+    }
+
+    func update(_ newValue: [ToolbarAction]) {
+        if actions != newValue {
+            actions = newValue
+        }
+    }
+}
+
+@MainActor
+private final class ToolbarAvailableActionsSlice: ObservableObject {
+    @Published private(set) var availableActions: [ToolbarAction]
+
+    init(availableActions: [ToolbarAction]) {
+        self.availableActions = availableActions
+    }
+
+    func update(_ newValue: [ToolbarAction]) {
+        if availableActions != newValue {
+            availableActions = newValue
+        }
+    }
+}
+
+@MainActor
+private final class ToolbarExperienceSlice: ObservableObject {
+    struct Preferences: Equatable {
+        var fastCameraCapture: Bool
+        var hapticsEnabled: Bool
+    }
+
+    @Published private(set) var prefs: Preferences
+
+    init(prefs: Preferences) {
+        self.prefs = prefs
+    }
+
+    func update(_ newValue: Preferences) {
+        if prefs != newValue {
+            prefs = newValue
+        }
+    }
+}
+
+@MainActor
+private final class ToolbarSettingsSliceCoordinator: ObservableObject {
+    let activeActions: ToolbarActionsSlice
+    let availableActions: ToolbarAvailableActionsSlice
+    let experience: ToolbarExperienceSlice
+    @Published private(set) var hasAvailableActions: Bool
+
+    private var cancellable: AnyCancellable?
+
+    init(toolbarState: BrowserToolbarState) {
+        let initial = toolbarState.toolbarSettings
+        self.activeActions = ToolbarActionsSlice(actions: initial.actions)
+        self.availableActions = ToolbarAvailableActionsSlice(availableActions: initial.availableToAdd)
+        self.experience = ToolbarExperienceSlice(prefs: ToolbarExperienceSlice.Preferences(
+            fastCameraCapture: initial.fastCameraCapture,
+            hapticsEnabled: initial.hapticsEnabled
+        ))
+        self.hasAvailableActions = !initial.availableToAdd.isEmpty
+        self.cancellable = toolbarState.$toolbarSettings.sink { [weak self] config in
+            self?.sync(with: config)
+        }
+    }
+
+    private func sync(with config: ToolbarConfiguration) {
+        activeActions.update(config.actions)
+        availableActions.update(config.availableToAdd)
+        experience.update(ToolbarExperienceSlice.Preferences(
+            fastCameraCapture: config.fastCameraCapture,
+            hapticsEnabled: config.hapticsEnabled
+        ))
+        let available = !config.availableToAdd.isEmpty
+        if hasAvailableActions != available {
+            hasAvailableActions = available
+        }
+    }
+}
 
 struct ToolbarSettingsScreen: View {
     let browser: Browser
-    @ObservedObject var toolbarState: BrowserToolbarState
+    let toolbarState: BrowserToolbarState
     let presentationState: BrowserPresentationState
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject private var coordinator: ToolbarSettingsSliceCoordinator
     @State private var editMode: EditMode = .inactive
     @State private var undoResetConfig: ToolbarConfiguration?
 
-    private var config: ToolbarConfiguration { toolbarState.toolbarSettings }
+    init(browser: Browser, toolbarState: BrowserToolbarState, presentationState: BrowserPresentationState) {
+        self.browser = browser
+        self.toolbarState = toolbarState
+        self.presentationState = presentationState
+        self._coordinator = StateObject(wrappedValue: ToolbarSettingsSliceCoordinator(toolbarState: toolbarState))
+    }
 
-    private func mutateSettings(saveImmediately: Bool = true, _ mutate: (inout ToolbarConfiguration) -> Void) {
-        undoResetConfig = nil
+    private func mutateSettings(saveImmediately: Bool, _ mutate: (inout ToolbarConfiguration) -> Void) {
+        if undoResetConfig != nil {
+            undoResetConfig = nil
+        }
         browser.updateToolbarSettings(saveImmediately: saveImmediately, mutate)
     }
 
@@ -27,7 +123,7 @@ struct ToolbarSettingsScreen: View {
                 Group {
                     if useSplitPane {
                         HStack(spacing: 0) {
-                            splitPreviewSidebar(canvasHeight: splitCanvasHeight)
+                            SplitPreviewSidebar(toolbarState: toolbarState, canvasHeight: splitCanvasHeight)
                                 .frame(width: sidebarWidth)
                             Rectangle()
                                 .fill(Color.white.opacity(0.10))
@@ -37,7 +133,7 @@ struct ToolbarSettingsScreen: View {
                         }
                     } else if pinCompactPreview {
                         VStack(spacing: 0) {
-                            compactPinnedPreview
+                            CompactPinnedPreview(toolbarState: toolbarState)
                             Rectangle()
                                 .fill(Color.white.opacity(0.10))
                                 .frame(height: 1)
@@ -66,17 +162,99 @@ struct ToolbarSettingsScreen: View {
         }
     }
 
-    private var compactPinnedPreview: some View {
+    private func settingsList(includeInlinePreview: Bool, listWidth: CGFloat) -> some View {
+        List {
+            if includeInlinePreview {
+                InlinePreviewSection(toolbarState: toolbarState)
+            }
+            LayoutSection(
+                browser: browser,
+                toolbarState: toolbarState,
+                listWidth: listWidth,
+                mutateSettings: mutateSettings
+            )
+            ActiveActionsSection(
+                slice: coordinator.activeActions,
+                editMode: $editMode,
+                mutateSettings: mutateSettings
+            )
+            if coordinator.hasAvailableActions {
+                AvailableActionsSection(
+                    slice: coordinator.availableActions,
+                    mutateSettings: mutateSettings
+                )
+            }
+            ExperienceSection(
+                slice: coordinator.experience,
+                mutateSettings: mutateSettings
+            )
+            updatesAndResetSection
+        }
+        .listStyle(.insetGrouped)
+        .environment(\.editMode, $editMode)
+    }
+
+    private var updatesAndResetSection: some View {
+        Section {
+            UpdateCheckRow(browser: browser, presentationState: presentationState)
+
+            if let previous = undoResetConfig {
+                Button {
+                    withAnimation(MotionTokens.SwiftUIMotion.standard(reduceMotion: reduceMotion)) {
+                        undoResetConfig = nil
+                        browser.updateToolbarSettings { $0 = previous }
+                    }
+                } label: {
+                    Label(NSLocalizedString("Undo reset", comment: ""), systemImage: "arrow.uturn.backward")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("settings.undoReset")
+            }
+
+            Button(role: .destructive) {
+                let previous = toolbarState.toolbarSettings
+                let defaults = ToolbarConfiguration(docked: false)
+                withAnimation(MotionTokens.SwiftUIMotion.standard(reduceMotion: reduceMotion)) {
+                    editMode = .inactive
+                    undoResetConfig = previous != defaults ? previous : nil
+                    browser.updateToolbarSettings { $0.resetToDefaults(preservingDocked: false) }
+                }
+            } label: {
+                Label(NSLocalizedString("Reset toolbar to defaults", comment: ""), systemImage: "arrow.counterclockwise")
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("settings.reset")
+        } header: {
+            Text(NSLocalizedString("About & updates", comment: ""))
+        } footer: {
+            Text("ChatGPT Web v\(browser.appVersion)")
+                .padding(.bottom, 24)
+        }
+    }
+}
+
+private struct CompactPinnedPreview: View {
+    @ObservedObject var toolbarState: BrowserToolbarState
+
+    var body: some View {
         VStack(spacing: 8) {
-            ToolbarLivePreviewCard(config: config, expandedCanvas: false, expandedHeight: 236)
+            ToolbarLivePreviewCard(config: toolbarState.toolbarSettings, expandedCanvas: false, expandedHeight: 236)
                 .accessibilityIdentifier("settings.preview")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(Color(white: 0.09))
     }
+}
 
-    private func splitPreviewSidebar(canvasHeight: CGFloat) -> some View {
+private struct SplitPreviewSidebar: View {
+    @ObservedObject var toolbarState: BrowserToolbarState
+    let canvasHeight: CGFloat
+
+    var body: some View {
+        let config = toolbarState.toolbarSettings
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
                 Text(NSLocalizedString("Preview", comment: ""))
@@ -127,27 +305,14 @@ struct ToolbarSettingsScreen: View {
         )
         .accessibilityHidden(true)
     }
+}
 
-    private func settingsList(includeInlinePreview: Bool, listWidth: CGFloat) -> some View {
-        List {
-            if includeInlinePreview {
-                previewSection
-            }
-            layoutSection(listWidth: listWidth)
-            activeActionsSection
-            if !config.availableToAdd.isEmpty {
-                availableActionsSection
-            }
-            experienceSection
-            updatesAndResetSection
-        }
-        .listStyle(.insetGrouped)
-        .environment(\.editMode, $editMode)
-    }
+private struct InlinePreviewSection: View {
+    @ObservedObject var toolbarState: BrowserToolbarState
 
-    private var previewSection: some View {
+    var body: some View {
         Section {
-            ToolbarLivePreviewCard(config: config, expandedCanvas: false, expandedHeight: 236)
+            ToolbarLivePreviewCard(config: toolbarState.toolbarSettings, expandedCanvas: false, expandedHeight: 236)
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
                 .accessibilityIdentifier("settings.preview")
@@ -155,14 +320,25 @@ struct ToolbarSettingsScreen: View {
             Text(NSLocalizedString("Preview", comment: ""))
         }
     }
+}
 
-    private func layoutSection(listWidth: CGFloat) -> some View {
+private struct LayoutSection: View {
+    let browser: Browser
+    @ObservedObject var toolbarState: BrowserToolbarState
+    let listWidth: CGFloat
+    let mutateSettings: (Bool, (inout ToolbarConfiguration) -> Void) -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var config: ToolbarConfiguration { toolbarState.toolbarSettings }
+
+    var body: some View {
         Section {
             Picker(NSLocalizedString("Toolbar layout", comment: ""), selection: Binding(
                 get: { config.docked },
                 set: { docked in
                     withAnimation(MotionTokens.SwiftUIMotion.standard(reduceMotion: reduceMotion)) {
-                        mutateSettings { $0.docked = docked }
+                        mutateSettings(true) { $0.docked = docked }
                     }
                 }
             )) {
@@ -173,11 +349,12 @@ struct ToolbarSettingsScreen: View {
             .accessibilityIdentifier("settings.layoutPicker")
 
             if config.docked {
+                let gapText = "\(Int(config.dockedComposerGap)) pt"
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Label(NSLocalizedString("Input spacing", comment: ""), systemImage: "arrow.up.and.down")
                         Spacer()
-                        Text("\(Int(config.dockedComposerGap)) pt")
+                        Text(gapText)
                             .font(.subheadline.monospacedDigit().weight(.medium))
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("settings.gapValue")
@@ -186,7 +363,7 @@ struct ToolbarSettingsScreen: View {
                         value: Binding(
                             get: { config.dockedComposerGap },
                             set: { value in
-                                mutateSettings(saveImmediately: false) {
+                                mutateSettings(false) {
                                     $0.dockedComposerGap = ToolbarConfiguration.clampGap(value)
                                 }
                             }
@@ -197,6 +374,7 @@ struct ToolbarSettingsScreen: View {
                             if !editing { browser.flushToolbarSettingsPersistence() }
                         }
                     )
+                    .accessibilityValue(Text(gapText))
                     .accessibilityIdentifier("settings.gapSlider")
                     Text(NSLocalizedString("Distance between the message input and the horizontal docked toolbar.", comment: ""))
                         .font(.caption)
@@ -206,11 +384,12 @@ struct ToolbarSettingsScreen: View {
                 .transition(.opacity)
             }
 
+            let opacityText = "\(Int((config.panelOpacity * 100).rounded()))%"
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Label(NSLocalizedString("Toolbar opacity", comment: ""), systemImage: "circle.lefthalf.filled")
                     Spacer()
-                    Text("\(Int((config.panelOpacity * 100).rounded()))%")
+                    Text(opacityText)
                         .font(.subheadline.monospacedDigit().weight(.medium))
                         .foregroundStyle(.secondary)
                 }
@@ -218,7 +397,7 @@ struct ToolbarSettingsScreen: View {
                     value: Binding(
                         get: { config.panelOpacity },
                         set: { value in
-                            mutateSettings(saveImmediately: false) {
+                            mutateSettings(false) {
                                 $0.panelOpacity = ToolbarConfiguration.clampOpacity(value)
                             }
                         }
@@ -229,6 +408,7 @@ struct ToolbarSettingsScreen: View {
                         if !editing { browser.flushToolbarSettingsPersistence() }
                     }
                 )
+                .accessibilityValue(Text(opacityText))
                 .accessibilityIdentifier("settings.opacitySlider")
             }
             .padding(.vertical, 2)
@@ -258,7 +438,7 @@ struct ToolbarSettingsScreen: View {
         return HStack(spacing: 2) {
             Button {
                 withAnimation(MotionTokens.SwiftUIMotion.snappy(reduceMotion: reduceMotion)) {
-                    mutateSettings {
+                    mutateSettings(true) {
                         $0.webPageZoom = ToolbarConfiguration.clampPageZoom($0.webPageZoom - ToolbarConfiguration.pageZoomStep)
                     }
                 }
@@ -277,7 +457,7 @@ struct ToolbarSettingsScreen: View {
 
             Button {
                 withAnimation(MotionTokens.SwiftUIMotion.snappy(reduceMotion: reduceMotion)) {
-                    mutateSettings { $0.webPageZoom = ToolbarConfiguration.defaultPageZoom }
+                    mutateSettings(true) { $0.webPageZoom = ToolbarConfiguration.defaultPageZoom }
                 }
             } label: {
                 Text(zoomPercent)
@@ -294,7 +474,7 @@ struct ToolbarSettingsScreen: View {
 
             Button {
                 withAnimation(MotionTokens.SwiftUIMotion.snappy(reduceMotion: reduceMotion)) {
-                    mutateSettings {
+                    mutateSettings(true) {
                         $0.webPageZoom = ToolbarConfiguration.clampPageZoom($0.webPageZoom + ToolbarConfiguration.pageZoomStep)
                     }
                 }
@@ -312,8 +492,13 @@ struct ToolbarSettingsScreen: View {
             .accessibilityIdentifier("settings.zoomIn")
         }
     }
+}
 
-    private func badgeTint(for action: ToolbarAction) -> Color {
+private struct ActionIconBadge: View {
+    let action: ToolbarAction
+    let active: Bool
+
+    private var tint: Color {
         switch action {
         case .reload, .back, .forward, .scrollBottom, .scrollTop, .previousResponse:
             return .blue
@@ -326,9 +511,8 @@ struct ToolbarSettingsScreen: View {
         }
     }
 
-    private func actionIconBadge(_ action: ToolbarAction, active: Bool) -> some View {
-        let tint = badgeTint(for: action)
-        return Image(systemName: action.symbolName)
+    var body: some View {
+        Image(systemName: action.symbolName)
             .font(.system(size: 14, weight: .semibold))
             .foregroundStyle(active ? Color.white : Color.white.opacity(0.88))
             .frame(width: 32, height: 32)
@@ -342,12 +526,20 @@ struct ToolbarSettingsScreen: View {
             )
             .accessibilityHidden(true)
     }
+}
 
-    private var activeActionsSection: some View {
+private struct ActiveActionsSection: View {
+    @ObservedObject var slice: ToolbarActionsSlice
+    @Binding var editMode: EditMode
+    let mutateSettings: (Bool, (inout ToolbarConfiguration) -> Void) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let actions = slice.actions
         Section {
-            ForEach(config.actions) { action in
+            ForEach(actions) { action in
                 HStack(spacing: 12) {
-                    actionIconBadge(action, active: true)
+                    ActionIconBadge(action: action, active: true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(action.localizedTitle)
                             .font(.body)
@@ -357,10 +549,10 @@ struct ToolbarSettingsScreen: View {
                             .lineLimit(2)
                     }
                     Spacer(minLength: 4)
-                    if editMode == .inactive, config.actions.count > 1 {
+                    if editMode == .inactive, actions.count > 1 {
                         Button {
                             withAnimation(MotionTokens.SwiftUIMotion.snappy(reduceMotion: reduceMotion)) {
-                                mutateSettings { _ = $0.remove(action) }
+                                mutateSettings(true) { _ = $0.remove(action) }
                             }
                         } label: {
                             Image(systemName: "minus.circle.fill")
@@ -374,14 +566,14 @@ struct ToolbarSettingsScreen: View {
                         .accessibilityIdentifier("settings.remove.\(action.rawValue)")
                     }
                 }
-                .deleteDisabled(config.actions.count <= 1)
+                .deleteDisabled(editMode == .active || actions.count <= 1)
             }
             .onMove { source, destination in
-                mutateSettings { $0.move(fromOffsets: source, toOffset: destination) }
+                mutateSettings(true) { $0.move(fromOffsets: source, toOffset: destination) }
             }
             .onDelete { offsets in
-                guard config.actions.count > offsets.count else { return }
-                mutateSettings { settings in
+                guard actions.count > offsets.count else { return }
+                mutateSettings(true) { settings in
                     for index in offsets.sorted(by: >) where settings.actions.indices.contains(index) {
                         _ = settings.remove(settings.actions[index])
                     }
@@ -389,7 +581,7 @@ struct ToolbarSettingsScreen: View {
             }
         } header: {
             HStack {
-                Text("\(NSLocalizedString("Active buttons", comment: "")) · \(config.actions.count)")
+                Text("\(NSLocalizedString("Active buttons", comment: "")) · \(actions.count)")
                 Spacer()
                 Button {
                     withAnimation(MotionTokens.SwiftUIMotion.snappy(reduceMotion: reduceMotion)) {
@@ -418,13 +610,19 @@ struct ToolbarSettingsScreen: View {
             Text(NSLocalizedString("Add, remove, or drag buttons to reorder. The mode/expand control stays at the end.", comment: ""))
         }
     }
+}
 
-    private var availableActionsSection: some View {
+private struct AvailableActionsSection: View {
+    @ObservedObject var slice: ToolbarAvailableActionsSlice
+    let mutateSettings: (Bool, (inout ToolbarConfiguration) -> Void) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
         Section {
-            ForEach(config.availableToAdd) { action in
+            ForEach(slice.availableActions) { action in
                 Button {
                     withAnimation(MotionTokens.SwiftUIMotion.snappy(reduceMotion: reduceMotion)) {
-                        mutateSettings { $0.add(action) }
+                        mutateSettings(true) { $0.add(action) }
                     }
                 } label: {
                     HStack(spacing: 12) {
@@ -432,7 +630,7 @@ struct ToolbarSettingsScreen: View {
                             .font(.system(size: 20))
                             .foregroundStyle(.green)
                             .accessibilityHidden(true)
-                        actionIconBadge(action, active: false)
+                        ActionIconBadge(action: action, active: false)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(action.localizedTitle)
                                 .font(.body)
@@ -454,20 +652,25 @@ struct ToolbarSettingsScreen: View {
             Text(NSLocalizedString("Add buttons", comment: ""))
         }
     }
+}
 
-    private var experienceSection: some View {
+private struct ExperienceSection: View {
+    @ObservedObject var slice: ToolbarExperienceSlice
+    let mutateSettings: (Bool, (inout ToolbarConfiguration) -> Void) -> Void
+
+    var body: some View {
         Section {
             Toggle(isOn: Binding(
-                get: { config.fastCameraCapture },
-                set: { fast in mutateSettings { $0.fastCameraCapture = fast } }
+                get: { slice.prefs.fastCameraCapture },
+                set: { fast in mutateSettings(true) { $0.fastCameraCapture = fast } }
             )) {
                 Label(NSLocalizedString("Fast camera startup (1080p)", comment: ""), systemImage: "bolt.fill")
             }
             .accessibilityIdentifier("settings.fastCamera")
 
             Toggle(isOn: Binding(
-                get: { config.hapticsEnabled },
-                set: { enabled in mutateSettings { $0.hapticsEnabled = enabled } }
+                get: { slice.prefs.hapticsEnabled },
+                set: { enabled in mutateSettings(true) { $0.hapticsEnabled = enabled } }
             )) {
                 Label(NSLocalizedString("Haptic feedback", comment: ""), systemImage: "iphone.radiowaves.left.and.right")
             }
@@ -476,46 +679,6 @@ struct ToolbarSettingsScreen: View {
             Text(NSLocalizedString("Experience", comment: ""))
         } footer: {
             Text(NSLocalizedString("1080p starts Quick Camera fastest. Turn off to capture up to 4K when battery and thermals allow.", comment: ""))
-        }
-    }
-
-    private var updatesAndResetSection: some View {
-        Section {
-            UpdateCheckRow(browser: browser, presentationState: presentationState)
-
-            if let previous = undoResetConfig {
-                Button {
-                    withAnimation(MotionTokens.SwiftUIMotion.standard(reduceMotion: reduceMotion)) {
-                        undoResetConfig = nil
-                        browser.updateToolbarSettings { $0 = previous }
-                    }
-                } label: {
-                    Label(NSLocalizedString("Undo reset", comment: ""), systemImage: "arrow.uturn.backward")
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityIdentifier("settings.undoReset")
-            }
-
-            Button(role: .destructive) {
-                let previous = config
-                let defaults = ToolbarConfiguration(docked: false)
-                withAnimation(MotionTokens.SwiftUIMotion.standard(reduceMotion: reduceMotion)) {
-                    editMode = .inactive
-                    undoResetConfig = previous != defaults ? previous : nil
-                    browser.updateToolbarSettings { $0.resetToDefaults(preservingDocked: false) }
-                }
-            } label: {
-                Label(NSLocalizedString("Reset toolbar to defaults", comment: ""), systemImage: "arrow.counterclockwise")
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityIdentifier("settings.reset")
-        } header: {
-            Text(NSLocalizedString("About & updates", comment: ""))
-        } footer: {
-            Text("ChatGPT Web v\(browser.appVersion)")
-                .padding(.bottom, 24)
         }
     }
 }

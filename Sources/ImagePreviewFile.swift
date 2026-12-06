@@ -181,6 +181,62 @@ enum ImagePreviewFile {
         return PreparedAttachment(name: filename, mime: mime, data: rawData)
     }
 
+    private static func truncateFilenameComponent(_ value: String, maxCharacters: Int, maxUTF8Bytes: Int) -> String {
+        var result = ""
+        var chars = 0
+        var bytes = 0
+        for ch in value {
+            let chBytes = ch.utf8.count
+            if chars + 1 > maxCharacters || bytes + chBytes > maxUTF8Bytes { break }
+            result.append(ch)
+            chars += 1
+            bytes += chBytes
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func sanitizedSharedFilename(_ raw: String, mime: String, index: Int) -> String {
+        let space: UnicodeScalar = " "
+        var scalars = String.UnicodeScalarView()
+        scalars.reserveCapacity(raw.unicodeScalars.count)
+        for scalar in raw.unicodeScalars {
+            scalars.append(CharacterSet.controlCharacters.contains(scalar) ? space : scalar)
+        }
+        let normalized = String(scalars)
+            .replacingOccurrences(of: "\\", with: "/")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var name = (normalized as NSString).lastPathComponent
+        while let first = name.first, first == "." || first.isWhitespace {
+            name.removeFirst()
+        }
+        name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = "Shared-\(index + 1)"
+        if name.isEmpty || name == "/" || name == "." || name == ".." {
+            name = fallback
+        }
+        if (name as NSString).pathExtension.isEmpty,
+           let type = UTType(mimeType: mime),
+           let ext = type.preferredFilenameExtension {
+            name += "." + ext
+        }
+        let maxChars = 180
+        let maxBytes = 200
+        guard name.count > maxChars || name.utf8.count > maxBytes else { return name }
+        let ext = (name as NSString).pathExtension
+        if !ext.isEmpty, ext.count <= 20, ext.utf8.count <= 32 {
+            let stem = (name as NSString).deletingPathExtension
+            let shortened = truncateFilenameComponent(
+                stem,
+                maxCharacters: max(1, maxChars - ext.count - 1),
+                maxUTF8Bytes: max(1, maxBytes - ext.utf8.count - 1)
+            )
+            let resolvedStem = shortened.isEmpty ? fallback : shortened
+            return resolvedStem + "." + ext
+        }
+        let shortened = truncateFilenameComponent(name, maxCharacters: maxChars, maxUTF8Bytes: maxBytes)
+        return shortened.isEmpty ? fallback : shortened
+    }
+
     static func stageSharedFiles(_ items: [SharedFilePayload]) -> (urls: [URL], folder: URL)? {
         guard !items.isEmpty, items.count <= 4 else { return nil }
         let manager = FileManager.default
@@ -198,15 +254,7 @@ enum ImagePreviewFile {
                     return nil
                 }
                 totalBytes += data.count
-                var safeName = (item.name as NSString).lastPathComponent
-                if safeName.isEmpty || safeName == "." || safeName == ".." || safeName == "/" {
-                    safeName = "Shared-\(index + 1)"
-                }
-                if (safeName as NSString).pathExtension.isEmpty,
-                   let type = UTType(mimeType: item.mime),
-                   let ext = type.preferredFilenameExtension {
-                    safeName += "." + ext
-                }
+                let safeName = sanitizedSharedFilename(item.name, mime: item.mime, index: index)
                 var destination = folder.appendingPathComponent(safeName)
                 if manager.fileExists(atPath: destination.path) {
                     let stem = destination.deletingPathExtension().lastPathComponent
