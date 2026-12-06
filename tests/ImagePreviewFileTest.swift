@@ -123,7 +123,8 @@ struct ImagePreviewFileTest {
         precondition(sanitized!.urls[1].pathExtension == "txt")
         precondition(sanitized!.urls[2].lastPathComponent == "hidden.txt")
         precondition(sanitized!.urls[3].lastPathComponent == "secret.pdf")
-        precondition(try sanitized!.urls.map { try String(decoding: Data(contentsOf: $0), as: UTF8.self) } == ["evil", "ctrl", "dot1", "dot2"])
+        let sanitizedContents = try sanitized!.urls.map { try String(decoding: Data(contentsOf: $0), as: UTF8.self) }
+        precondition(sanitizedContents == ["evil", "ctrl", "dot1", "dot2"])
 
         let longASCII = String(repeating: "a", count: 230) + ".pdf"
         let longMultibyte = String(repeating: "ệ", count: 110) + ".txt"
@@ -149,10 +150,8 @@ struct ImagePreviewFileTest {
         }
         precondition(longStaged!.urls[3].lastPathComponent != longStaged!.urls[0].lastPathComponent)
         precondition(longStaged!.urls[3].lastPathComponent.hasSuffix("-4.pdf"))
-        precondition(try Data(contentsOf: longStaged!.urls[0]) == Data("ascii".utf8))
-        precondition(try Data(contentsOf: longStaged!.urls[1]) == Data("utf8".utf8))
-        precondition(try Data(contentsOf: longStaged!.urls[2]) == rawPNG)
-        precondition(try Data(contentsOf: longStaged!.urls[3]) == Data("ascii2".utf8))
+        let longContents = try longStaged!.urls.map { try Data(contentsOf: $0) }
+        precondition(longContents == [Data("ascii".utf8), Data("utf8".utf8), rawPNG, Data("ascii2".utf8)])
 
         let multibyteColliding = ImagePreviewFile.stageSharedFiles([
             .init(name: longMultibyte, mime: "text/plain", base64: Data("m1".utf8).base64EncodedString()),
@@ -163,8 +162,8 @@ struct ImagePreviewFileTest {
         precondition(Set(multibyteColliding!.urls).count == 2)
         precondition(multibyteColliding!.urls[0].pathExtension == "txt" && multibyteColliding!.urls[1].pathExtension == "txt")
         precondition(multibyteColliding!.urls[1].lastPathComponent.hasSuffix("-2.txt"))
-        precondition(try Data(contentsOf: multibyteColliding!.urls[0]) == Data("m1".utf8))
-        precondition(try Data(contentsOf: multibyteColliding!.urls[1]) == Data("m2".utf8))
+        let multibyteContents = try multibyteColliding!.urls.map { try Data(contentsOf: $0) }
+        precondition(multibyteContents == [Data("m1".utf8), Data("m2".utf8)])
 
         for invalid in ["", "not-base64!", Data("not an image".utf8).base64EncodedString()] {
             do {
