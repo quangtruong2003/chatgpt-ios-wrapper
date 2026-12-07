@@ -27,6 +27,20 @@ struct DownloadLibraryTest {
         precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("Spec.pdf"), date: nil, size: 10).symbolName == "doc.richtext")
         precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("Photo.png"), date: nil, size: 10).symbolName == "photo")
         precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("Table.csv"), date: nil, size: 10).symbolName == "tablecells")
+        precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("Chat.md"), date: nil, size: 10).symbolName == "doc.text")
+        precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("Notes.MD"), date: nil, size: 10).symbolName == "doc.text")
+        precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("Guide.markdown"), date: nil, size: 10).symbolName == "doc.text")
+        precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("Audio.wav"), date: nil, size: 10).symbolName == "waveform")
+        precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("Clip.mp4"), date: nil, size: 10).symbolName == "film")
+        precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("Unknown.xyzbin"), date: nil, size: 10).symbolName == "doc")
+        let eqDate = Date(timeIntervalSince1970: 500)
+        let eqEntryA = DownloadLibrary.Entry(url: report, date: eqDate, size: 42)
+        let eqEntryB = DownloadLibrary.Entry(url: report, date: eqDate, size: 42)
+        let eqDiffDate = DownloadLibrary.Entry(url: report, date: Date(timeIntervalSince1970: 501), size: 42)
+        let eqDiffSize = DownloadLibrary.Entry(url: report, date: eqDate, size: 43)
+        precondition(eqEntryA == eqEntryB)
+        precondition(eqEntryA != eqDiffDate)
+        precondition(eqEntryA != eqDiffSize)
         precondition(files[0] == files[0] && files[0] != files[1])
         precondition(DownloadLibrary.matching("  BAO CAO ", in: files).map(\.name) == ["Báo cáo.txt"],
                      "Search matches the accented filename regardless of its on-disk Unicode representation")
@@ -61,7 +75,71 @@ struct DownloadLibraryTest {
         precondition(shortened.count <= 180 && shortened.utf8.count <= 200 && shortened.hasSuffix(".pdf"))
         let longVietnamese = String(repeating: "ệ", count: 120) + ".pdf"
         let shortenedVN = DownloadLibrary.sanitizedFilename(longVietnamese)
-        precondition(shortenedVN.utf8.count <= 200 && shortenedVN.hasSuffix(".pdf") && !shortenedVN.hasPrefix("."))
+        precondition(shortenedVN.utf8.count <= 200 && shortenedVN.decomposedStringWithCanonicalMapping.utf8.count <= 200 && shortenedVN.hasSuffix(".pdf") && !shortenedVN.hasPrefix("."))
+        // 55 NFC "ệ" characters fit under 180 chars / 200 NFC bytes, yet expand to >255 NFD bytes on APFS.
+        let nfcBorderlineVN = String(repeating: "ệ", count: 55) + ".pdf"
+        let shortenedBorderlineVN = DownloadLibrary.sanitizedFilename(nfcBorderlineVN)
+        precondition(shortenedBorderlineVN.decomposedStringWithCanonicalMapping.utf8.count <= 200 && shortenedBorderlineVN.hasSuffix(".pdf"))
+        let preDecomposedVN = (String(repeating: "ệ", count: 55) + ".pdf").decomposedStringWithCanonicalMapping
+        let shortenedNFD = DownloadLibrary.sanitizedFilename(preDecomposedVN)
+        precondition(shortenedNFD.decomposedStringWithCanonicalMapping.utf8.count <= 200 && shortenedNFD.hasSuffix(".pdf"))
+
+        // Markdown export filename sanitization: dot/slash/empty fallbacks, .md stripping, and NFD byte bounds.
+        precondition(DownloadLibrary.sanitizedMarkdownFilename(title: "") == "ChatGPT Conversation.md")
+        precondition(DownloadLibrary.sanitizedMarkdownFilename(title: "   ") == "ChatGPT Conversation.md")
+        precondition(DownloadLibrary.sanitizedMarkdownFilename(title: ".") == "ChatGPT Conversation.md")
+        precondition(DownloadLibrary.sanitizedMarkdownFilename(title: "..") == "ChatGPT Conversation.md")
+        precondition(DownloadLibrary.sanitizedMarkdownFilename(title: "...") == "ChatGPT Conversation.md")
+        precondition(DownloadLibrary.sanitizedMarkdownFilename(title: "/") == "ChatGPT Conversation.md")
+        precondition(DownloadLibrary.sanitizedMarkdownFilename(title: ".md") == "ChatGPT Conversation.md")
+        precondition(DownloadLibrary.sanitizedMarkdownFilename(title: "Notes.md") == "Notes.md")
+        precondition(DownloadLibrary.sanitizedMarkdownFilename(title: "../Sprint Plan.MD") == "Sprint Plan.md")
+        precondition(DownloadLibrary.sanitizedMarkdownFilename(title: "..", fallback: "Cuộc trò chuyện") == "Cuộc trò chuyện.md")
+        let longMarkdownVN = DownloadLibrary.sanitizedMarkdownFilename(title: String(repeating: "ệ", count: 65))
+        precondition(longMarkdownVN.hasSuffix(".md") && !longMarkdownVN.hasPrefix("."))
+        precondition(longMarkdownVN.decomposedStringWithCanonicalMapping.utf8.count <= 200)
+
+        // Unique file URL collision suffixing and APFS <=235 NFD byte-budget enforcement.
+        let uniqueBase = DownloadLibrary.uniqueFileURL(in: folder, filename: "Export.md", fileManager: manager)
+        precondition(uniqueBase.lastPathComponent == "Export.md")
+        try Data("one".utf8).write(to: uniqueBase)
+        let uniqueSecond = DownloadLibrary.uniqueFileURL(in: folder, filename: "Export.md", fileManager: manager)
+        precondition(uniqueSecond.lastPathComponent == "Export (2).md")
+        try Data("two".utf8).write(to: uniqueSecond)
+        let uniqueThird = DownloadLibrary.uniqueFileURL(in: folder, filename: "Export.md", fileManager: manager)
+        precondition(uniqueThird.lastPathComponent == "Export (3).md")
+
+        let longUniqueInput = String(repeating: "ệ", count: 60) + ".md"
+        let longUniqueFirst = DownloadLibrary.uniqueFileURL(in: folder, filename: longUniqueInput, fileManager: manager)
+        precondition(longUniqueFirst.lastPathComponent.hasSuffix(".md"))
+        precondition(longUniqueFirst.lastPathComponent.decomposedStringWithCanonicalMapping.utf8.count <= 235)
+        try Data("first".utf8).write(to: longUniqueFirst)
+        let longUniqueSecond = DownloadLibrary.uniqueFileURL(in: folder, filename: longUniqueInput, fileManager: manager)
+        precondition(longUniqueSecond.lastPathComponent != longUniqueFirst.lastPathComponent)
+        precondition(longUniqueSecond.lastPathComponent.hasSuffix(" (2).md"))
+        precondition(longUniqueSecond.lastPathComponent.decomposedStringWithCanonicalMapping.utf8.count <= 235)
+
+        // Trust-boundary sanitization inside uniqueFileURL blocks traversal, slashes, dotfiles, and control chars.
+        let unsafeUniqueCases: [(String, String)] = [
+            ("../../escape.txt", "escape.txt"),
+            ("C:\\Users\\demo\\win.txt", "win.txt"),
+            ("sub/dir/nested.md", "nested.md"),
+            ("..", "Download"),
+            (".", "Download"),
+            ("/", "Download"),
+            ("   ", "Download"),
+            (".env", "env"),
+            ("...hidden.txt", "hidden.txt"),
+            (".\0report.txt", "report.txt")
+        ]
+        for (rawInput, expectedName) in unsafeUniqueCases {
+            let safeURL = DownloadLibrary.uniqueFileURL(in: folder, filename: rawInput, fileManager: manager)
+            precondition(safeURL.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL,
+                         "uniqueFileURL must keep \(rawInput) inside target folder")
+            precondition(safeURL.lastPathComponent == expectedName,
+                         "Expected \(expectedName) for \(rawInput), got \(safeURL.lastPathComponent)")
+            precondition(!safeURL.lastPathComponent.hasPrefix(".") && !safeURL.lastPathComponent.contains("/"))
+        }
 
         // Attachability checks enforce non-empty size and raster-image vs general/SVG byte limits.
         precondition(DownloadLibrary.canAttachToChat(files[0]))

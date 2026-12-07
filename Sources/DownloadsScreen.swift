@@ -410,7 +410,19 @@ struct DownloadsScreen: View {
                     }
                 }
             } else if !files.isEmpty || !hasActiveDownloads {
-                DownloadsEmptySection(isLibraryEmpty: files.isEmpty)
+                let hasActiveFilter = selectedCategory != .all || !query.isEmpty
+                DownloadsEmptySection(
+                    isLibraryEmpty: files.isEmpty,
+                    hasActiveFilter: hasActiveFilter,
+                    onResetFilters: {
+                        let nextVisible = computeVisible(from: files, category: .all, query: "", order: sortOrder)
+                        withAnimation(MotionTokens.SwiftUIMotion.snappy(reduceMotion: reduceMotion)) {
+                            selectedCategory = .all
+                            query = ""
+                            visibleFiles = nextVisible
+                        }
+                    }
+                )
             }
         }
         .listStyle(.insetGrouped)
@@ -549,6 +561,8 @@ private struct DownloadsActiveSection: View {
 
 private struct DownloadsEmptySection: View {
     let isLibraryEmpty: Bool
+    let hasActiveFilter: Bool
+    let onResetFilters: () -> Void
 
     var body: some View {
         Section {
@@ -568,6 +582,15 @@ private struct DownloadsEmptySection: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                if !isLibraryEmpty && hasActiveFilter {
+                    Button(action: onResetFilters) {
+                        Text(NSLocalizedString("Show all files", comment: ""))
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .padding(.top, 2)
+                    .accessibilityIdentifier("downloads.showAllFiles")
+                }
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 24)

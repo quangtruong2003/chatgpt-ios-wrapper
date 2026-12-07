@@ -20,6 +20,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
     case toggleComposer
     case copyLastResponse
     case copyLink
+    case exportChat
     case settings
 
     var id: String { rawValue }
@@ -47,6 +48,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
         case .toggleComposer: return "keyboard.chevron.compact.down"
         case .copyLastResponse: return "doc.on.doc"
         case .copyLink: return "link"
+        case .exportChat: return "square.and.arrow.up"
         case .settings: return "gearshape"
         }
     }
@@ -70,6 +72,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
         case .toggleComposer: return "toolbar.composer"
         case .copyLastResponse: return "toolbar.copyLastResponse"
         case .copyLink: return "toolbar.copyLink"
+        case .exportChat: return "toolbar.exportChat"
         case .settings: return "toolbar.settings"
         }
     }
@@ -93,6 +96,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
         case .toggleComposer: return NSLocalizedString("Toggle composer", comment: "")
         case .copyLastResponse: return NSLocalizedString("Copy latest response", comment: "")
         case .copyLink: return NSLocalizedString("Copy chat link", comment: "")
+        case .exportChat: return NSLocalizedString("Export chat", comment: "")
         case .settings: return NSLocalizedString("Toolbar settings", comment: "")
         }
     }
@@ -116,6 +120,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
         case .toggleComposer: return NSLocalizedString("Shows or hides the message input box", comment: "")
         case .copyLastResponse: return NSLocalizedString("Copies the latest ChatGPT response", comment: "")
         case .copyLink: return NSLocalizedString("Copies the current conversation URL", comment: "")
+        case .exportChat: return NSLocalizedString("Saves the conversation as Markdown to Downloads", comment: "")
         case .settings: return NSLocalizedString("Customizes toolbar buttons and layout", comment: "")
         }
     }

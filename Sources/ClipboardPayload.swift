@@ -25,8 +25,9 @@ enum ClipboardPayload {
     static func describe(_ provider: NSItemProvider, index: Int) -> Choice {
         let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
         let rawName = provider.suggestedName ?? ""
-        let name = URL(fileURLWithPath: rawName).lastPathComponent
-        let isNamedFile = !rawName.isEmpty && !URL(fileURLWithPath: rawName).pathExtension.isEmpty
+        let normalizedName = rawName.replacingOccurrences(of: "\\", with: "/")
+        let name = normalizedName.isEmpty ? "" : (normalizedName as NSString).lastPathComponent
+        let isNamedFile = !name.isEmpty && !(name as NSString).pathExtension.isEmpty
         let isImage = types.contains { $0.conforms(to: .image) }
         let isFile = types.contains { $0.conforms(to: .fileURL) } || isNamedFile ||
             types.contains { $0.conforms(to: .data) && !$0.conforms(to: .text) && !$0.conforms(to: .url) && $0 != .data && $0 != .item }
@@ -107,7 +108,7 @@ enum ClipboardPayload {
         }
         if items.count <= 1, providers.count <= 1, board.hasImages,
            let image = board.image {
-            return [deferredPNGProvider(image)]
+            return [deferredImageProvider(image, name: providers.first?.suggestedName)]
         }
         if items.count == providers.count {
             return zip(items, providers).map { item, provider in
@@ -117,9 +118,46 @@ enum ClipboardPayload {
         return providers
     }
 
+    private nonisolated static func sanitizedImageStem(_ raw: String?) -> String {
+        guard let raw else { return "Clipboard" }
+        let space: UnicodeScalar = " "
+        var scalars = String.UnicodeScalarView()
+        scalars.reserveCapacity(raw.unicodeScalars.count)
+        for scalar in raw.unicodeScalars {
+            scalars.append(CharacterSet.controlCharacters.contains(scalar) ? space : scalar)
+        }
+        let cleaned = String(scalars)
+            .replacingOccurrences(of: "\\", with: "/")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return "Clipboard" }
+        var component = (cleaned as NSString).lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !component.isEmpty, component != "/", component != ".", component != ".." else {
+            return "Clipboard"
+        }
+        let hadLeadingDot = component.hasPrefix(".")
+        // Strip only known image extensions so extensionless dotted stems (e.g. "Screenshot 10.30.00") stay intact.
+        let ext = (component as NSString).pathExtension
+        if !ext.isEmpty, UTType(filenameExtension: ext)?.conforms(to: .image) == true {
+            component = (component as NSString).deletingPathExtension
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        while let first = component.first, first == "." || first.isWhitespace {
+            component.removeFirst()
+        }
+        component = component.trimmingCharacters(in: .whitespacesAndNewlines)
+        if hadLeadingDot && !component.contains(".") && UTType(filenameExtension: component)?.conforms(to: .image) == true {
+            return "Clipboard"
+        }
+        if component.isEmpty || component == "/" || component == "." || component == ".." {
+            return "Clipboard"
+        }
+        return component
+    }
+
     private nonisolated static func imageProvider(_ data: Data, type: UTType, name: String?) -> NSItemProvider {
         let provider = NSItemProvider()
-        let stem = name.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? "Clipboard"
+        let stem = sanitizedImageStem(name)
         provider.suggestedName = stem + "." + (type.preferredFilenameExtension ?? "png")
         provider.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .all) { completion in
             completion(data, nil)
@@ -128,13 +166,15 @@ enum ClipboardPayload {
         return provider
     }
 
-    private nonisolated static func deferredPNGProvider(_ image: UIImage) -> NSItemProvider {
+    private nonisolated static func deferredImageProvider(_ image: UIImage, name: String? = nil) -> NSItemProvider {
         let provider = NSItemProvider()
-        provider.suggestedName = "Clipboard.png"
-        provider.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { completion in
+        provider.suggestedName = sanitizedImageStem(name)
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.image.identifier, visibility: .all) { completion in
             DispatchQueue.global(qos: .userInitiated).async {
-                let data = autoreleasepool { image.pngData() }
-                completion(data, data == nil ? Failure.unsupported : nil)
+                let encoded = autoreleasepool {
+                    Self.encodeUIImageForWebAttachment(image, maxOutputBytes: maxBytes)
+                }
+                completion(encoded?.data, encoded == nil ? Failure.unsupported : nil)
             }
             return nil
         }
@@ -232,7 +272,7 @@ enum ClipboardPayload {
                 return imageProvider(data, type: actual, name: name)
             }
             if let image = item[key] as? UIImage {
-                return deferredPNGProvider(image)
+                return deferredImageProvider(image, name: name)
             }
         }
         // Some producers supply a data URL as the alternate string representation.
@@ -282,7 +322,7 @@ enum ClipboardPayload {
             try Task.checkCancellation()
             let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
             let name = provider.suggestedName ?? ""
-            let hasName = !URL(fileURLWithPath: name).pathExtension.isEmpty && !name.isEmpty
+            let hasName = !name.isEmpty && !(name as NSString).pathExtension.isEmpty
             let declaresFileURL = types.contains { $0.conforms(to: .fileURL) }
             var fileURLFailure: Error?
             if types.contains(where: { $0.conforms(to: .url) }) {
@@ -321,8 +361,9 @@ enum ClipboardPayload {
                             if rawBytes.count > budget { throw Failure.tooLarge }
                             throw Failure.unsupported
                         }
-                        let rawFilename = hasName ? name : loaded.1
-                        let resolvedName = Self.matchingExtensionFilename(rawFilename, normalizedType: normalized.type, originalData: rawBytes)
+                        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let rawFilename = trimmedName.isEmpty ? loaded.1 : trimmedName
+                        let resolvedName = Self.matchingExtensionFilename(rawFilename, normalizedType: normalized.type)
                         try await append(normalized.data, name: resolvedName, type: normalized.type, total: &total, payload: &payload)
                     } else {
                         try await append(loaded.0, name: hasName ? name : loaded.1, type: type, total: &total, payload: &payload)
@@ -334,15 +375,17 @@ enum ClipboardPayload {
                     guard type.conforms(to: .image), budget > 0,
                           let fallback = await loadImage(provider, maxOutputBytes: budget) else { throw error }
                     try Task.checkCancellation()
+                    let stem = Self.sanitizedImageStem(name.isEmpty ? nil : name)
                     let ext = fallback.type.preferredFilenameExtension ?? "png"
-                    try await append(fallback.data, name: "Clipboard.\(ext)", type: fallback.type, total: &total, payload: &payload)
+                    try await append(fallback.data, name: "\(stem).\(ext)", type: fallback.type, total: &total, payload: &payload)
                 }
             } else if provider.canLoadObject(ofClass: UIImage.self) {
                 let budget = maxBytes - total
                 guard budget > 0 else { throw Failure.tooLarge }
                 guard let loaded = await loadImage(provider, maxOutputBytes: budget) else { throw Failure.unsupported }
+                let stem = Self.sanitizedImageStem(name.isEmpty ? nil : name)
                 let ext = loaded.type.preferredFilenameExtension ?? "png"
-                try await append(loaded.data, name: "Clipboard.\(ext)", type: loaded.type, total: &total, payload: &payload)
+                try await append(loaded.data, name: "\(stem).\(ext)", type: loaded.type, total: &total, payload: &payload)
             } else if declaresFileURL || fileURLFailure != nil {
                 // Never turn an unreadable file into the text of its local path.
                 throw fileURLFailure ?? Failure.unsupported
@@ -374,24 +417,39 @@ enum ClipboardPayload {
         text.append(value)
     }
 
-    private static func matchingExtensionFilename(_ rawName: String, normalizedType: UTType, originalData: Data) -> String {
-        guard !rawName.isEmpty else { return "" }
-        let fileURL = URL(fileURLWithPath: rawName)
-        let ext = fileURL.pathExtension
-        guard !ext.isEmpty else { return rawName }
+    private static func matchingExtensionFilename(_ rawName: String, normalizedType: UTType) -> String {
+        let normalized = rawName
+            .replacingOccurrences(of: "\\", with: "/")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return "" }
+        let lastComponent = (normalized as NSString).lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let ext = (lastComponent as NSString).pathExtension
+        guard !ext.isEmpty else {
+            if lastComponent.hasPrefix(".") {
+                let stripped = String(lastComponent.drop(while: { $0 == "." || $0.isWhitespace }))
+                if !stripped.isEmpty, !stripped.contains("."),
+                   UTType(filenameExtension: stripped)?.conforms(to: .image) == true {
+                    return ""
+                }
+            }
+            return lastComponent
+        }
         if let existingType = UTType(filenameExtension: ext), existingType == normalizedType {
-            return rawName
+            let stem = (lastComponent as NSString).deletingPathExtension
+                .trimmingCharacters(in: CharacterSet(charactersIn: ".").union(.whitespacesAndNewlines))
+            return stem.isEmpty ? "Clipboard." + ext : lastComponent
         }
-        // Only rewrite the extension when normalization transcodes the image format (e.g. HEIC -> JPEG).
-        if normalizedType.preferredFilenameExtension != nil,
-           let source = CGImageSourceCreateWithData(originalData as CFData, nil),
-           let identifier = CGImageSourceGetType(source),
-           let sourceType = UTType(identifier as String),
-           sourceType != normalizedType,
-           let preferred = normalizedType.preferredFilenameExtension {
-            return fileURL.deletingPathExtension().lastPathComponent + "." + preferred
+        if let preferred = normalizedType.preferredFilenameExtension {
+            // Preserve extensionless dotted stems (e.g. timestamps) by appending the normalized extension,
+            // and rewrite any mismatched image extension (e.g. HEIC -> JPEG or mislabeled PNG -> JPEG).
+            let existingIsImage = UTType(filenameExtension: ext)?.conforms(to: .image) == true
+            if !existingIsImage {
+                return lastComponent + "." + preferred
+            }
+            return Self.sanitizedImageStem(lastComponent) + "." + preferred
         }
-        return rawName
+        return lastComponent
     }
 
     private nonisolated static func encodeUIImageForWebAttachment(_ image: UIImage, maxOutputBytes: Int,

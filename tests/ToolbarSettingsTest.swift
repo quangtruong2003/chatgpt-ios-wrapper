@@ -4,6 +4,8 @@ import Foundation
 struct ToolbarSettingsTest {
     static func main() {
         var config = ToolbarConfiguration()
+        precondition(ToolbarAction.defaultActions == [.reload, .paste, .photoPicker, .screenshot, .back, .forward, .camera])
+        precondition(!ToolbarAction.defaultActions.contains(.exportChat))
         precondition(config.actions == ToolbarAction.defaultActions)
         precondition(config.actions.contains(.photoPicker))
         precondition(config.dockedComposerGap == 5.0)
@@ -11,9 +13,28 @@ struct ToolbarSettingsTest {
         precondition(config.hapticsEnabled == true)
         precondition(config.webPageZoom == 1.0)
         precondition(config.availableToAdd.contains(.copyLastResponse))
+        precondition(config.availableToAdd.contains(.exportChat))
         precondition(ToolbarAction.copyLastResponse.accessibilityIdentifier == "toolbar.copyLastResponse")
+        precondition(ToolbarAction.exportChat.symbolName == "square.and.arrow.up")
+        precondition(ToolbarAction.exportChat.accessibilityIdentifier == "toolbar.exportChat")
+        precondition(ToolbarAction.exportChat.localizedTitle == NSLocalizedString("Export chat", comment: "") &&
+                     !ToolbarAction.exportChat.localizedTitle.isEmpty)
+        precondition(ToolbarAction.exportChat.localizedSubtitle == NSLocalizedString("Saves the conversation as Markdown to Downloads", comment: "") &&
+                     !ToolbarAction.exportChat.localizedSubtitle.isEmpty)
 
         // Add, deduplicate, reorder, and prevent removing the last remaining button.
+        config.add(.exportChat)
+        precondition(config.actions.last == .exportChat)
+        precondition(!config.availableToAdd.contains(.exportChat))
+        let countAfterExportAdd = config.actions.count
+        config.add(.exportChat)
+        precondition(config.actions.count == countAfterExportAdd)
+        config.move(fromOffsets: IndexSet(integer: config.actions.count - 1), toOffset: 0)
+        precondition(config.actions.first == .exportChat)
+        precondition(config.remove(.exportChat))
+        precondition(!config.actions.contains(.exportChat))
+        precondition(config.availableToAdd.contains(.exportChat))
+
         config.add(.scrollBottom)
         precondition(config.actions.last == .scrollBottom)
         let countAfterAdd = config.actions.count
@@ -67,7 +88,7 @@ struct ToolbarSettingsTest {
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = ToolbarSettingsPersistence(defaults: defaults)
         var custom = ToolbarConfiguration(
-            actions: [.photoPicker, .camera, .scrollBottom, .previousResponse, .copyLastResponse, .settings],
+            actions: [.photoPicker, .camera, .scrollBottom, .previousResponse, .copyLastResponse, .exportChat, .settings],
             docked: true,
             dockedComposerGap: 14,
             panelOpacity: 0.84,
@@ -77,11 +98,13 @@ struct ToolbarSettingsTest {
         )
         store.save(custom)
         precondition(store.load() == custom)
+        precondition(store.load().actions.contains(.exportChat))
         precondition(defaults.bool(forKey: ToolbarSettingsPersistence.dockedKey) == true)
         precondition(defaults.double(forKey: ToolbarSettingsPersistence.pageZoomKey) == 1.15)
 
         custom.resetToDefaults(preservingDocked: false)
         precondition(custom == ToolbarConfiguration())
+        precondition(custom.actions == ToolbarAction.defaultActions)
 
         // Semantic version comparison for in-app update checking.
         precondition(AppUpdateChecker.isVersion("v1.10.0", newerThan: "1.9.1"))

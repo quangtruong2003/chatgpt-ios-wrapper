@@ -504,7 +504,7 @@ private struct ActionIconBadge: View {
             return .blue
         case .paste, .photoPicker, .screenshot, .camera:
             return .indigo
-        case .newChat, .temporaryChat, .copyLastResponse, .copyLink:
+        case .newChat, .temporaryChat, .copyLastResponse, .copyLink, .exportChat:
             return .teal
         case .findOnPage, .downloads, .toggleComposer, .settings:
             return .orange

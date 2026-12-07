@@ -173,6 +173,14 @@
 "Latest response copied." = "Đã sao chép phản hồi mới nhất.";
 "No response available to copy." = "Chưa có phản hồi để sao chép.";
 
+"Export chat" = "Xuất cuộc trò chuyện";
+"Conversation exported" = "Đã xuất cuộc trò chuyện";
+"Saves the conversation as Markdown to Downloads" = "Lưu cuộc trò chuyện dạng Markdown vào Tệp đã tải";
+"No conversation messages to export." = "Không có tin nhắn nào trong cuộc trò chuyện để xuất.";
+"Could not export conversation." = "Không thể xuất cuộc trò chuyện.";
+"You" = "Bạn";
+"ChatGPT" = "ChatGPT";
+
 "Text size" = "Cỡ chữ trang";
 "Reset text size" = "Đặt lại cỡ chữ";
 "Text size: %d%%" = "Cỡ chữ trang: %d%%";
@@ -204,3 +212,4 @@
 "Documents" = "Tài liệu";
 "Archives" = "Tệp nén";
 "Jump to current" = "Về tin nhắn hiện tại";
+"Show all files" = "Hiện tất cả tệp";

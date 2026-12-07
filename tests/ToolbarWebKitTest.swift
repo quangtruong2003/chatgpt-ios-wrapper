@@ -462,6 +462,27 @@ struct ToolbarWebKitTest {
             """) as? Bool) == true, "Previous sent message jumps to actual user starts, skips assistant messages, stops and resets")
         try require((try js(web, """
             const bridge = window.__chatWrapper;
+            const prevTitle = document.title;
+            document.title = 'Real WebKit Chat - ChatGPT';
+            const answer1 = document.querySelector('[data-message-id="answer1"]');
+            answer1.innerHTML = '<div data-assistant-markdown><h2>Plan</h2><blockquote><p>Keep it simple</p></blockquote><p>Run <code>swift test</code> now.</p><div><div><span>Sources/App.swift</span><button>Copy code</button></div><pre><code>let pathHeader = true</code></pre></div><pre><div><span>markdown</span><button>Copy</button></div><code>```swift\\nlet inner = 1\\n```</code></pre></div>';
+            const exp = bridge.exportConversation('You', 'ChatGPT');
+            document.title = prevTitle;
+            if (!exp || exp.status !== 'ok' || exp.title !== 'Real WebKit Chat' || exp.turnCount !== 8) return false;
+            const md = exp.markdown || '';
+            return md.includes('## You\\n\\nquestion1') &&
+                   md.includes('## ChatGPT\\n\\n## Plan\\n> Keep it simple\\nRun `swift test` now.') &&
+                   md.includes('```\\nlet pathHeader = true\\n```') &&
+                   !md.includes('```Sources/App.swift') &&
+                   md.includes('````markdown\\n```swift\\nlet inner = 1\\n```\\n````') &&
+                   md.includes('## You\\n\\nLine one ') &&
+                   !md.includes('```\\nLine one ') &&
+                   md.includes('```swift\\nlet a = 1\\n    let b = 2\\n```') &&
+                   md.includes('## You\\n\\n[Attachment]') &&
+                   !md.includes('Copy code');
+            """) as? Bool) == true, "Real WKWebView exportConversation formats Markdown turns, fences, headings, quotes, and attachments")
+        try require((try js(web, """
+            const bridge = window.__chatWrapper;
             document.querySelector('main:not([hidden])').remove();
             const panel = document.createElement('div');
             panel.setAttribute('data-swipable-detail-body','');
@@ -492,6 +513,13 @@ struct ToolbarWebKitTest {
             if(bridge.previousResponse()!=='jumped'||!at('user1'))return false;
             return bridge.previousResponse()==='at-start';
             """) as? Bool) == true, "New semantic transcript list without legacy user markers")
+        try require((try js(web, """
+            const bridge = window.__chatWrapper;
+            const chromeOnly = bridge.exportConversation();
+            document.querySelector('[data-swipable-detail-body]')?.remove();
+            const missing = bridge.exportConversation();
+            return chromeOnly?.status === 'not-found' && missing?.status === 'not-found';
+            """) as? Bool) == true, "Real WKWebView exportConversation returns not-found for chrome-only or missing transcripts")
         delegate.finished=false
         web.goBack()
         try wait("back navigation") { delegate.finished }

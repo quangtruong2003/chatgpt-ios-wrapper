@@ -1121,12 +1121,19 @@ enum WebScripts {
         const viewportTop=isRoot ? 0 : el.getBoundingClientRect().top+(el.clientTop||0);
         const inset=Math.max(12,parseFloat(getComputedStyle(el).scrollPaddingTop)||0);
         const candidates=items.map(item=>({...item,y:current+item.node.getBoundingClientRect().top-viewportTop-inset}))
-          .filter(item=>Number.isFinite(item.y)).sort((a,b)=>a.y-b.y);
+          .filter(item=>Number.isFinite(item.y)).sort((a,b)=>{
+            if (a.y !== b.y) return a.y - b.y;
+            if (typeof a.node?.compareDocumentPosition === 'function' && b.node) {
+              const pos = a.node.compareDocumentPosition(b.node);
+              if (pos & 4) return -1;
+              if (pos & 2) return 1;
+            }
+            return 0;
+          });
         if (!candidates.length) return {error:'not-found'};
         return {route:composerRouteKey(),el,isRoot,current,bounds,inset,candidates};
       };
-      // On demand only. Resolve user-sent messages across supported transcript variants.
-      const resolveResponses = () => {
+      const collectUserAnchors = () => {
         const roleSelector = '[data-message-author-role="user"]';
         const turnSelector = '[data-turn="user"]';
         const unitSelector = '[data-content-search-unit-key$=":user"],[data-chatgpt-search-unit-key$=":user"]';
@@ -1150,7 +1157,7 @@ enum WebScripts {
           const anchor = (userOnly(semantic) ? semantic : null) ||
             (userOnly(modernTurn) ? modernTurn : null) ||
             (userOnly(legacyTurn) ? legacyTurn : null) || unit || role || bubble ||
-            (marker.getAttribute('data-conversation-role') === 'user' ? marker.parentElement : marker);
+            (marker.getAttribute?.('data-conversation-role') === 'user' ? marker.parentElement : marker);
           if (!anchor || !userOnly(anchor) || seen.has(anchor) || !isVisibleMessage(anchor)) continue;
           // If a message body or heading also matched inside an already
           // recognized sent message, retain only its enclosing message anchor.
@@ -1160,16 +1167,44 @@ enum WebScripts {
           }
           if (nested) continue;
           seen.add(anchor);
-          const id = anchor.getAttribute('data-turn-id') || anchor.getAttribute('data-turn-key') ||
-            anchor.getAttribute('data-content-search-turn-key') ||
-            anchor.getAttribute('data-content-search-unit-key') || anchor.getAttribute('data-chatgpt-search-unit-key') ||
-            marker.getAttribute('data-message-id') || anchor.getAttribute('data-message-id') ||
-            anchor.getAttribute('id') ||
-            (anchor.getAttribute('data-testid') !== 'conversation-turn' ? anchor.getAttribute('data-testid') : null) || null;
-          anchors.push({node:anchor,id});
+          const id = anchor.getAttribute?.('data-turn-id') || anchor.getAttribute?.('data-turn-key') ||
+            anchor.getAttribute?.('data-content-search-turn-key') ||
+            anchor.getAttribute?.('data-content-search-unit-key') || anchor.getAttribute?.('data-chatgpt-search-unit-key') ||
+            marker.getAttribute?.('data-message-id') || anchor.getAttribute?.('data-message-id') ||
+            anchor.getAttribute?.('id') ||
+            (anchor.getAttribute?.('data-testid') !== 'conversation-turn' ? anchor.getAttribute?.('data-testid') : null) || null;
+          anchors.push({node:anchor,id,role:'user'});
         }
-        return resolveTranscriptGroup(anchors);
+        return anchors;
       };
+      const collectAssistantAnchors = () => {
+        const assistantOnly = node => node && !node.querySelector?.(userMessageSelector);
+        const anchors = [];
+        const seen = new Set();
+        for (const marker of document.querySelectorAll(assistantSelector)) {
+          if (marker.closest('[hidden],[inert],[aria-hidden="true"]') || marker.closest(userMessageSelector)) continue;
+          const unit = marker.closest('[data-content-search-unit-key$=":assistant"],[data-chatgpt-search-unit-key$=":assistant"]');
+          const modernTurn = marker.closest('[data-content-search-turn-key]') || marker.closest('[data-turn-key]');
+          const legacyTurn = marker.closest(wrapperSelector);
+          const semantic = marker.closest('[data-turn="assistant"],[data-message-role="assistant"],[data-message-author="assistant"]');
+          const role = marker.closest('[data-message-author-role="assistant"]');
+          const anchor = (assistantOnly(semantic) ? semantic : null) ||
+            (assistantOnly(modernTurn) ? modernTurn : null) ||
+            (assistantOnly(legacyTurn) ? legacyTurn : null) || unit || role ||
+            (marker.getAttribute?.('data-conversation-role') === 'assistant' ? marker.parentElement : marker);
+          if (!anchor || !assistantOnly(anchor) || seen.has(anchor) || !isVisibleMessage(anchor)) continue;
+          let nested = false;
+          for (let parent=anchor.parentElement; parent; parent=parent.parentElement) {
+            if (seen.has(parent)) { nested=true; break; }
+          }
+          if (nested) continue;
+          seen.add(anchor);
+          anchors.push({node:anchor,id:null,role:'assistant'});
+        }
+        return anchors;
+      };
+      // On demand only. Resolve user-sent messages across supported transcript variants.
+      const resolveResponses = () => resolveTranscriptGroup(collectUserAnchors());
       const sameResponse=(a,b)=>a&&b&&(a.node===b.node || (a.id&&a.id===b.id));
       let responseListSnapshot=null, responseListGeneration=0;
       const trimUTF8 = (str, maxBytes) => {
@@ -1200,8 +1235,31 @@ enum WebScripts {
         if (el.querySelector?.('p,pre,code,table,ul,ol,h1,h2,h3,h4,h5,h6,blockquote')) return false;
         return (el.textContent || '').trim().length <= 80;
       };
+      const extractCodeHeaderLang = el => {
+        if (!el) return '';
+        const tokens = [];
+        const collect = node => {
+          if (!node) return;
+          if (node.nodeType === 3) {
+            if (node.nodeValue) tokens.push(node.nodeValue);
+            return;
+          }
+          if (node.nodeType !== 1) return;
+          if (node.matches?.(messageChrome)) return;
+          const st = typeof getComputedStyle === 'function' ? getComputedStyle(node) : null;
+          if (st?.display === 'none' || st?.visibility === 'hidden') return;
+          if (node.childNodes) {
+            for (const child of node.childNodes) collect(child);
+          } else if (node.textContent) {
+            tokens.push(node.textContent);
+          }
+        };
+        collect(el);
+        const candidate = tokens.join(' ').trim();
+        return /^[a-z0-9_+#.-]{1,24}$/i.test(candidate) ? candidate : '';
+      };
       // Keep broad scroll anchors, but read only clean message content without UI chrome.
-      const extractMessageContent = (node, bodySelector, preserveBreaks, includeHTML = false) => {
+      const extractMessageContent = (node, bodySelector, preserveBreaks, includeHTML = false, asMarkdown = false) => {
         const attachments = 'img,video,audio,[data-attachment-id],[data-file-id],[data-testid*="attachment"],[data-testid*="file-preview"]';
         const isVisibleRoot = n => {
           if (!n || (n.nodeType != null && n.nodeType !== 1)) return false;
@@ -1218,7 +1276,19 @@ enum WebScripts {
         const listStack=[];
         const rowCellStack=[];
         let atListItemStart=false;
+        let pendingSiblingCode=null;
+        let activePreState=null;
         const blockTag='div,p,li,pre,blockquote,h1,h2,h3,h4,h5,h6,tr,section,article,hr,ul,ol';
+        const longestBacktickRun = str => {
+          let max = 0;
+          const runs = str.match(/`+/g);
+          if (runs) {
+            for (const run of runs) {
+              if (run.length > max) max = run.length;
+            }
+          }
+          return max;
+        };
         const visit = (n, inPre, inPreContainer) => {
           if(n.nodeType===3){
             let value=n.nodeValue||'';
@@ -1239,31 +1309,50 @@ enum WebScripts {
           if(n.matches?.(messageChrome))return;
           const style=n.nodeType===1 ? getComputedStyle(n) : null;
           if(style?.display==='none' || style?.visibility==='hidden')return;
-          if((inPreContainer && isCodeBlockHeader(n)) || (!inPreContainer && isSiblingCodeHeader(n)))return;
-          if(n.matches?.('.katex')){
-            const tex=n.querySelector?.('annotation[encoding="application/x-tex"]')?.textContent?.trim();
-            if(tex){
-              atListItemStart=false;
-              if(listStack.length) listStack[listStack.length-1].hasContent=true;
-              parts.push(tex);
-              return;
-            }
-          }
-          if(preserveBreaks && !inPre && n.matches?.('hr')){
-            if(parts.length && !parts[parts.length-1].endsWith('\n')) parts.push('\n');
-            parts.push('---\n');
-            atListItemStart=false;
-            return;
-          }
-          if(preserveBreaks && n.matches?.('br')){
+          if(preserveBreaks && (typeof n.tagName==='string' ? n.tagName.toUpperCase()==='BR' : !!n.matches?.('br'))){
             atListItemStart=false;
             if(listStack.length) listStack[listStack.length-1].hasContent=true;
             parts.push('\n');
             return;
           }
-          const isPreEl=!!n.matches?.('pre');
+          if(!inPre) {
+            if(inPreContainer && isCodeBlockHeader(n)) {
+              if(asMarkdown && activePreState && !activePreState.lang) {
+                activePreState.lang = extractCodeHeaderLang(n);
+              }
+              return;
+            }
+            if(!inPreContainer && isSiblingCodeHeader(n)) {
+              if(asMarkdown) {
+                pendingSiblingCode = {target: n.nextElementSibling, lang: extractCodeHeaderLang(n)};
+              }
+              return;
+            }
+            if(n.matches?.('.katex')){
+              const tex=n.querySelector?.('annotation[encoding="application/x-tex"]')?.textContent?.trim();
+              if(tex){
+                atListItemStart=false;
+                if(listStack.length) listStack[listStack.length-1].hasContent=true;
+                parts.push(tex);
+                return;
+              }
+            }
+            if(preserveBreaks && n.matches?.('hr')){
+              if(parts.length && !parts[parts.length-1].endsWith('\n')) parts.push('\n');
+              parts.push('---\n');
+              atListItemStart=false;
+              return;
+            }
+          }
+          const isPreEl=!inPre && !!n.matches?.('pre');
           const nextPreContainer=inPreContainer || isPreEl;
-          const nextPre=inPre || (isPreEl ? !n.querySelector?.('code') : (inPreContainer && !!n.matches?.('code'))) ||
+          const isCodeInPre=!inPre && inPreContainer && !!n.matches?.('code');
+          if(asMarkdown && isCodeInPre && activePreState && !activePreState.lang) {
+            const rawClass=typeof n.className==='string' ? n.className : (n.getAttribute?.('class') || '');
+            const langMatch=/(?:^|\s)(?:language|lang)-([a-z0-9][a-z0-9_+#.-]{0,23})(?=$|\s)/i.exec(rawClass);
+            if(langMatch) activePreState.lang=langMatch[1];
+          }
+          const nextPre=inPre || (isPreEl ? !n.querySelector?.('code') : isCodeInPre) ||
             !!n.matches?.('.whitespace-pre-wrap') ||
             (!isPreEl && !inPreContainer && !!(style?.whiteSpace && style.whiteSpace.startsWith('pre')));
           if(n.childNodes) {
@@ -1272,6 +1361,19 @@ enum WebScripts {
             const isList=preserveBreaks && !inPre && !!n.matches?.('ul,ol');
             const isListItem=preserveBreaks && !inPre && !!n.matches?.('li') && listStack.length>0;
             const isBlock=preserveBreaks && !inPre && !!n.matches?.(blockTag);
+            const isFencedPre=asMarkdown && preserveBreaks && !inPre && isPreEl;
+            const isBlockquote=asMarkdown && preserveBreaks && !inPre && !!n.matches?.('blockquote');
+            const isInlineCode=asMarkdown && !inPre && !inPreContainer && !!n.matches?.('code');
+            let headingLevel=0;
+            if(asMarkdown && preserveBreaks && !inPre) {
+              const m=typeof n.tagName==='string' && /^H([1-6])$/i.exec(n.tagName);
+              if(m) headingLevel=Number(m[1]);
+              else {
+                for(let lvl=1; lvl<=6; lvl++) {
+                  if(n.matches?.('h'+lvl)) { headingLevel=lvl; break; }
+                }
+              }
+            }
             if((isListItem || (isBlock && !atListItemStart)) && parts.length && !parts[parts.length-1].endsWith('\n')) parts.push('\n');
             if(isRow) rowCellStack.push(0);
             if(isCell) {
@@ -1308,8 +1410,52 @@ enum WebScripts {
               top.hasContent=false;
               atListItemStart=true;
             }
+            let headingMarkerIndex=-1;
+            if(headingLevel>0) {
+              headingMarkerIndex=parts.length;
+              parts.push('#'.repeat(headingLevel)+' ');
+            }
+            const prevPreState=activePreState;
+            if(isFencedPre) {
+              let initialLang='';
+              if(pendingSiblingCode && (pendingSiblingCode.target===n || pendingSiblingCode.target?.contains?.(n))) {
+                initialLang=pendingSiblingCode.lang;
+                pendingSiblingCode=null;
+              }
+              activePreState={lang:initialLang};
+            }
             const contentStart=parts.length;
             for(const child of n.childNodes)visit(child,nextPre,nextPreContainer);
+            if(isFencedPre) {
+              const lang=activePreState?.lang || '';
+              activePreState=prevPreState;
+              const codeBody=parts.splice(contentStart).join('').replace(/^\n+|\n+$/g,'');
+              if(codeBody) {
+                const fence='`'.repeat(Math.max(3, longestBacktickRun(codeBody)+1));
+                parts.push(fence+lang+'\n'+codeBody+'\n'+fence+'\n');
+                atListItemStart=false;
+                if(listStack.length) listStack[listStack.length-1].hasContent=true;
+              }
+            } else if(isBlockquote) {
+              const bqText=parts.splice(contentStart).join('').replace(/[ \t]+\n/g,'\n').replace(/^\n+|\n+$/g,'');
+              if(bqText) {
+                parts.push(bqText.split('\n').map(line=>line ? '> '+line : '>').join('\n')+'\n');
+                atListItemStart=false;
+                if(listStack.length) listStack[listStack.length-1].hasContent=true;
+              }
+            } else if(isInlineCode) {
+              const inlineCode=parts.splice(contentStart).join('');
+              if(inlineCode) {
+                const tick='`'.repeat(longestBacktickRun(inlineCode)+1);
+                const pad=inlineCode.startsWith('`') || inlineCode.endsWith('`') ? ' ' : '';
+                parts.push(tick+pad+inlineCode+pad+tick);
+                atListItemStart=false;
+                if(listStack.length) listStack[listStack.length-1].hasContent=true;
+              }
+            }
+            if(headingLevel>0 && parts.length===headingMarkerIndex+1) {
+              parts.pop();
+            }
             if(isRow) rowCellStack.pop();
             if(isListItem) {
               const top=listStack[listStack.length-1];
@@ -1336,7 +1482,26 @@ enum WebScripts {
           } else if(n.textContent) {
             atListItemStart=false;
             if(listStack.length) listStack[listStack.length-1].hasContent=true;
-            parts.push(n.textContent);
+            if(asMarkdown && preserveBreaks && !inPre && isPreEl) {
+              const codeBody=String(n.textContent).replace(/^\n+|\n+$/g,'');
+              if(codeBody) {
+                let lang='';
+                if(pendingSiblingCode && (pendingSiblingCode.target===n || pendingSiblingCode.target?.contains?.(n))) {
+                  lang=pendingSiblingCode.lang;
+                  pendingSiblingCode=null;
+                }
+                const fence='`'.repeat(Math.max(3, longestBacktickRun(codeBody)+1));
+                if(parts.length && !parts[parts.length-1].endsWith('\n')) parts.push('\n');
+                parts.push(fence+lang+'\n'+codeBody+'\n'+fence+'\n');
+              }
+            } else if(asMarkdown && !inPre && !inPreContainer && n.matches?.('code')) {
+              const inlineCode=String(n.textContent);
+              const tick='`'.repeat(longestBacktickRun(inlineCode)+1);
+              const pad=inlineCode.startsWith('`') || inlineCode.endsWith('`') ? ' ' : '';
+              parts.push(tick+pad+inlineCode+pad+tick);
+            } else {
+              parts.push(n.textContent);
+            }
           }
         };
         for(let i=0;i<roots.length;i++){
@@ -1442,30 +1607,7 @@ enum WebScripts {
         return {status:'ok',text:trimUTF8(text,1000000)};
       };
       const copyLatestResponse = () => {
-        const assistantOnly = node => node && !node.querySelector?.(userMessageSelector);
-        const anchors = [];
-        const seen = new Set();
-        for (const marker of document.querySelectorAll(assistantSelector)) {
-          if (marker.closest('[hidden],[inert],[aria-hidden="true"]') || marker.closest(userMessageSelector)) continue;
-          const unit = marker.closest('[data-content-search-unit-key$=":assistant"],[data-chatgpt-search-unit-key$=":assistant"]');
-          const modernTurn = marker.closest('[data-content-search-turn-key]') || marker.closest('[data-turn-key]');
-          const legacyTurn = marker.closest(wrapperSelector);
-          const semantic = marker.closest('[data-turn="assistant"],[data-message-role="assistant"],[data-message-author="assistant"]');
-          const role = marker.closest('[data-message-author-role="assistant"]');
-          const anchor = (assistantOnly(semantic) ? semantic : null) ||
-            (assistantOnly(modernTurn) ? modernTurn : null) ||
-            (assistantOnly(legacyTurn) ? legacyTurn : null) || unit || role ||
-            (marker.getAttribute?.('data-conversation-role') === 'assistant' ? marker.parentElement : marker);
-          if (!anchor || !assistantOnly(anchor) || seen.has(anchor) || !isVisibleMessage(anchor)) continue;
-          let nested = false;
-          for (let parent=anchor.parentElement; parent; parent=parent.parentElement) {
-            if (seen.has(parent)) { nested=true; break; }
-          }
-          if (nested) continue;
-          seen.add(anchor);
-          anchors.push({node:anchor,id:null});
-        }
-        const resolved = resolveTranscriptGroup(anchors);
+        const resolved = resolveTranscriptGroup(collectAssistantAnchors());
         if (resolved.error) return {status:'not-found'};
         for (let i=resolved.candidates.length-1; i>=0; i--) {
           const {text,html} = extractMessageContent(resolved.candidates[i].node, assistantBodySelector, true, true);
@@ -1475,6 +1617,49 @@ enum WebScripts {
           }
         }
         return {status:'not-found'};
+      };
+      const exportConversation = (userLabel = 'You', assistantLabel = 'ChatGPT') => {
+        const combined = [];
+        const seenNodes = new Set();
+        for (const item of collectUserAnchors()) {
+          if (seenNodes.has(item.node)) continue;
+          seenNodes.add(item.node);
+          combined.push(item);
+        }
+        for (const item of collectAssistantAnchors()) {
+          if (seenNodes.has(item.node)) continue;
+          seenNodes.add(item.node);
+          combined.push(item);
+        }
+        const resolved = resolveTranscriptGroup(combined);
+        if (resolved.error) return {status:'not-found'};
+        const safeUserLabel = typeof userLabel === 'string' && userLabel.trim() ? userLabel.trim() : 'You';
+        const safeAssistantLabel = typeof assistantLabel === 'string' && assistantLabel.trim() ? assistantLabel.trim() : 'ChatGPT';
+        const turns = [];
+        let firstPrompt = '';
+        for (const candidate of resolved.candidates) {
+          const isUser = candidate.role === 'user';
+          const bodySelector = isUser ? sentBodySelector : assistantBodySelector;
+          const {text, hasAttachment} = extractMessageContent(candidate.node, bodySelector, true, false, true);
+          if (isUser && text && !firstPrompt) firstPrompt = text;
+          const body = text || (hasAttachment ? '[Attachment]' : '');
+          if (!body) continue;
+          const heading = isUser ? safeUserLabel : safeAssistantLabel;
+          turns.push('## ' + heading + '\n\n' + body);
+        }
+        if (!turns.length) return {status:'not-found'};
+        const rawTitle = String(document.title || '')
+          .replace(/\s*[|–—-]\s*ChatGPT$/i, '')
+          .replace(/^ChatGPT\s*[|–—-]\s*/i, '')
+          .replace(/^ChatGPT$/i, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const promptSnippet = firstPrompt
+          ? Array.from(firstPrompt.replace(/\s+/g, ' ').trim()).slice(0, 80).join('').trim()
+          : '';
+        const title = rawTitle || promptSnippet || 'ChatGPT Conversation';
+        const markdown = trimUTF8(turns.join('\n\n---\n\n'), 4000000);
+        return {status:'ok', title, markdown, turnCount:turns.length};
       };
       const clearResponseList = ticket => {
         if (responseListSnapshot?.ticket===ticket) responseListSnapshot=null;
@@ -1573,6 +1758,7 @@ enum WebScripts {
         responseList,
         responseText,
         copyLatestResponse,
+        exportConversation,
         selectResponse,
         clearResponseList,
         pasteClipboard,

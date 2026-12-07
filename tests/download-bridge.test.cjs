@@ -601,6 +601,9 @@ checkComposerViewportCoalescing();
     const makeEl = (tag, {attrs={}, classes=[], children=[], parent=null, y=0, hidden=false, text='', isConnected=true} = {}) => {
       const el = {
         nodeType: 1, tagName: tag.toUpperCase(), parentElement: parent, childNodes: [], isConnected,
+        get className() {
+          return classes.length ? classes.join(' ') : (attrs.class || '');
+        },
         get textContent() {
           return this.childNodes.map(c => c.nodeType === 3 ? (c.nodeValue || '') : c.textContent).join('');
         },
@@ -635,7 +638,7 @@ checkComposerViewportCoalescing();
             if (!s) return false;
             if (s === tag) return true;
             if (s.startsWith('.') && classes.includes(s.slice(1))) return true;
-            const eq = s.match(/^([a-z0-9]*)?\[([^=\]]+)="([^"]+)"\]$/);
+            const eq = s.match(/^([a-z0-9]*)?\[([^=$*\]]+)="([^"]+)"\]$/);
             if (eq) return (!eq[1] || eq[1] === tag) && attrs[eq[2]] === eq[3];
             const ends = s.match(/^\[([^=\]]+)\$="([^"]+)"\]$/);
             if (ends) return typeof attrs[ends[1]] === 'string' && attrs[ends[1]].endsWith(ends[2]);
@@ -972,6 +975,325 @@ checkComposerViewportCoalescing();
     // User-only chat returns not-found.
     sandbox.document.querySelectorAll = () => [];
     assert.equal(bridge.copyLatestResponse().status, 'not-found');
+    assert.equal(bridge.exportConversation().status, 'not-found');
+
+    // exportConversation + Markdown formatting (asMarkdown = true):
+    // 1) Legacy & modern turns, .whitespace-pre-wrap user prompt (no code fences),
+    //    <pre><code> fenced blocks with valid short language tags vs path/button headers,
+    //    4+ backtick fences, headings, blockquotes, inline backtick code, [Attachment],
+    //    and 0 querySelector calls on syntax-highlighted <span> tokens inside <pre><code>.
+    let tokenQuerySelectorCalls = 0;
+    const makeCodeSpan = (cls, text) => {
+      const span = makeEl('span', {classes: [cls], text});
+      span.querySelector = () => { tokenQuerySelectorCalls++; return null; };
+      span.querySelectorAll = () => { tokenQuerySelectorCalls++; return []; };
+      return span;
+    };
+    const u1 = makeEl('div', {
+      attrs: {'data-message-author-role': 'user'}, parent: chatPane, y: 100,
+      children: [makeEl('div', {
+        attrs: {'data-user-message-bubble': ''}, classes: ['whitespace-pre-wrap'],
+        text: 'Explain closures\nwith an example'
+      })]
+    });
+    const fencedSwift = makeEl('pre', {
+      children: [
+        makeEl('div', {children: [makeEl('span', {text: 'swift'}), makeEl('button', {text: 'Copy code'})]}),
+        makeEl('code', {children: [
+          makeCodeSpan('hljs-keyword', 'func'), txt(' '), makeCodeSpan('hljs-title', 'hi'), txt('() {\n  return 1\n}')
+        ]})
+      ]
+    });
+    const pathHeaderPre = makeEl('div', {
+      children: [
+        makeEl('div', {children: [makeEl('span', {text: 'Sources/Foo.swift'}), makeEl('button', {text: 'Copy code'}), makeEl('button', {text: 'Edit in Canvas'})]}),
+        makeEl('pre', {children: [makeEl('code', {children: [makeCodeSpan('hljs-keyword', 'let'), txt(' x = 2')]})]})
+      ]
+    });
+    const nestedBacktickPre = makeEl('div', {
+      children: [
+        makeEl('div', {children: [makeEl('span', {text: 'markdown'}), makeEl('button', {text: 'Copy'})]}),
+        makeEl('pre', {children: [makeEl('code', {text: '```js\nconsole.log(1)\n```'})]})
+      ]
+    });
+    const buttonOnlyHeaderPre = makeEl('pre', {
+      children: [
+        makeEl('div', {children: [makeEl('button', {text: 'Copy code'}), makeEl('button', {text: 'Edit in Canvas'})]}),
+        makeEl('code', {text: 'echo ok'})
+      ]
+    });
+    const a1 = makeEl('div', {
+      attrs: {'data-message-author-role': 'assistant'}, parent: chatPane, y: 200,
+      children: [makeEl('div', {
+        attrs: {'data-assistant-markdown': ''},
+        children: [
+          makeEl('h1', {text: 'Overview'}),
+          makeEl('h6', {text: 'Footnote'}),
+          makeEl('blockquote', {children: [makeEl('p', {text: 'Quoted line 1'}), makeEl('p', {text: 'Quoted line 2'})]}),
+          makeEl('p', {children: [txt('Use '), makeEl('code', {text: 'a`b'}), txt(' or '), makeEl('code', {text: 'plain'}), txt(' inline.')]}),
+          fencedSwift,
+          pathHeaderPre,
+          nestedBacktickPre,
+          buttonOnlyHeaderPre
+        ]
+      })]
+    });
+    const u2Attachment = makeEl('div', {
+      attrs: {'data-content-search-unit-key': 'turn2:0:user'}, parent: chatPane, y: 300,
+      children: [makeEl('div', {attrs: {'data-user-message-bubble': ''}, children: [makeEl('img', {attrs: {alt: 'Diagram'}})]})]
+    });
+    const a2Modern = makeEl('div', {
+      attrs: {'data-chatgpt-search-unit-key': 'turn2:1:assistant'}, parent: chatPane, y: 400,
+      children: [makeEl('div', {classes: ['markdown'], children: [makeEl('p', {text: 'Looks good!'})]})]
+    });
+    const chromeOnlyTurn = makeEl('div', {
+      attrs: {'data-message-author-role': 'assistant'}, parent: chatPane, y: 500,
+      children: [makeEl('button', {text: 'Regenerate'})]
+    });
+
+    const queryForTurns = turns => sel => {
+      const out = [];
+      for (const t of turns) {
+        if (t.matches(sel)) out.push(t);
+        out.push(...t.querySelectorAll(sel));
+      }
+      return out;
+    };
+    // Feed turns out of chronological order; exportConversation must sort ascending by y.
+    const mixedTurns = [a2Modern, u2Attachment, a1, u1, chromeOnlyTurn];
+    sandbox.document.querySelectorAll = queryForTurns(mixedTurns);
+    const prevTitle = sandbox.document.title;
+    sandbox.document.title = 'Swift Closures Guide - ChatGPT';
+    const exported = bridge.exportConversation('Người dùng', 'Trợ lý');
+    assert.equal(exported.status, 'ok');
+    assert.equal(exported.title, 'Swift Closures Guide');
+    assert.equal(exported.turnCount, 4);
+    assert.equal(tokenQuerySelectorCalls, 0, '0 querySelector calls on syntax-highlighted <span> tokens inside <pre><code>');
+
+    const expectedMarkdown = [
+      '## Người dùng\n\nExplain closures\nwith an example',
+      '## Trợ lý\n\n# Overview\n###### Footnote\n> Quoted line 1\n> Quoted line 2\nUse ``a`b`` or `plain` inline.\n```swift\nfunc hi() {\n  return 1\n}\n```\n```\nlet x = 2\n```\n````markdown\n```js\nconsole.log(1)\n```\n````\n```\necho ok\n```',
+      '## Người dùng\n\n[Attachment]',
+      '## Trợ lý\n\nLooks good!'
+    ].join('\n\n---\n\n');
+    assert.equal(exported.markdown, expectedMarkdown);
+    assert.ok(!exported.markdown.includes('```Sources/Foo.swift'), 'path-like code header must not become language fence tag');
+    assert.ok(!exported.markdown.includes('Copy code'), 'button label stripped from export');
+    assert.ok(!exported.markdown.includes('Edit in Canvas'), 'canvas button label stripped from export');
+
+    // copyLatestResponse() remains unaffected by asMarkdown headings/blockquotes/fences.
+    sandbox.document.querySelectorAll = queryForTurns([a1]);
+    const latestPlainCopy = bridge.copyLatestResponse();
+    assert.equal(latestPlainCopy.status, 'ok');
+    assert.ok(!latestPlainCopy.text.includes('# Overview'), 'copyLatestResponse does not emit Markdown heading markers');
+    assert.ok(!latestPlainCopy.text.includes('> Quoted'), 'copyLatestResponse does not emit Markdown blockquote markers');
+    assert.ok(!latestPlainCopy.text.includes('```swift') && !latestPlainCopy.text.includes('````markdown'), 'copyLatestResponse does not emit Markdown code fences');
+    assert.equal(tokenQuerySelectorCalls, 0, 'copyLatestResponse also performs 0 querySelector calls on syntax-highlighted <span> tokens inside <pre><code>');
+
+    // Title fallback rules: 'ChatGPT - Title' -> 'Title', 'ChatGPT' -> first prompt snippet, attachment-only -> 'ChatGPT Conversation'.
+    sandbox.document.querySelectorAll = queryForTurns(mixedTurns);
+    sandbox.document.title = 'ChatGPT | Prefix Title';
+    const defaultLabelExport = bridge.exportConversation('', '   ');
+    assert.equal(defaultLabelExport.title, 'Prefix Title');
+    assert.ok(defaultLabelExport.markdown.startsWith('## You\n\n'));
+    assert.ok(defaultLabelExport.markdown.includes('\n\n## ChatGPT\n\n'));
+    sandbox.document.title = 'ChatGPT';
+    assert.equal(bridge.exportConversation().title, 'Explain closures with an example');
+    const mixedResponseList = bridge.responseList();
+    assert.equal(mixedResponseList.items.length, 2, 'responseList remains unchanged on mixed legacy/modern turns');
+    assert.equal(bridge.responseText(mixedResponseList.ticket, 0).text, 'Explain closures\nwith an example');
+    sandbox.document.title = '';
+    sandbox.document.querySelectorAll = queryForTurns([u2Attachment, a2Modern]);
+    assert.equal(bridge.exportConversation().title, 'ChatGPT Conversation');
+
+    // Chrome-only / empty turns return not-found.
+    sandbox.document.querySelectorAll = queryForTurns([chromeOnlyTurn]);
+    assert.equal(bridge.exportConversation().status, 'not-found');
+
+    // Equal-y tie-breaker: works without compareDocumentPosition AND respects compareDocumentPosition when present.
+    const tieA = makeEl('div', {
+      attrs: {'data-message-author-role': 'user'}, parent: chatPane, y: 100,
+      children: [makeEl('div', {attrs: {'data-user-message-bubble': ''}, text: 'Tie first'})]
+    });
+    const tieB = makeEl('div', {
+      attrs: {'data-message-author-role': 'assistant'}, parent: chatPane, y: 100,
+      children: [makeEl('div', {classes: ['markdown'], children: [makeEl('p', {text: 'Tie second'})]})]
+    });
+    sandbox.document.querySelectorAll = queryForTurns([tieA, tieB]);
+    const tieNoCompare = bridge.exportConversation();
+    assert.equal(tieNoCompare.status, 'ok');
+    assert.equal(tieNoCompare.turnCount, 2);
+    // Add compareDocumentPosition indicating tieB precedes tieA in DOM order.
+    tieA.compareDocumentPosition = other => (other === tieB ? 2 : 0);
+    tieB.compareDocumentPosition = other => (other === tieA ? 4 : 0);
+    const tieWithCompare = bridge.exportConversation();
+    assert.equal(tieWithCompare.status, 'ok');
+    assert.ok(tieWithCompare.markdown.indexOf('Tie second') < tieWithCompare.markdown.indexOf('Tie first'),
+      'compareDocumentPosition tie-breaker orders equal-y nodes by DOM position');
+
+    // 4,000,000-byte UTF-8 bound enforcement on exportConversation().
+    const hugeExportText = 'ệ'.repeat(1_350_000) + '🚀'.repeat(5_000);
+    const hugeExportTurn = makeEl('div', {
+      attrs: {'data-message-author-role': 'assistant'}, parent: chatPane, y: 100,
+      children: [makeEl('div', {classes: ['markdown'], children: [makeEl('p', {text: hugeExportText})]})]
+    });
+    sandbox.document.querySelectorAll = queryForTurns([hugeExportTurn]);
+    const hugeExport = bridge.exportConversation();
+    assert.equal(hugeExport.status, 'ok');
+    assert.ok(Buffer.byteLength(hugeExport.markdown, 'utf8') <= 4_000_000, 'exported markdown stays within 4,000,000 UTF-8 bytes');
+    assert.ok(Buffer.byteLength(hugeExport.markdown, 'utf8') >= 3_999_996, 'exported markdown preserves maximal valid UTF-8 prefix');
+
+    // Edge cases: empty/whitespace <pre>, 5/6-backtick fences, bare <pre>, nested blockquote+<pre>,
+    // XSS chrome (<script>/<style>/<svg>) stripped while literal <code> tags remain escaped, and NaN y skipped.
+    const edgePreTurn = makeEl('div', {
+      attrs: {'data-message-author-role': 'assistant'}, parent: chatPane, y: 100,
+      children: [makeEl('div', {
+        attrs: {'data-assistant-markdown': ''},
+        children: [
+          makeEl('script', {text: 'window.__xss=1'}),
+          makeEl('style', {text: 'body{display:none}'}),
+          makeEl('svg', {text: '<path/>'}),
+          makeEl('pre', {children: [makeEl('div', {children: [makeEl('button', {text: 'Copy'})]}), makeEl('code', {text: ''})]}),
+          makeEl('pre', {children: [makeEl('code', {text: '\n\n'})]}),
+          makeEl('pre', {children: [makeEl('div', {children: [makeEl('span', {text: 'c++'}), makeEl('button', {text: 'Copy'})]}), makeEl('code', {text: '````\n5 ticks\n````'})]}),
+          makeEl('pre', {children: [makeEl('code', {text: '`````'})]}),
+          makeEl('pre', {text: 'bare pre'}),
+          makeEl('blockquote', {children: [
+            makeEl('p', {text: 'Outer'}),
+            makeEl('blockquote', {children: [makeEl('p', {text: 'Inner'})]}),
+            makeEl('pre', {children: [makeEl('code', {text: 'q = 1'})]})
+          ]}),
+          makeEl('p', {children: [txt('Literal '), makeEl('code', {text: '<script>alert(1)</script>'})]})
+        ]
+      })]
+    });
+    const nanYTurn = makeEl('div', {
+      attrs: {'data-message-author-role': 'user'}, parent: chatPane, y: NaN,
+      children: [makeEl('div', {classes: ['whitespace-pre-wrap'], text: 'Invalid y'})]
+    });
+    sandbox.document.querySelectorAll = queryForTurns([edgePreTurn, nanYTurn]);
+    const edgeExport = bridge.exportConversation();
+    assert.equal(edgeExport.status, 'ok');
+    assert.equal(edgeExport.turnCount, 1, 'non-finite y turn is excluded');
+    assert.ok(edgeExport.markdown.includes('`````c++\n````\n5 ticks\n````\n`````'));
+    assert.ok(edgeExport.markdown.includes('``````\n`````\n``````'));
+    assert.ok(edgeExport.markdown.includes('```\nbare pre\n```'));
+    assert.ok(edgeExport.markdown.includes('> Outer\n> > Inner\n> ```\n> q = 1\n> ```'));
+    assert.ok(edgeExport.markdown.includes('Literal `<script>alert(1)</script>`'));
+    assert.ok(!edgeExport.markdown.includes('window.__xss'));
+    assert.ok(!edgeExport.markdown.includes('body{display:none}'));
+    const edgeHtmlCopy = bridge.copyLatestResponse();
+    assert.equal(edgeHtmlCopy.status, 'ok');
+    assert.ok(!edgeHtmlCopy.html.includes('<script>alert(1)</script>'));
+    assert.ok(edgeHtmlCopy.html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+
+    // Regression & perf: <br> inside .whitespace-pre-wrap and <pre><code> preserves newlines
+    // with 0 querySelector / matches('pre') calls on <span> tokens inside <pre><code>,
+    // and <pre><code class="hljs language-..."> falls back to a safe language tag when no header supplied one.
+    let brTokenQueryCalls = 0;
+    let brTokenPreMatchesCalls = 0;
+    const makeTrackedCodeSpan = (cls, text) => {
+      const span = makeEl('span', {classes: [cls], text});
+      const origMatches = span.matches.bind(span);
+      const origClosest = span.closest.bind(span);
+      let inClosest = false;
+      span.closest = sel => {
+        inClosest = true;
+        try { return origClosest(sel); } finally { inClosest = false; }
+      };
+      span.matches = sel => {
+        if (!inClosest && sel === 'pre') brTokenPreMatchesCalls++;
+        return origMatches(sel);
+      };
+      span.querySelector = () => { brTokenQueryCalls++; return null; };
+      span.querySelectorAll = () => { brTokenQueryCalls++; return []; };
+      return span;
+    };
+    const brUserTurn = makeEl('div', {
+      attrs: {'data-message-author-role': 'user'}, parent: chatPane, y: 100,
+      children: [makeEl('div', {
+        attrs: {'data-user-message-bubble': ''}, classes: ['whitespace-pre-wrap'],
+        children: [txt('Prompt line 1'), makeEl('br'), txt('Prompt line 2')]
+      })]
+    });
+    const brAndLangAssistantTurn = makeEl('div', {
+      attrs: {'data-message-author-role': 'assistant'}, parent: chatPane, y: 200,
+      children: [makeEl('div', {
+        attrs: {'data-assistant-markdown': ''},
+        children: [
+          makeEl('pre', {
+            children: [makeEl('code', {
+              classes: ['hljs', 'language-python'],
+              children: [
+                makeTrackedCodeSpan('hljs-keyword', 'def'), txt(' f():'), makeEl('br'),
+                txt('    '), makeTrackedCodeSpan('hljs-keyword', 'return'), txt(' 1')
+              ]
+            })]
+          }),
+          makeEl('pre', {
+            children: [makeEl('code', {
+              classes: ['hljs', 'lang-c++'],
+              children: [makeTrackedCodeSpan('hljs-keyword', 'int'), txt(' main() {}')]
+            })]
+          }),
+          makeEl('pre', {
+            children: [makeEl('code', {
+              classes: ['language-Sources/App.swift'],
+              text: 'unsafe class ignored'
+            })]
+          }),
+          makeEl('pre', {
+            children: [makeEl('code', {
+              classes: ['language-..', 'lang---'],
+              text: 'punctuation class ignored'
+            })]
+          }),
+          makeEl('pre', {
+            children: [makeEl('code', {
+              classes: ['language-Sources/App.swift', 'language-ts'],
+              text: 'const ok: number = 1'
+            })]
+          }),
+          makeEl('pre', {
+            children: [
+              makeEl('div', {children: [makeEl('span', {text: 'rust'}), makeEl('button', {text: 'Copy'})]}),
+              makeEl('code', {classes: ['language-plaintext'], text: 'fn main() {}'})
+            ]
+          }),
+          makeEl('div', {
+            children: [
+              makeEl('div', {children: [makeEl('span', {text: 'Sources/App.swift'}), makeEl('button', {text: 'Copy code'})]}),
+              makeEl('pre', {children: [makeEl('code', {classes: ['hljs', 'language-swift'], text: 'let fallbackLang = true'})]})
+            ]
+          })
+        ]
+      })]
+    });
+    sandbox.document.querySelectorAll = queryForTurns([brUserTurn, brAndLangAssistantTurn]);
+    const brExport = bridge.exportConversation('You', 'ChatGPT');
+    assert.equal(brExport.status, 'ok');
+    assert.equal(brExport.turnCount, 2);
+    assert.equal(brTokenQueryCalls, 0, '0 querySelector calls on <span> tokens inside <pre><code> with <br>');
+    assert.equal(brTokenPreMatchesCalls, 0, '0 matches("pre") calls on <span> tokens inside <pre><code>');
+    assert.ok(brExport.markdown.includes('## You\n\nPrompt line 1\nPrompt line 2'), '<br> inside .whitespace-pre-wrap preserves newline in export');
+    assert.ok(brExport.markdown.includes('```python\ndef f():\n    return 1\n```'), '<br> inside <pre><code> preserves newline and extracts language-python class');
+    assert.ok(brExport.markdown.includes('```c++\nint main() {}\n```'), 'lang-c++ class extracts full c++ tag');
+    assert.ok(brExport.markdown.includes('```\nunsafe class ignored\n```'), 'unsafe path-like language class is rejected');
+    assert.ok(brExport.markdown.includes('```\npunctuation class ignored\n```'), 'non-alphanumeric leading language classes are rejected');
+    assert.ok(brExport.markdown.includes('```ts\nconst ok: number = 1\n```'), 'valid later language class is extracted after an unsafe earlier class');
+    assert.ok(brExport.markdown.includes('```rust\nfn main() {}\n```'), 'header language takes precedence over code class');
+    assert.ok(brExport.markdown.includes('```swift\nlet fallbackLang = true\n```'), 'code class supplies fallback language when sibling header is a path');
+    // Verify <br> preservation in responseText, space collapse in responseList preview, and <br> in copyLatestResponse.
+    const brList = bridge.responseList();
+    assert.equal(brList.items.length, 1);
+    assert.equal(brList.items[0].preview, 'Prompt line 1 Prompt line 2', 'responseList preview turns <br> into a space');
+    assert.equal(bridge.responseText(brList.ticket, 0).text, 'Prompt line 1\nPrompt line 2', 'responseText preserves <br> inside .whitespace-pre-wrap');
+    const brCopy = bridge.copyLatestResponse();
+    assert.equal(brCopy.status, 'ok');
+    assert.ok(brCopy.text.includes('def f():\n    return 1'), 'copyLatestResponse preserves <br> inside <pre><code>');
+    assert.equal(brTokenQueryCalls, 0, 'copyLatestResponse performs 0 querySelector calls on <span> tokens');
+    assert.equal(brTokenPreMatchesCalls, 0, 'copyLatestResponse performs 0 matches("pre") calls on <span> tokens');
+    sandbox.document.title = prevTitle;
   }
   delete sandbox.document.querySelectorAll;
 

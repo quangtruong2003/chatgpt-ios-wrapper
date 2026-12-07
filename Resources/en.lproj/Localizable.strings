@@ -173,6 +173,14 @@
 "Latest response copied." = "Latest response copied.";
 "No response available to copy." = "No response available to copy.";
 
+"Export chat" = "Export chat";
+"Conversation exported" = "Conversation exported";
+"Saves the conversation as Markdown to Downloads" = "Saves the conversation as Markdown to Downloads";
+"No conversation messages to export." = "No conversation messages to export.";
+"Could not export conversation." = "Could not export conversation.";
+"You" = "You";
+"ChatGPT" = "ChatGPT";
+
 "Text size" = "Text size";
 "Reset text size" = "Reset text size";
 "Text size: %d%%" = "Text size: %d%%";
@@ -204,3 +212,4 @@
 "Documents" = "Documents";
 "Archives" = "Archives";
 "Jump to current" = "Jump to current";
+"Show all files" = "Show all files";

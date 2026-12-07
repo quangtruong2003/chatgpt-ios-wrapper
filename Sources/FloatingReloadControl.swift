@@ -34,7 +34,8 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
     var openResponseList: () -> Void = {}
     var copyLastResponse: () -> Void = {}
     var copyChatLink: () -> Void = {}
-    var adjustPageZoom: (Int) -> Void = { _ in }
+    var exportChat: () -> Void = {}
+    var adjustPageZoom: (Int, Bool) -> Void = { _, _ in }
     var openSettings: () -> Void = {}
     var dockedModeChanged: (Bool) -> Void = { _ in }
     var cameraPrewarm: () -> Void = {}
@@ -54,6 +55,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
         case findOnPage
         case copyLastResponse
         case responseList
+        case exportChat
         case downloads
         case home
         case temporaryChat
@@ -64,6 +66,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
     private var dockedComposerGap: Double
     private var panelOpacity: Double
     private var hapticsEnabled: Bool
+    private var webPageZoom: Double
     private var configuredActions: [ToolbarAction] = []
     private var actionButtonsByAction: [ToolbarAction: UIButton] = [:]
     private weak var pasteButton: UIButton?
@@ -86,6 +89,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
     private var styleActions: [StyleMenuAction] = []
     private var styleFingerSelection: Int?
     private var styleFingerOrigin: CGPoint?
+    private weak var styleZoomOutButton: UIButton?
+    private weak var styleZoomResetButton: UIButton?
+    private weak var styleZoomInButton: UIButton?
     private var cameraCancelButton: UIButton?
     private var zoomMinimum: CGFloat = 1
     var clipboardBegin: () -> Bool = { false }
@@ -183,6 +189,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
         dockedComposerGap = configuration.dockedComposerGap
         panelOpacity = configuration.panelOpacity
         hapticsEnabled = configuration.hapticsEnabled
+        webPageZoom = ToolbarConfiguration.clampPageZoom(configuration.webPageZoom)
         super.init(frame: .zero)
         backgroundColor = .clear
         isOpaque = false
@@ -224,6 +231,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             UIAccessibilityCustomAction(name: NSLocalizedString("Find on page", comment: ""), target: self, selector: #selector(accessibilityFindOnPage(_:))),
             UIAccessibilityCustomAction(name: NSLocalizedString("Copy latest response", comment: ""), target: self, selector: #selector(accessibilityCopyLastResponse(_:))),
             UIAccessibilityCustomAction(name: NSLocalizedString("Sent messages", comment: ""), target: self, selector: #selector(accessibilityResponseList(_:))),
+            UIAccessibilityCustomAction(name: NSLocalizedString("Export chat", comment: ""), target: self, selector: #selector(accessibilityExportChat(_:))),
             UIAccessibilityCustomAction(name: NSLocalizedString("Downloads", comment: ""), target: self, selector: #selector(accessibilityOpenDownloads(_:))),
             UIAccessibilityCustomAction(name: NSLocalizedString("New chat", comment: ""), target: self, selector: #selector(accessibilityOpenHome(_:))),
             UIAccessibilityCustomAction(name: NSLocalizedString("Temporary chat", comment: ""), target: self, selector: #selector(accessibilityOpenTemporaryChat(_:))),
@@ -296,9 +304,12 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
         let actionsChanged = configuredActions != config.actions
         let gapChanged = abs(dockedComposerGap - config.dockedComposerGap) >= 0.1
         let opacityChanged = abs(panelOpacity - config.panelOpacity) >= 0.005
+        let clampedZoom = ToolbarConfiguration.clampPageZoom(config.webPageZoom)
+        let zoomChanged = abs(webPageZoom - clampedZoom) >= 0.005
         hapticsEnabled = config.hapticsEnabled
         dockedComposerGap = config.dockedComposerGap
         panelOpacity = config.panelOpacity
+        webPageZoom = clampedZoom
 
         if actionsChanged {
             let previousAvailability = availability
@@ -321,6 +332,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
         }
         if gapChanged {
             setNeedsLayout()
+        }
+        if zoomChanged, stylePicker != nil {
+            updateStylePickerZoomControls()
         }
     }
 
@@ -459,6 +473,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
         case .copyLink:
             btn = makeButton(symbol: action.symbolName, label: action.localizedTitle,
                              identifier: action.accessibilityIdentifier) { [weak self] in self?.copyChatLink() }
+        case .exportChat:
+            btn = makeButton(symbol: action.symbolName, label: action.localizedTitle,
+                             identifier: action.accessibilityIdentifier) { [weak self] in self?.exportChat() }
         case .settings:
             btn = makeButton(symbol: action.symbolName, label: action.localizedTitle,
                              identifier: action.accessibilityIdentifier) { [weak self] in self?.openSettings() }
@@ -523,6 +540,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             command("s", modifiers: [.command, .shift], titleKey: "Capture screenshot", selector: #selector(handleScreenshotKeyCommand)),
             command("c", modifiers: [.command, .shift], titleKey: "Copy latest response", selector: #selector(handleCopyLastResponseKeyCommand)),
             command("l", modifiers: [.command, .shift], titleKey: "Copy chat link", selector: #selector(handleCopyLinkKeyCommand)),
+            command("e", modifiers: [.command, .shift], titleKey: "Export chat", selector: #selector(handleExportChatKeyCommand)),
             command("j", modifiers: [.command, .shift], titleKey: "Sent messages", selector: #selector(handleResponseListKeyCommand)),
             command(UIKeyCommand.inputUpArrow, modifiers: [.command, .alternate], titleKey: "Previous sent message", selector: #selector(handlePreviousResponseKeyCommand)),
             command("d", modifiers: [.command, .shift], titleKey: "Downloads", selector: #selector(handleDownloadsKeyCommand)),
@@ -567,14 +585,15 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
     @objc private func handleScreenshotKeyCommand() { screenshot() }
     @objc private func handleCopyLastResponseKeyCommand() { copyLastResponse() }
     @objc private func handleCopyLinkKeyCommand() { copyChatLink() }
+    @objc private func handleExportChatKeyCommand() { exportChat() }
     @objc private func handleResponseListKeyCommand() { openResponseList() }
     @objc private func handlePreviousResponseKeyCommand() { scrollToEdge("previousResponse") }
     @objc private func handleDownloadsKeyCommand() { openDownloads() }
     @objc private func handleHomeKeyCommand() { openHome() }
     @objc private func handleTemporaryChatKeyCommand() { openTemporaryChat() }
-    @objc private func handleZoomInKeyCommand() { adjustPageZoom(1) }
-    @objc private func handleZoomOutKeyCommand() { adjustPageZoom(-1) }
-    @objc private func handleZoomResetKeyCommand() { adjustPageZoom(0) }
+    @objc private func handleZoomInKeyCommand() { adjustPageZoom(1, true) }
+    @objc private func handleZoomOutKeyCommand() { adjustPageZoom(-1, true) }
+    @objc private func handleZoomResetKeyCommand() { adjustPageZoom(0, true) }
     @objc private func handleSettingsKeyCommand() { openSettings() }
     @objc private func handleToggleComposerKeyCommand() { setComposerHidden(!composerHidden) }
 
@@ -2063,6 +2082,12 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
         return true
     }
 
+    @objc private func accessibilityExportChat(_ action: UIAccessibilityCustomAction) -> Bool {
+        guard availability?.capturing != true, availability?.pasting != true else { return false }
+        exportChat()
+        return true
+    }
+
     @objc private func toolbarStyleHold(_ recognizer: UILongPressGestureRecognizer) {
         switch recognizer.state {
         case .began:
@@ -2112,6 +2137,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             (.findOnPage, "Find on page", "magnifyingglass", "toolbar.action.find", false),
             (.copyLastResponse, "Copy latest response", ToolbarAction.copyLastResponse.symbolName, "toolbar.action.copyLastResponse", false),
             (.responseList, "Sent messages", "text.bubble", "toolbar.action.responseList", false),
+            (.exportChat, "Export chat", ToolbarAction.exportChat.symbolName, "toolbar.action.exportChat", false),
             (.downloads, "Downloads", "arrow.down.circle", "toolbar.action.downloads", false),
             (.home, "New chat", "square.and.pencil", "toolbar.action.home", false),
             (.temporaryChat, "Temporary chat", ToolbarAction.temporaryChat.symbolName, "toolbar.action.temporaryChat", false),
@@ -2125,7 +2151,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             panelMinX: Double(panel.frame.minX), panelMinY: Double(panel.frame.minY),
             panelMaxX: Double(panel.frame.maxX), panelMaxY: Double(panel.frame.maxY),
             anchorX: Double(anchor.midX), anchorY: Double(anchor.midY),
-            preferredWidth: preferredPopupWidth, preferredHeight: Double(CGFloat(actions.count) * rowHeight + separatorBlockHeight * 2 + 8),
+            preferredWidth: preferredPopupWidth, preferredHeight: Double(CGFloat(actions.count) * rowHeight + separatorBlockHeight * 3 + 64),
             docked: docked,
             safeAreaTop: Double(safeAreaInsets.top), safeAreaBottom: Double(safeAreaInsets.bottom),
             safeAreaLeft: Double(safeAreaInsets.left), safeAreaRight: Double(safeAreaInsets.right)
@@ -2147,10 +2173,25 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
         let useSideBySideMode = compactModeSwitcher && candidateWidth >= 220 && measuredTileTextHeight <= maxTwoLineHeight
         let tileHeight = max(64, ceil(measuredTileTextHeight + 38))
         let trayHeight = tileHeight + 6
+        let zoomLabelText = NSLocalizedString("Text size", comment: "")
+        let percentFont = UIFont.monospacedDigitSystemFont(ofSize: rowFont.pointSize, weight: .semibold)
+        let percentSampleWidth = ceil(("140%" as NSString).size(withAttributes: [.font: percentFont]).width)
+        let zoomLabelWidth = ceil((zoomLabelText as NSString).size(withAttributes: [.font: rowFont]).width)
+        let inlineResetWidth = max(48, percentSampleWidth + 10)
+        let inlineStepWidth: CGFloat = 34
+        let inlineGap: CGFloat = 2
+        let inlineControlsWidth = inlineStepWidth * 2 + inlineResetWidth + inlineGap * 2
+        let useInlineZoomRow = compactModeSwitcher && (zoomLabelWidth + 10 + inlineControlsWidth <= max(0, candidateWidth - 22))
+        let zoomLabelHeight = ceil(rowFont.lineHeight)
+        let zoomControlHeight: CGFloat = useInlineZoomRow ? 36 : max(40, ceil(percentFont.lineHeight + 12))
+        let zoomBlockHeight: CGFloat = useInlineZoomRow
+            ? rowHeight
+            : (6 + zoomLabelHeight + 6 + zoomControlHeight + 6)
+        let topPadding: CGFloat = useSideBySideMode ? 6 : 4
+        let bottomPadding: CGFloat = useSideBySideMode ? 6 : 4
         let nonLayoutCount = actions.count - 2
-        let actualContentHeight: CGFloat = useSideBySideMode
-            ? (6 + trayHeight + separatorBlockHeight * 2 + CGFloat(nonLayoutCount) * rowHeight + 6)
-            : (CGFloat(actions.count) * rowHeight + separatorBlockHeight * 2 + 8)
+        let layoutSectionHeight: CGFloat = useSideBySideMode ? trayHeight : CGFloat(2) * rowHeight
+        let actualContentHeight: CGFloat = topPadding + layoutSectionHeight + separatorBlockHeight * 3 + CGFloat(nonLayoutCount) * rowHeight + zoomBlockHeight + bottomPadding
         let popup = ToolbarPopupLayout(
             viewWidth: Double(bounds.width), viewHeight: Double(bounds.height),
             panelMinX: Double(panel.frame.minX), panelMinY: Double(panel.frame.minY),
@@ -2193,7 +2234,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             scroll.addSubview(rule)
         }
 
-        var y: CGFloat = useSideBySideMode ? 6 : 4
+        var y: CGFloat = topPadding
         if useSideBySideMode {
             let tray = UIView(frame: CGRect(x: 6, y: y, width: frame.width - 12, height: trayHeight))
             tray.backgroundColor = UIColor.white.withAlphaComponent(0.07)
@@ -2244,21 +2285,51 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
                 styleActions.append(menuAction)
             }
             y += trayHeight
+        } else {
+            for index in 0..<2 {
+                let item = actions[index]
+                var config = UIButton.Configuration.plain()
+                config.title = NSLocalizedString(item.title, comment: "")
+                config.image = UIImage(systemName: item.symbol)
+                config.imagePadding = 10
+                config.baseForegroundColor = .white
+                config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: item.selected ? 32 : 12)
+                config.titleLineBreakMode = .byTruncatingTail
+                config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { value in
+                    var result = value; result.font = rowFont; return result
+                }
+                let row = UIButton(configuration: config)
+                row.contentHorizontalAlignment = .leading
+                row.frame = CGRect(x: 4, y: y, width: frame.width - 8, height: rowHeight)
+                row.layer.cornerRadius = 9
+                row.layer.cornerCurve = .continuous
+                row.accessibilityIdentifier = item.identifier
+                if item.selected {
+                    row.accessibilityTraits.insert(.selected)
+                    let check = UIImageView(image: UIImage(systemName: "checkmark"))
+                    check.tintColor = .white
+                    check.frame = CGRect(x: row.bounds.width - 26, y: (rowHeight - 18) / 2, width: 18, height: 18)
+                    check.contentMode = .scaleAspectFit
+                    check.isUserInteractionEnabled = false
+                    row.addSubview(check)
+                }
+                let menuAction = item.action
+                row.addAction(UIAction { [weak self] _ in self?.executeStyleAction(menuAction) }, for: .touchUpInside)
+                scroll.addSubview(row)
+                styleRows.append(row)
+                styleRowRestingColors.append(.clear)
+                styleActions.append(menuAction)
+                y += rowHeight
+            }
         }
 
-        let startIndex = useSideBySideMode ? 2 : 0
-        for index in startIndex..<actions.count {
-            let item = actions[index]
-            if index == 2 || index == actions.count - 1 {
-                addRule(at: y)
-                y += separatorBlockHeight
-            }
+        func addActionRow(_ item: (action: StyleMenuAction, title: String, symbol: String, identifier: String, selected: Bool)) {
             var config = UIButton.Configuration.plain()
             config.title = NSLocalizedString(item.title, comment: "")
             config.image = UIImage(systemName: item.symbol)
             config.imagePadding = 10
             config.baseForegroundColor = .white
-            config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: item.selected ? 32 : 12)
+            config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 12)
             config.titleLineBreakMode = .byTruncatingTail
             config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { value in
                 var result = value; result.font = rowFont; return result
@@ -2269,15 +2340,6 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             row.layer.cornerRadius = 9
             row.layer.cornerCurve = .continuous
             row.accessibilityIdentifier = item.identifier
-            if item.selected {
-                row.accessibilityTraits.insert(.selected)
-                let check = UIImageView(image: UIImage(systemName: "checkmark"))
-                check.tintColor = .white
-                check.frame = CGRect(x: row.bounds.width - 26, y: (rowHeight - 18) / 2, width: 18, height: 18)
-                check.contentMode = .scaleAspectFit
-                check.isUserInteractionEnabled = false
-                row.addSubview(check)
-            }
             let menuAction = item.action
             row.addAction(UIAction { [weak self] _ in self?.executeStyleAction(menuAction) }, for: .touchUpInside)
             scroll.addSubview(row)
@@ -2286,12 +2348,155 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             styleActions.append(menuAction)
             y += rowHeight
         }
+
+        addRule(at: y)
+        y += separatorBlockHeight
+        for index in 2..<(actions.count - 1) {
+            addActionRow(actions[index])
+        }
+        addRule(at: y)
+        y += separatorBlockHeight
+
+        // Keep the Text size stepper out of `styleRows` so long-press drag selection cannot trigger zoom.
+        let zoomRow = UIView(frame: CGRect(x: 4, y: y, width: frame.width - 8, height: zoomBlockHeight))
+        zoomRow.accessibilityIdentifier = "toolbar.zoomRow"
+        scroll.addSubview(zoomRow)
+
+        let zoomLabel = UILabel()
+        zoomLabel.font = rowFont
+        zoomLabel.adjustsFontForContentSizeCategory = true
+        zoomLabel.textColor = .white
+        zoomLabel.text = zoomLabelText
+        zoomLabel.lineBreakMode = .byTruncatingTail
+        zoomLabel.accessibilityIdentifier = "toolbar.zoomLabel"
+        zoomRow.addSubview(zoomLabel)
+
+        func makeZoomStepButton(symbol: String?, title: String?, label: String, identifier: String, delta: Int) -> UIButton {
+            var config = UIButton.Configuration.plain()
+            if let symbol {
+                config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+                config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
+            }
+            if let title {
+                config.title = title
+                config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 2, bottom: 0, trailing: 2)
+                config.titleLineBreakMode = .byClipping
+                config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { value in
+                    var result = value
+                    result.font = percentFont
+                    return result
+                }
+            }
+            config.baseForegroundColor = .white
+            let button = UIButton(configuration: config)
+            button.backgroundColor = UIColor.white.withAlphaComponent(symbol == nil ? 0.07 : 0.12)
+            button.layer.cornerRadius = 8
+            button.layer.cornerCurve = .continuous
+            button.accessibilityLabel = label
+            button.accessibilityIdentifier = identifier
+            button.addAction(UIAction { [weak self] _ in self?.handleStylePickerZoomTap(delta) }, for: .touchUpInside)
+            return button
+        }
+
+        let currentPercent = "\(Int((ToolbarConfiguration.clampPageZoom(webPageZoom) * 100).rounded()))%"
+        let zoomOutButton = makeZoomStepButton(
+            symbol: "minus",
+            title: nil,
+            label: NSLocalizedString("Zoom out", comment: ""),
+            identifier: "toolbar.zoomOut",
+            delta: -1
+        )
+        let zoomResetButton = makeZoomStepButton(
+            symbol: nil,
+            title: currentPercent,
+            label: NSLocalizedString("Reset text size", comment: ""),
+            identifier: "toolbar.zoomReset",
+            delta: 0
+        )
+        let zoomInButton = makeZoomStepButton(
+            symbol: "plus",
+            title: nil,
+            label: NSLocalizedString("Zoom in", comment: ""),
+            identifier: "toolbar.zoomIn",
+            delta: 1
+        )
+        zoomRow.addSubview(zoomOutButton)
+        zoomRow.addSubview(zoomResetButton)
+        zoomRow.addSubview(zoomInButton)
+
+        if useInlineZoomRow {
+            let controlsX = zoomRow.bounds.width - 6 - inlineControlsWidth
+            zoomLabel.frame = CGRect(x: 10, y: 0, width: max(0, controlsX - 18), height: zoomBlockHeight)
+            let controlY = (zoomBlockHeight - zoomControlHeight) / 2
+            zoomOutButton.frame = CGRect(x: controlsX, y: controlY, width: inlineStepWidth, height: zoomControlHeight)
+            zoomResetButton.frame = CGRect(x: zoomOutButton.frame.maxX + inlineGap, y: controlY, width: inlineResetWidth, height: zoomControlHeight)
+            zoomInButton.frame = CGRect(x: zoomResetButton.frame.maxX + inlineGap, y: controlY, width: inlineStepWidth, height: zoomControlHeight)
+        } else {
+            zoomLabel.frame = CGRect(x: 10, y: 6, width: max(0, zoomRow.bounds.width - 20), height: zoomLabelHeight)
+            let stripX: CGFloat = 6
+            let stripWidth = max(0, zoomRow.bounds.width - stripX * 2)
+            let stripY = 6 + zoomLabelHeight + 6
+            let gap: CGFloat = 4
+            let targetResetWidth = min(max(inlineResetWidth, percentSampleWidth + 14), max(48, stripWidth * 0.44))
+            let stepWidth = max(32, floor((stripWidth - targetResetWidth - gap * 2) / 2))
+            let resetWidth = max(44, stripWidth - stepWidth * 2 - gap * 2)
+            zoomOutButton.frame = CGRect(x: stripX, y: stripY, width: stepWidth, height: zoomControlHeight)
+            zoomResetButton.frame = CGRect(x: zoomOutButton.frame.maxX + gap, y: stripY, width: resetWidth, height: zoomControlHeight)
+            zoomInButton.frame = CGRect(x: zoomResetButton.frame.maxX + gap, y: stripY, width: stepWidth, height: zoomControlHeight)
+        }
+
+        styleZoomOutButton = zoomOutButton
+        styleZoomResetButton = zoomResetButton
+        styleZoomInButton = zoomInButton
+        updateStylePickerZoomControls()
+        y += zoomBlockHeight
+
+        addRule(at: y)
+        y += separatorBlockHeight
+        addActionRow(actions[actions.count - 1])
+
         stylePicker = picker
         styleScroll = scroll
         addSubview(picker)
         animatePresentation(picker, slot: .style, from: CGPoint(x: anchor.midX, y: anchor.midY))
         triggerFeedback()
         if UIAccessibility.isVoiceOverRunning { UIAccessibility.post(notification: .screenChanged, argument: styleRows.first) }
+    }
+
+    private func updateStylePickerZoomControls() {
+        let clamped = ToolbarConfiguration.clampPageZoom(webPageZoom)
+        let percent = "\(Int((clamped * 100).rounded()))%"
+        if let reset = styleZoomResetButton {
+            var config = reset.configuration ?? UIButton.Configuration.plain()
+            config.title = percent
+            reset.configuration = config
+            reset.accessibilityValue = percent
+            reset.isEnabled = abs(clamped - ToolbarConfiguration.defaultPageZoom) >= 0.005
+        }
+        if let zoomOut = styleZoomOutButton {
+            let enabled = clamped > ToolbarConfiguration.minPageZoom + 0.005
+            zoomOut.isEnabled = enabled
+            zoomOut.backgroundColor = UIColor.white.withAlphaComponent(enabled ? 0.12 : 0.05)
+        }
+        if let zoomIn = styleZoomInButton {
+            let enabled = clamped < ToolbarConfiguration.maxPageZoom - 0.005
+            zoomIn.isEnabled = enabled
+            zoomIn.backgroundColor = UIColor.white.withAlphaComponent(enabled ? 0.12 : 0.05)
+        }
+    }
+
+    private func handleStylePickerZoomTap(_ delta: Int) {
+        guard stylePicker != nil,
+              availability?.capturing != true,
+              availability?.pasting != true else { return }
+        let next = delta == 0
+            ? ToolbarConfiguration.defaultPageZoom
+            : ToolbarConfiguration.clampPageZoom(webPageZoom + Double(delta) * ToolbarConfiguration.pageZoomStep)
+        if abs(next - webPageZoom) >= 0.005 {
+            webPageZoom = next
+            updateStylePickerZoomControls()
+        }
+        adjustPageZoom(delta, false)
     }
 
     private func hideStylePicker() {
@@ -2303,6 +2508,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
         styleActions.removeAll()
         styleFingerSelection = nil
         styleFingerOrigin = nil
+        styleZoomOutButton = nil
+        styleZoomResetButton = nil
+        styleZoomInButton = nil
         guard let picker else { return }
         picker.isUserInteractionEnabled = false
         picker.accessibilityElementsHidden = true
@@ -2349,6 +2557,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             guard availability?.capturing != true, availability?.pasting != true else { return }
             triggerFeedback()
             openResponseList()
+        case .exportChat:
+            hideStylePicker()
+            guard availability?.capturing != true, availability?.pasting != true else { return }
+            triggerFeedback()
+            exportChat()
         case .settings:
             hideStylePicker()
             guard availability?.capturing != true, availability?.pasting != true else { return }

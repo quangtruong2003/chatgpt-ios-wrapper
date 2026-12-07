@@ -12,26 +12,41 @@ enum DownloadLibrary {
         let url: URL
         let date: Date?
         let size: Int?
+        let symbolName: String
 
         var id: URL { url }
         var name: String { url.lastPathComponent }
 
-        var symbolName: String {
-            let ext = url.pathExtension.lowercased()
-            if ["ipa", "apk", "zip", "rar", "7z", "tar", "gz", "xz", "dmg", "pkg", "deb"].contains(ext) {
-                return "archivebox"
-            }
-            guard let type = UTType(filenameExtension: ext) else { return "doc" }
-            if type.conforms(to: .image) { return "photo" }
-            if type.conforms(to: .pdf) { return "doc.richtext" }
-            if type.conforms(to: .spreadsheet) || ext == "csv" || ext == "tsv" { return "tablecells" }
-            if type.conforms(to: .audio) { return "waveform" }
-            if type.conforms(to: .movie) || type.conforms(to: .video) { return "film" }
-            if type.conforms(to: .sourceCode) || type.conforms(to: .json) || type.conforms(to: .plainText) {
-                return "doc.text"
-            }
-            return "doc"
+        init(url: URL, date: Date?, size: Int?) {
+            self.url = url
+            self.date = date
+            self.size = size
+            self.symbolName = DownloadLibrary.symbolName(for: url)
         }
+
+        static func == (lhs: Entry, rhs: Entry) -> Bool {
+            lhs.url == rhs.url && lhs.date == rhs.date && lhs.size == rhs.size
+        }
+    }
+
+    private static func symbolName(for url: URL) -> String {
+        let ext = url.pathExtension.lowercased()
+        if ["ipa", "apk", "zip", "rar", "7z", "tar", "gz", "xz", "dmg", "pkg", "deb"].contains(ext) {
+            return "archivebox"
+        }
+        if ext == "md" || ext == "markdown" {
+            return "doc.text"
+        }
+        guard let type = UTType(filenameExtension: ext) else { return "doc" }
+        if type.conforms(to: .image) { return "photo" }
+        if type.conforms(to: .pdf) { return "doc.richtext" }
+        if type.conforms(to: .spreadsheet) || ext == "csv" || ext == "tsv" { return "tablecells" }
+        if type.conforms(to: .audio) { return "waveform" }
+        if type.conforms(to: .movie) || type.conforms(to: .video) { return "film" }
+        if type.conforms(to: .sourceCode) || type.conforms(to: .json) || type.conforms(to: .plainText) {
+            return "doc.text"
+        }
+        return "doc"
     }
 
     static func entries(in folder: URL) throws -> [Entry] {
@@ -76,12 +91,16 @@ enum DownloadLibrary {
         entries.reduce(0) { $0 + Int64(max(0, $1.size ?? 0)) }
     }
 
+    private static func utf8FilesystemByteCount(_ value: String) -> Int {
+        max(value.utf8.count, value.decomposedStringWithCanonicalMapping.utf8.count)
+    }
+
     private static func truncateFilenameComponent(_ value: String, maxCharacters: Int, maxUTF8Bytes: Int) -> String {
         var result = ""
         var chars = 0
         var bytes = 0
         for ch in value {
-            let chBytes = ch.utf8.count
+            let chBytes = utf8FilesystemByteCount(String(ch))
             if chars + 1 > maxCharacters || bytes + chBytes > maxUTF8Bytes { break }
             result.append(ch)
             chars += 1
@@ -90,7 +109,7 @@ enum DownloadLibrary {
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func sanitizedFilename(_ raw: String) -> String {
+    private static func sanitizedPathComponent(_ raw: String, stripMarkdownExtension: Bool = false) -> String {
         let space: UnicodeScalar = " "
         var scalars = String.UnicodeScalarView()
         scalars.reserveCapacity(raw.unicodeScalars.count)
@@ -101,29 +120,91 @@ enum DownloadLibrary {
             .replacingOccurrences(of: "\\", with: "/")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         var name = (normalized as NSString).lastPathComponent
+        if stripMarkdownExtension && name.lowercased().hasSuffix(".md") {
+            name = String(name.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         while let first = name.first, first == "." || first.isWhitespace {
             name.removeFirst()
         }
         name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if name.isEmpty || name == "/" || name == "." || name == ".." {
+            return ""
+        }
+        return name
+    }
+
+    static func sanitizedFilename(_ raw: String) -> String {
+        let name = sanitizedPathComponent(raw)
+        if name.isEmpty {
             return "Download"
         }
         let maxChars = 180
         let maxBytes = 200
-        guard name.count > maxChars || name.utf8.count > maxBytes else { return name }
+        guard name.count > maxChars || utf8FilesystemByteCount(name) > maxBytes else { return name }
         let ext = (name as NSString).pathExtension
-        if !ext.isEmpty, ext.count <= 20, ext.utf8.count <= 32 {
+        let extBytes = utf8FilesystemByteCount(ext)
+        if !ext.isEmpty, ext.count <= 20, extBytes <= 32 {
             let stem = (name as NSString).deletingPathExtension
             let shortened = truncateFilenameComponent(
                 stem,
                 maxCharacters: max(1, maxChars - ext.count - 1),
-                maxUTF8Bytes: max(1, maxBytes - ext.utf8.count - 1)
+                maxUTF8Bytes: max(1, maxBytes - extBytes - 1)
             )
             let resolvedStem = shortened.isEmpty ? "Download" : shortened
             return resolvedStem + "." + ext
         }
         let shortened = truncateFilenameComponent(name, maxCharacters: maxChars, maxUTF8Bytes: maxBytes)
         return shortened.isEmpty ? "Download" : shortened
+    }
+
+    static func sanitizedMarkdownFilename(title: String, fallback: String = "ChatGPT Conversation") -> String {
+        let rawStem = sanitizedPathComponent(title, stripMarkdownExtension: true)
+        let fallbackStem = sanitizedPathComponent(fallback, stripMarkdownExtension: true)
+        let resolvedFallback = fallbackStem.isEmpty ? "ChatGPT Conversation" : fallbackStem
+        let stem = rawStem.isEmpty ? resolvedFallback : rawStem
+        let shortened = truncateFilenameComponent(stem, maxCharacters: 177, maxUTF8Bytes: 197)
+        let finalStem = shortened.isEmpty ? truncateFilenameComponent(resolvedFallback, maxCharacters: 177, maxUTF8Bytes: 197) : shortened
+        return (finalStem.isEmpty ? "ChatGPT Conversation" : finalStem) + ".md"
+    }
+
+    static func uniqueFileURL(in folder: URL, filename: String, fileManager: FileManager = .default) -> URL {
+        let maxBytes = 235
+        let sanitized = sanitizedPathComponent(filename)
+        let safeInput = sanitized.isEmpty ? "Download" : sanitized
+        let nsName = safeInput as NSString
+        let rawExt = nsName.pathExtension
+        let rawStem = rawExt.isEmpty ? safeInput : nsName.deletingPathExtension
+        let ext = utf8FilesystemByteCount(rawExt) <= 32 ? rawExt : ""
+        let stem = ext.isEmpty ? safeInput : (rawStem.isEmpty ? "Download" : rawStem)
+        let extSuffix = ext.isEmpty ? "" : ".\(ext)"
+        let extBytes = utf8FilesystemByteCount(extSuffix)
+
+        let initialName: String
+        if utf8FilesystemByteCount(safeInput) <= maxBytes {
+            initialName = safeInput
+        } else {
+            let budget = max(1, maxBytes - extBytes)
+            let truncated = truncateFilenameComponent(stem, maxCharacters: Int.max, maxUTF8Bytes: budget)
+            initialName = (truncated.isEmpty ? "Download" : truncated) + extSuffix
+        }
+
+        var destination = folder.appendingPathComponent(initialName)
+        var index = 2
+        while fileManager.fileExists(atPath: destination.path) {
+            let suffix = " (\(index))"
+            let suffixBytes = utf8FilesystemByteCount(suffix)
+            let stemBudget = max(1, maxBytes - suffixBytes - extBytes)
+            let truncatedStem: String
+            if utf8FilesystemByteCount(stem) <= stemBudget {
+                truncatedStem = stem
+            } else {
+                let shortened = truncateFilenameComponent(stem, maxCharacters: Int.max, maxUTF8Bytes: stemBudget)
+                truncatedStem = shortened.isEmpty ? "Download" : shortened
+            }
+            destination = folder.appendingPathComponent(truncatedStem + suffix + extSuffix)
+            index += 1
+        }
+        return destination
     }
 
     static func canAttachToChat(_ entry: Entry, maxBytes: Int = 16 * 1024 * 1024,

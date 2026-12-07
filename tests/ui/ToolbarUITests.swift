@@ -69,9 +69,13 @@ final class ToolbarUITests: XCTestCase {
         let dock = app.buttons["toolbar.layout.1"]
         XCTAssertTrue(dock.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["toolbar.action.find"].exists)
+        XCTAssertTrue(app.buttons["toolbar.action.exportChat"].exists)
         XCTAssertTrue(app.buttons["toolbar.action.downloads"].exists)
         XCTAssertTrue(app.buttons["toolbar.action.home"].exists)
         XCTAssertEqual(app.buttons["toolbar.action.home"].label, "New chat")
+        XCTAssertTrue(app.buttons["toolbar.zoomOut"].exists)
+        XCTAssertTrue(app.buttons["toolbar.zoomReset"].exists)
+        XCTAssertTrue(app.buttons["toolbar.zoomIn"].exists)
         dock.tap()
         XCTAssertEqual(toggle.label, "Hide composer")
         let reload = app.buttons["toolbar.reload"]
@@ -225,6 +229,23 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertTrue(archive.waitForExistence(timeout: 5))
         let emptyCleared = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: emptySearch)
         XCTAssertEqual(XCTWaiter.wait(for: [emptyCleared], timeout: 5), .completed)
+
+        let archivesFilter = app.buttons["Archives"]
+        if archivesFilter.exists && archivesFilter.isHittable {
+            archivesFilter.tap()
+        }
+        search.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 15))
+        search.typeText("missing")
+        XCTAssertTrue(emptySearch.waitForExistence(timeout: 5))
+        let showAllFiles = app.buttons["downloads.showAllFiles"]
+        XCTAssertTrue(showAllFiles.waitForExistence(timeout: 5))
+        XCTAssertEqual(showAllFiles.label, "Show all files")
+        showAllFiles.tap()
+        XCTAssertTrue(report.waitForExistence(timeout: 5))
+        XCTAssertTrue(archive.waitForExistence(timeout: 5))
+        let emptyReset = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: emptySearch)
+        XCTAssertEqual(XCTWaiter.wait(for: [emptyReset], timeout: 5), .completed)
     }
 
     func testPreviousSentMessageJumpsImmediatelyThroughNativeToolbar() throws {
@@ -291,6 +312,30 @@ final class ToolbarUITests: XCTestCase {
         let toggle = app.buttons["toolbar.toggle"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
         toggle.press(forDuration: 0.6)
+        let exportChatRow = app.buttons["toolbar.action.exportChat"]
+        XCTAssertTrue(exportChatRow.waitForExistence(timeout: 5))
+        XCTAssertEqual(exportChatRow.label, "Export chat")
+        let quickZoomOut = app.buttons["toolbar.zoomOut"]
+        let quickZoomReset = app.buttons["toolbar.zoomReset"]
+        let quickZoomIn = app.buttons["toolbar.zoomIn"]
+        XCTAssertTrue(quickZoomOut.waitForExistence(timeout: 5))
+        XCTAssertTrue(quickZoomReset.exists)
+        XCTAssertTrue(quickZoomIn.exists)
+        XCTAssertTrue(quickZoomIn.isHittable)
+        quickZoomIn.tap()
+        let quickZoomedIn = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "105%"), object: quickZoomReset)
+        XCTAssertEqual(XCTWaiter.wait(for: [quickZoomedIn], timeout: 5), .completed)
+        XCTAssertTrue(quickZoomReset.isEnabled)
+        quickZoomOut.tap()
+        let quickZoomedOut = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "100%"), object: quickZoomReset)
+        XCTAssertEqual(XCTWaiter.wait(for: [quickZoomedOut], timeout: 5), .completed)
+        quickZoomIn.tap()
+        let quickZoomedAgain = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "105%"), object: quickZoomReset)
+        XCTAssertEqual(XCTWaiter.wait(for: [quickZoomedAgain], timeout: 5), .completed)
+        quickZoomReset.tap()
+        let quickZoomRestored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "100%"), object: quickZoomReset)
+        XCTAssertEqual(XCTWaiter.wait(for: [quickZoomRestored], timeout: 5), .completed)
+
         let settingsRow = app.buttons["toolbar.action.settings"]
         XCTAssertTrue(settingsRow.waitForExistence(timeout: 5))
         settingsRow.tap()

@@ -248,6 +248,8 @@ final class ResponseListController: UITableViewController, UISearchResultsUpdati
     private var toastAnimator: UIViewPropertyAnimator?
     private var toastGeneration: UInt64 = 0
     private var jumpToCurrentItem: UIBarButtonItem?
+    private var savedRightBarButtonItem: UIBarButtonItem?
+    private var insertingSpinnerItem: UIBarButtonItem?
 
     init(entries: [ResponseListEntry], activeIndex: Int? = nil,
          choose: @escaping (Int) -> Void, copy: ((Int, @escaping (Bool, String) -> Void) -> Void)? = nil,
@@ -382,6 +384,24 @@ final class ResponseListController: UITableViewController, UISearchResultsUpdati
         tableView.allowsSelection = enabled
         for cell in tableView.visibleCells {
             (cell as? SentMessageCell)?.setActionsEnabled(enabled)
+        }
+        if isInserting {
+            if insertingSpinnerItem == nil {
+                savedRightBarButtonItem = navigationItem.rightBarButtonItem
+                let spinner = UIActivityIndicatorView(style: .medium)
+                spinner.hidesWhenStopped = false
+                spinner.startAnimating()
+                let item = UIBarButtonItem(customView: spinner)
+                insertingSpinnerItem = item
+                navigationItem.rightBarButtonItem = item
+            }
+        } else if let spinnerItem = insertingSpinnerItem {
+            (spinnerItem.customView as? UIActivityIndicatorView)?.stopAnimating()
+            if navigationItem.rightBarButtonItem === spinnerItem {
+                navigationItem.rightBarButtonItem = savedRightBarButtonItem
+            }
+            savedRightBarButtonItem = nil
+            insertingSpinnerItem = nil
         }
     }
 
