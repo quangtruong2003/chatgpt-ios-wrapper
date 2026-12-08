@@ -169,17 +169,19 @@ enum ExternalLinkPolicy {
     }
 
     static func safeExternalAppURL(_ url: URL) -> URL? {
-        guard let scheme = url.scheme?.lowercased(),
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased(),
               allowedAppSchemes.contains(scheme),
+              components.user == nil, components.password == nil,
               url.user == nil, url.password == nil else { return nil }
         let raw = url.absoluteString
         guard raw.utf8.count <= 4_096,
               raw.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
               raw.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
-        let path = url.path.trimmingCharacters(in: .whitespacesAndNewlines)
-        let query = url.query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let path = components.path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = components.query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let host = (scheme == "facetime" || scheme == "facetime-audio")
-            ? (url.host?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+            ? (components.host?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
             : ""
         guard !path.isEmpty || !query.isEmpty || !host.isEmpty else { return nil }
         return url

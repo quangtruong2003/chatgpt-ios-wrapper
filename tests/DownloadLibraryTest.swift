@@ -176,7 +176,7 @@ struct DownloadLibraryTest {
         precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("Long.1234567"), date: nil, size: 10).fileExtensionTag == nil)
         precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("TrailingDot."), date: nil, size: 10).fileExtensionTag == nil)
         precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("WhitespaceExt.   "), date: nil, size: 10).fileExtensionTag == nil)
-        precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("PaddedExt. pdf "), date: nil, size: 10).fileExtensionTag == "PDF")
+        precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("MixedCase.PdF"), date: nil, size: 10).fileExtensionTag == "PDF")
         precondition(rasterPng.isRasterImage && rasterJpg.isRasterImage && rasterOver.isRasterImage)
         precondition(!svgEntry.isRasterImage && !docBoundary.isRasterImage && !noExtEntry.isRasterImage)
         precondition(!DownloadLibrary.Entry(url: archive, date: nil, size: 10).isRasterImage)

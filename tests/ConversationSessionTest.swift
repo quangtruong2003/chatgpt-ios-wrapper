@@ -115,8 +115,10 @@ struct ConversationSessionTest {
         precondition(ExternalLinkPolicy.validatedExternalWebURL(overlongWeb) == nil)
 
         precondition(ExternalLinkPolicy.safeExternalAppURL(URL(string: "mailto:user@example.com")!) != nil)
+        precondition(ExternalLinkPolicy.safeExternalAppURL(URL(string: "mailto:?subject=Report")!) != nil)
         precondition(ExternalLinkPolicy.safeExternalAppURL(URL(string: "tel:+1-555-123-4567")!) != nil)
         precondition(ExternalLinkPolicy.safeExternalAppURL(URL(string: "sms:+15551234567")!) != nil)
+        precondition(ExternalLinkPolicy.safeExternalAppURL(URL(string: "facetime:user@example.com")!) != nil)
         precondition(ExternalLinkPolicy.safeExternalAppURL(URL(string: "facetime://apple.com")!) != nil)
         precondition(ExternalLinkPolicy.safeExternalAppURL(URL(string: "facetime-audio://apple.com")!) != nil)
         precondition(ExternalLinkPolicy.safeExternalAppURL(URL(string: "facetime://user@apple.com")!) == nil)
@@ -185,7 +187,7 @@ struct ConversationSessionTest {
         precondition(ExternalLinkPolicy.parsedExternalBridgeURL(from: "https://example.com/a\rb") == nil)
         precondition(ExternalLinkPolicy.parsedExternalBridgeURL(from: "https://example.com/a\0b") == nil)
         precondition(ExternalLinkPolicy.parsedExternalBridgeURL(from: "https://example.com/" + String(repeating: "a", count: 16_400)) == nil)
-        precondition(ExternalLinkPolicy.parsedExternalBridgeURL(from: "https://example.com/" + String(repeating: " ", count: 6_000)) == nil)
+        precondition(ExternalLinkPolicy.parsedExternalBridgeURL(from: "https://example.com/" + String(repeating: " ", count: 6_000) + "end") == nil)
 
         // ExternalLinkPolicy: directDownloadURL
         precondition(ExternalLinkPolicy.directDownloadURL(URL(string: "https://example.com/report.pdf")!))
