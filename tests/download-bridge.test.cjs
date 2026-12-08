@@ -1729,7 +1729,15 @@ checkComposerViewportCoalescing();
               const m = s.match(attrRe);
               if (!m) return false;
               const attrName = m[1].replace(/\\:/g, ':');
-              if (m[2] !== undefined ? attrs[attrName] !== m[2] : !Object.prototype.hasOwnProperty.call(attrs, attrName)) return false;
+              if (attrName.startsWith('*|')) {
+                const local = attrName.slice(2);
+                const matchKey = Object.keys(attrs).find(k => k === local || k.endsWith(':' + local));
+                const nsVal = local === 'href' && typeof node.getAttributeNS === 'function'
+                  ? node.getAttributeNS('http://www.w3.org/1999/xlink', 'href')
+                  : null;
+                const val = matchKey !== undefined ? attrs[matchKey] : nsVal;
+                if (m[2] !== undefined ? val !== m[2] : val == null) return false;
+              } else if (m[2] !== undefined ? attrs[attrName] !== m[2] : !Object.prototype.hasOwnProperty.call(attrs, attrName)) return false;
               s = s.slice(m[0].length);
             }
             return true;
@@ -1810,13 +1818,13 @@ checkComposerViewportCoalescing();
     assert.equal(messages.at(-1).url, 'https://example.com/xlink-svg');
 
     const svgNsXlink = makeDomNode('a', {
-      attrs: { 'xlink:href': 'https://example.com/xlink-ns' },
+      attrs: {},
       href: { baseVal: '', toString: () => '[object SVGAnimatedString]' },
       parent: main
     });
     svgNsXlink.getAttribute = () => null;
     svgNsXlink.getAttributeNS = (ns, name) => ns === 'http://www.w3.org/1999/xlink' && name === 'href' ? 'https://example.com/xlink-ns' : null;
-    assert.equal(click(svgNsXlink).defaultPrevented, true, 'SVGAElement resolves namespaced xlink:href');
+    assert.equal(click(svgNsXlink).defaultPrevented, true, 'SVGAElement resolves namespaced xlink:href via *|href');
     assert.equal(messages.at(-1).url, 'https://example.com/xlink-ns');
 
     // 3) Placeholder href fallback & 3-step resolveLinkTarget precedence.

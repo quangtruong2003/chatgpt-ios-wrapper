@@ -463,7 +463,7 @@ enum WebScripts {
         }
         return String(val).trim();
       };
-      const anchorSelector = 'a[href],a[xlink\\:href]';
+      const anchorSelector = 'a[href],a[*|href],a[xlink\\:href]';
       const linkControlSelector = '[role="link"],button[data-href],button[data-url],button[data-link],button[data-external-url],[role="button"][data-href],[role="button"][data-url],[role="button"][data-link],[role="button"][data-external-url]';
       const excludedLinkContainers = 'form,[data-testid="composer"],header,nav,[contenteditable="true"]';
       const resolveUniqueWrappedAnchor = container => {
@@ -515,7 +515,7 @@ enum WebScripts {
           try {
             for (const item of event.composedPath()) {
               if (!item || item === primaryNode || (item.nodeType !== 1 && item.nodeType != null) || typeof item.closest !== 'function') continue;
-              if (item.matches?.('a[href],a[xlink\\:href],[role="link"],button,[role="button"]')) {
+              if (item.matches?.(anchorSelector + ',[role="link"],button,[role="button"]')) {
                 if (item.hasAttribute?.('download')) return '';
                 const found = resolveLinkTarget(item);
                 if (found) return found;

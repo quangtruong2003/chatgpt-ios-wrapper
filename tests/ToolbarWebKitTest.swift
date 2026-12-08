@@ -811,6 +811,14 @@ struct ToolbarWebKitTest {
                         return ev;
                     };
 
+                    // Refresh user gesture independently of R1 timing before programmatic <a>.click() checks.
+                    const gestureBtn = document.createElement('button');
+                    gestureBtn.type = 'button';
+                    gestureBtn.textContent = 'Gesture';
+                    main.append(gestureBtn);
+                    cleanupNodes.push(gestureBtn);
+                    fireClick(gestureBtn);
+
                     // 1) Uppercase/named target <a>.click(), connected CSS-hidden <a>.click(), and connected [download] without target="_blank".
                     const upperBlank = document.createElement('a');
                     upperBlank.href = 'https://example.com/r2-upper-blank';
@@ -968,6 +976,14 @@ struct ToolbarWebKitTest {
                     extRole.textContent = 'External URL';
                     chatRoot.append(extRole);
 
+                    const svgNS = 'http://www.w3.org/2000/svg';
+                    const chatXlinkSvg = document.createElementNS(svgNS, 'svg');
+                    const chatXlinkA = document.createElementNS(svgNS, 'a');
+                    chatXlinkA.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', 'https://example.com/r2-xlink-svg');
+                    chatXlinkA.setAttribute('aria-label', 'XLink Diagram');
+                    chatXlinkSvg.append(chatXlinkA);
+                    chatRoot.append(chatXlinkSvg);
+
                     addAnchor(chatRoot, 'mailto:help@example.com', 'Mail Help');
                     addAnchor(chatRoot, 'https://cdn.example.com/r2-spec.pdf', 'Spec PDF');
                     addAnchor(chatRoot, 'https://example.com/r2-export', 'Export Data', {download: ''});
@@ -995,13 +1011,14 @@ struct ToolbarWebKitTest {
 
                     const linksPayload = window.__chatWrapper.chatLinks();
                     if (!linksPayload || !Array.isArray(linksPayload.items)) return 'FAIL:chatLinks-payload';
-                    if (linksPayload.items.length !== 8) return 'FAIL:chatLinks-count:' + linksPayload.items.length;
+                    if (linksPayload.items.length !== 9) return 'FAIL:chatLinks-count:' + linksPayload.items.length;
 
                     const expected = [
                         {url: 'https://www.example.com/r2-guide', title: 'R2 Official Guide', host: 'example.com', isDownload: false, isAppScheme: false},
                         {url: 'https://example.com/cite', title: 'Citation Source', host: 'example.com', isDownload: false, isAppScheme: false},
                         {url: 'https://example.com/r2-data-link', title: 'Data Link', host: 'example.com', isDownload: false, isAppScheme: false},
                         {url: 'https://example.com/r2-data-external-url', title: 'External URL', host: 'example.com', isDownload: false, isAppScheme: false},
+                        {url: 'https://example.com/r2-xlink-svg', title: 'XLink Diagram', host: 'example.com', isDownload: false, isAppScheme: false},
                         {url: 'mailto:help@example.com', title: 'Mail Help', host: 'mailto:help@example.com', isDownload: false, isAppScheme: true},
                         {url: 'https://cdn.example.com/r2-spec.pdf', title: 'Spec PDF', host: 'cdn.example.com', isDownload: true, isAppScheme: false},
                         {url: 'https://example.com/r2-export', title: 'Export Data', host: 'example.com', isDownload: true, isAppScheme: false},
