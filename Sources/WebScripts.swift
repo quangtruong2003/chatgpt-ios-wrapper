@@ -10,6 +10,12 @@ enum WebScripts {
       const marker = 'data-native-composer-hidden';
       const selector = '#prompt-textarea,textarea[name="prompt"],[data-testid="composer"] [contenteditable="true"],[data-testid="composer"] textarea';
       const fallback = 'form .ProseMirror[contenteditable="true"],form [contenteditable="true"][role="textbox"]';
+      const relevantQuery = selector + ',' + fallback + ',[' + marker + ']';
+      const hasElementNode = list => {
+        if (!list) return false;
+        for (const n of list) if (n?.nodeType === 1) return true;
+        return false;
+      };
       const sync = () => {
         scheduled = false;
         const root = document.documentElement;
@@ -39,18 +45,17 @@ enum WebScripts {
       // Streaming assistant text can mutate the transcript many times per
       // second. Only composer-related changes can require a rescan.
       const relevant = records => {
-        const query = selector + ',' + fallback + ',[' + marker + ']';
         const matches = n => n?.nodeType === 1 &&
-          (n.matches(query) || !!n.querySelector(query));
+          (n.matches(relevantQuery) || !!n.querySelector(relevantQuery));
         for (const r of records) {
           const target = r.target;
           // Plain text changes cannot create or remove a composer.
           if (r.type === 'childList' &&
-              !Array.prototype.some.call(r.addedNodes, n => n.nodeType === 1) &&
-              !Array.prototype.some.call(r.removedNodes, n => n.nodeType === 1)) continue;
+              !hasElementNode(r.addedNodes) &&
+              !hasElementNode(r.removedNodes)) continue;
           if (target?.closest?.('[data-message-author-role],[data-testid^="conversation-turn-"],[data-message-role],[data-message-author],[data-turn],[data-turn-key],[data-content-search-turn-key],[data-content-search-unit-key],[data-chatgpt-search-unit-key],[data-conversation-transcript]') && !target.closest?.('['+marker+']')) continue;
           if (r.type === 'attributes') {
-            if (target?.matches?.(query) || target?.closest?.('form,[data-testid="composer"]') || matches(target)) return true;
+            if (target?.matches?.(relevantQuery) || target?.closest?.('form,[data-testid="composer"]') || matches(target)) return true;
             continue;
           }
           if (target?.closest?.('form,[data-testid="composer"],['+marker+']')) return true;
@@ -184,6 +189,11 @@ enum WebScripts {
         if (frame) { cancelAnimationFrame(frame); frame = 0; }
         if (viewportTimer === null) viewportTimer = setTimeout(settled,viewportSettleMs);
       };
+      const hasElementNode = list => {
+        if (!list) return false;
+        for (const n of list) if (n?.nodeType === 1) return true;
+        return false;
+      };
       const matches = n => n?.nodeType === 1 && (n.matches(query) || !!n.querySelector(query));
       const relevant = records => {
         if (owner && (!owner.isConnected || !editorNode?.isConnected)) return true;
@@ -192,8 +202,8 @@ enum WebScripts {
           // ResizeObserver already handles changes in the composer's size.
           // Do not rescan the DOM for text-only typing or streaming updates.
           if (r.type === 'childList' &&
-              !Array.prototype.some.call(r.addedNodes, n => n.nodeType === 1) &&
-              !Array.prototype.some.call(r.removedNodes, n => n.nodeType === 1)) continue;
+              !hasElementNode(r.addedNodes) &&
+              !hasElementNode(r.removedNodes)) continue;
           if (t.closest?.(transcriptSelector)) continue;
           if (owner && owner.contains(t)) {
             // Text editing, formatting, send-button state and attachment chips
@@ -270,11 +280,21 @@ enum WebScripts {
 
       // Keep functional composer buttons from focusing the text editor on iOS.
       // Preserve normal click dispatch, native file pickers, and deliberate text editing.
-      const promptSelector = '#prompt-textarea,textarea[name="prompt"],[contenteditable="true"][role="textbox"]';
+      const focusInputSelector = '#prompt-textarea,input,textarea,select,[contenteditable="true"]';
       const actionSelector = 'button,[role="button"],[role="menuitem"],[role="tab"],a[href]';
       const interactiveSelector = actionSelector + ',input,textarea,[contenteditable="true"],select,[role="checkbox"],[role="switch"]';
       const targetElement = event => {
-        const node = event.target;
+        if (typeof event?.composedPath === 'function') {
+          try {
+            const path = event.composedPath();
+            if (Array.isArray(path)) {
+              for (const item of path) {
+                if (item && (item.nodeType === 1 || item.nodeType == null) && typeof item.closest === 'function') return item;
+              }
+            }
+          } catch (_) {}
+        }
+        const node = event?.target;
         return node && typeof node.closest === 'function' ? node : node?.parentElement;
       };
       const composerPromptSelector = '#prompt-textarea,textarea[name="prompt"],[data-testid="composer"] [contenteditable="true"],[data-testid="composer"] textarea';
@@ -294,7 +314,7 @@ enum WebScripts {
         if (!event.isTrusted) return;
         const node = targetElement(event);
         if (!node) return;
-        if (node.closest(promptSelector) || node.closest('input,textarea,select,[contenteditable="true"]')) {
+        if (node.closest(focusInputSelector)) {
           clearFocusGuard();
           return;
         }
@@ -343,12 +363,24 @@ enum WebScripts {
       // Some web UI buttons open a download via window.open after a click instead of
       // creating a conventional link. Forward explicit HTTP(S) file URLs only.
       const isDirectFile = url => {
-        if (!['https:', 'http:'].includes(url.protocol)) return false;
+        if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return false;
         const host = url.hostname.toLowerCase(), path = url.pathname.toLowerCase();
         if (host === 'github.com') return path.includes('/releases/download/') || path.includes('/releases/latest/download/');
         if (['release-assets.githubusercontent.com','objects.githubusercontent.com','codeload.github.com'].includes(host)) return true;
         if (host === 'chatgpt.com' && ((path.startsWith('/backend-api/files/') && path.endsWith('/download')) || path === '/backend-api/estuary/content')) return true;
-        return /\.(ipa|apk|zip|rar|7z|tar|gz|xz|dmg|exe|msi|pdf|docx|xlsx|pptx|csv|epub|mobileconfig|deb|pkg)$/i.test(path);
+        if (/\.(ipa|apk|zip|rar|7z|tar|gz|xz|dmg|exe|msi|pdf|docx|xlsx|pptx|csv|epub|mobileconfig|deb|pkg)$/i.test(path)) return true;
+        try {
+          if (url.searchParams && typeof url.searchParams[Symbol.iterator] === 'function') {
+            for (const [key, value] of url.searchParams) {
+              const k = String(key).toLowerCase();
+              if ((k === 'rscd' || k === 'response-content-disposition') &&
+                  String(value).trim().toLowerCase().startsWith('attachment')) {
+                return true;
+              }
+            }
+          }
+        } catch (_) {}
+        return false;
       };
       const isOAuthProvider = url => {
         if (url.protocol !== 'https:' || url.username || url.password) return false;
@@ -362,20 +394,137 @@ enum WebScripts {
           return path.startsWith('/o/oauth2') || path.startsWith('/signin/oauth') || path.startsWith('/v3/signin') || path.startsWith('/accountchooser') || onAuthPage;
         return false;
       };
+      const isInternalChatGPT = url => {
+        if (url.protocol !== 'https:' || url.username || url.password) return false;
+        const host = url.hostname.toLowerCase();
+        return host === 'chatgpt.com' || host.endsWith('.chatgpt.com') ||
+               host === 'openai.com' || host.endsWith('.openai.com');
+      };
       const isExternalWeb = url => {
         if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return false;
         if (isOAuthProvider(url)) return false;
-        const host = url.hostname.toLowerCase();
-        return !(url.protocol === 'https:' && (host === 'chatgpt.com' || host.endsWith('.chatgpt.com') ||
-                 host === 'openai.com' || host.endsWith('.openai.com')));
+        return !isInternalChatGPT(url);
+      };
+      const isExternalAppScheme = url => {
+        if (!['mailto:', 'tel:', 'sms:', 'facetime:', 'facetime-audio:'].includes(url.protocol)) return false;
+        if (url.username || url.password) return false;
+        if ((url.pathname || '').trim().length > 0 || (url.search || '').length > 1) return true;
+        return (url.protocol === 'facetime:' || url.protocol === 'facetime-audio:') && (url.host || '').trim().length > 0;
       };
       const routeURL = url => {
         if (url.username || url.password) return false;
         if (isDirectFile(url)) return postNative({type:'download', url:url.href});
-        if (isExternalWeb(url)) return postNative({type:'openURL', url:url.href});
+        if (isExternalWeb(url) || isExternalAppScheme(url)) return postNative({type:'openURL', url:url.href});
         return false;
       };
       let lastFileGesture = -Infinity;
+      const hasUserGesture = () =>
+        !!(navigator.userActivation?.isActive || performance.now() - lastFileGesture < 1500);
+      const markFileGesture = event => {
+        if (!event?.isTrusted) return;
+        if (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return;
+        lastFileGesture = performance.now();
+      };
+      addEventListener('pointerup', markFileGesture, {capture:true, passive:true});
+      addEventListener('touchend', markFileGesture, {capture:true, passive:true});
+      addEventListener('keydown', markFileGesture, {capture:true, passive:true});
+      const isPlaceholderHref = raw => {
+        const s = String(raw || '').trim().toLowerCase();
+        return !s || s === '#' || s.startsWith('javascript:');
+      };
+      const readDataHref = el =>
+        el.getAttribute?.('data-href') || el.getAttribute?.('data-url') ||
+        el.getAttribute?.('data-link') || el.getAttribute?.('data-external-url') || '';
+      const readHref = el => {
+        if (!el) return '';
+        let rawAttr = null;
+        try {
+          if (typeof el.getAttribute === 'function') {
+            rawAttr = el.getAttribute('href');
+            if (rawAttr == null || !String(rawAttr).trim()) {
+              const xHref = el.getAttribute('xlink:href');
+              if (xHref != null && String(xHref).trim()) rawAttr = xHref;
+            }
+          }
+          if ((rawAttr == null || !String(rawAttr).trim()) && typeof el.getAttributeNS === 'function') {
+            const nsHref = el.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
+            if (nsHref != null && String(nsHref).trim()) rawAttr = nsHref;
+          }
+        } catch (_) {}
+        if (rawAttr != null && isPlaceholderHref(rawAttr)) {
+          return String(readDataHref(el)).trim();
+        }
+        let val = '';
+        if (typeof el.href === 'string') val = el.href;
+        else if (el.href && typeof el.href.baseVal === 'string') val = el.href.baseVal || rawAttr || '';
+        else if (rawAttr != null) val = rawAttr;
+        if (isPlaceholderHref(val)) {
+          return String(readDataHref(el)).trim();
+        }
+        return String(val).trim();
+      };
+      const anchorSelector = 'a[href],a[xlink\\:href]';
+      const linkControlSelector = '[role="link"],button[data-href],button[data-url],button[data-link],button[data-external-url],[role="button"][data-href],[role="button"][data-url],[role="button"][data-link],[role="button"][data-external-url]';
+      const excludedLinkContainers = 'form,[data-testid="composer"],header,nav,[contenteditable="true"]';
+      const resolveUniqueWrappedAnchor = container => {
+        if (typeof container?.querySelectorAll !== 'function') return '';
+        const inner = container.querySelectorAll(anchorSelector);
+        let uniqueHref = null;
+        for (const a of inner) {
+          if (a.hasAttribute?.('download')) return '';
+          const raw = readHref(a);
+          if (!raw) continue;
+          let href = '';
+          try { href = new URL(raw, location.href).href; } catch (_) { return ''; }
+          if (uniqueHref === null) uniqueHref = href;
+          else if (uniqueHref !== href) return '';
+        }
+        return uniqueHref || '';
+      };
+      const resolveLinkTarget = node => {
+        if (!node || typeof node.closest !== 'function') return '';
+        const anchor = node.closest(anchorSelector);
+        if (anchor) {
+          if (anchor.hasAttribute?.('download')) return '';
+          const href = readHref(anchor);
+          if (href) return href;
+        }
+        const linkControl = node.closest(linkControlSelector);
+        if (linkControl && !linkControl.disabled && linkControl.getAttribute?.('aria-disabled') !== 'true') {
+          if (linkControl.hasAttribute?.('download')) return '';
+          const directHref = readHref(linkControl);
+          if (directHref) return directHref;
+          if (!linkControl.closest?.(excludedLinkContainers)) {
+            const wrappedHref = resolveUniqueWrappedAnchor(linkControl);
+            if (wrappedHref) return wrappedHref;
+          }
+        }
+        const btn = node.closest('button,[role="button"]');
+        if (btn && !btn.disabled && btn.getAttribute?.('aria-disabled') !== 'true' &&
+            !btn.closest?.(excludedLinkContainers)) {
+          const wrappedHref = resolveUniqueWrappedAnchor(btn);
+          if (wrappedHref) return wrappedHref;
+        }
+        return '';
+      };
+      const resolveEventLinkTarget = (event, primaryNode) => {
+        const direct = resolveLinkTarget(primaryNode);
+        if (direct) return direct;
+        if (primaryNode?.closest?.(anchorSelector)?.hasAttribute?.('download')) return '';
+        if (typeof event?.composedPath === 'function') {
+          try {
+            for (const item of event.composedPath()) {
+              if (!item || item === primaryNode || (item.nodeType !== 1 && item.nodeType != null) || typeof item.closest !== 'function') continue;
+              if (item.matches?.('a[href],a[xlink\\:href],[role="link"],button,[role="button"]')) {
+                if (item.hasAttribute?.('download')) return '';
+                const found = resolveLinkTarget(item);
+                if (found) return found;
+              }
+            }
+          } catch (_) {}
+        }
+        return '';
+      };
       let imageSequence = 0;
       let imagePending = false;
       let activeImagePreview = null;
@@ -427,7 +576,7 @@ enum WebScripts {
         }
         if (!image || !image.complete || image.naturalWidth < 96 || image.naturalHeight < 96) return null;
         if (!image.closest('[data-message-author-role],[data-testid^="conversation-turn-"],main,[role="main"]')) return null;
-        if (image.closest('header,nav,aside,form,[role="dialog"],[contenteditable="true"],a[href]')) return null;
+        if (image.closest('header,nav,aside,form,[role="dialog"],[contenteditable="true"],' + anchorSelector)) return null;
         const rect = image.getBoundingClientRect();
         if (rect.width < 72 || rect.height < 72) return null;
         try {
@@ -503,10 +652,10 @@ enum WebScripts {
         lastFileGesture = performance.now();
         const node = targetElement(e);
         if (!node || e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (e.button != null && e.button !== 0)) return;
-        const anchor = node.closest('a[href]');
-        if (anchor && !anchor.hasAttribute('download')) {
+        const rawHref = resolveEventLinkTarget(e, node);
+        if (rawHref) {
           try {
-            if (routeURL(new URL(anchor.href, location.href))) {
+            if (routeURL(new URL(rawHref, location.href))) {
               e.preventDefault();
               e.stopImmediatePropagation();
               return;
@@ -530,13 +679,93 @@ enum WebScripts {
           }
         }
       }, {capture:true, passive:false});
+      const isHiddenAnchor = el => {
+        if (!el) return false;
+        if (el.closest?.('[hidden],[inert],[aria-hidden="true"]')) return true;
+        if (el.style?.display === 'none' || el.style?.visibility === 'hidden') return true;
+        if (typeof getComputedStyle === 'function') {
+          const st = getComputedStyle(el);
+          if (st?.display === 'none' || st?.visibility === 'hidden') return true;
+        }
+        return typeof el.getClientRects === 'function' && el.getClientRects().length === 0;
+      };
+      try {
+        if (typeof HTMLAnchorElement === 'function' && typeof HTMLAnchorElement.prototype?.click === 'function') {
+          const nativeAnchorClick = HTMLAnchorElement.prototype.click;
+          HTMLAnchorElement.prototype.click = function(...args) {
+            try {
+              if (hasUserGesture()) {
+                const targetAttr = String(this.target || this.getAttribute?.('target') || '').trim().toLowerCase();
+                const opensNewWindow = !!targetAttr && !['_self', '_parent', '_top'].includes(targetAttr);
+                if (!this.isConnected || opensNewWindow || !navigator.userActivation?.isActive ||
+                    isHiddenAnchor(this) || this.hasAttribute?.('download')) {
+                  const raw = readHref(this);
+                  if (raw) {
+                    const url = new URL(raw, location.href);
+                    if (this.hasAttribute?.('download')) {
+                      if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) {
+                        if (postNative({type:'download', url:url.href, explicit:true})) return;
+                      }
+                    } else if (routeURL(url)) {
+                      return;
+                    }
+                  }
+                }
+              }
+            } catch (_) {}
+            return nativeAnchorClick.apply(this, args);
+          };
+        }
+      } catch (_) {}
+      const createDeferredPopup = () => {
+        const createdAt = performance.now();
+        let closed = false;
+        let currentHref = 'about:blank';
+        const navigate = value => {
+          if (closed || performance.now() - createdAt >= 5000) return;
+          if (value == null) return;
+          const raw = String(value).trim();
+          if (!raw || raw.toLowerCase() === 'about:blank') return;
+          try {
+            const resolved = new URL(raw, location.href);
+            if (resolved.username || resolved.password) return;
+            if (routeURL(resolved)) {
+              currentHref = resolved.href;
+              return;
+            }
+            if (isInternalChatGPT(resolved) || isOAuthProvider(resolved)) {
+              currentHref = resolved.href;
+              if (typeof location.assign === 'function') location.assign(resolved.href);
+              else location.href = resolved.href;
+            }
+          } catch (_) {}
+        };
+        const loc = {
+          get href() { return currentHref; },
+          set href(v) { navigate(v); },
+          assign(v) { navigate(v); },
+          replace(v) { navigate(v); },
+          toString() { return currentHref; }
+        };
+        return {
+          opener: null,
+          get closed() { return closed; },
+          set closed(_) {},
+          focus() {},
+          blur() {},
+          close() { closed = true; },
+          get location() { return loc; },
+          set location(v) { navigate(v); }
+        };
+      };
       try {
         const originalOpen = window.open;
         window.open = function(url, ...args) {
           try {
-            if ((typeof url === 'string' || url instanceof URL) &&
-                (navigator.userActivation?.isActive || performance.now() - lastFileGesture < 1500)) {
-              if (routeURL(new URL(url, location.href))) return null;
+            if (hasUserGesture()) {
+              const isBlank = url == null || !String(url).trim() || String(url).trim().toLowerCase() === 'about:blank';
+              if (isBlank) return createDeferredPopup();
+              if ((typeof url === 'string' || url instanceof URL) && routeURL(new URL(url, location.href))) return null;
             }
           } catch (_) {}
           return originalOpen.apply(this, [url, ...args]);
@@ -740,14 +969,15 @@ enum WebScripts {
           if (pendingScrollRestore?.path !== location.pathname) pendingScrollRestore = null;
         }
         lastScrollAt = performance.now();
+        const isElement = t && (t.nodeType === 1 || (t.nodeType == null && typeof Element === 'function' && t instanceof Element));
         if (!persistScroll) {
           // Only remember the target; never measure or mutate it while panning.
-          if (t instanceof Element) pageScrollTarget = t;
+          if (isElement) pageScrollTarget = t;
           return;
         }
         if (t !== lastScrollTarget) {
           lastScrollTarget = t;
-          if (t instanceof Element && t.closest('main,[role=main]') &&
+          if (isElement && t.closest('main,[role=main]') &&
               !t.closest('[hidden],[inert],[aria-hidden="true"],[role="dialog"],[role="menu"],textarea,[contenteditable="true"]')) scroller = t;
         }
         if (scrollSaveTimer === null) scrollSaveTimer = setTimeout(saveScrollWhenIdle,500);
@@ -1079,7 +1309,13 @@ enum WebScripts {
       const wrapperSelector = '[data-testid="conversation-turn"],[data-testid^="conversation-turn-"],[data-turn-id]';
       const sentBodySelector = '[data-user-message-bubble],[data-markdown-text-style="user-message"],[data-message-content],.whitespace-pre-wrap';
       const assistantBodySelector = '[data-assistant-markdown],[data-markdown-text-style="assistant-message"],.markdown,[data-message-content]';
-      const messageChrome = '[hidden],[inert],[aria-hidden="true"],.sr-only,.visually-hidden,[data-message-attribution],h1[data-conversation-role],h2[data-conversation-role],h3[data-conversation-role],h4[data-conversation-role],h5[data-conversation-role],h6[data-conversation-role],button,[role="button"],[role="status"],[role="toolbar"],[data-testid*="duration"],[data-testid*="status"],[data-testid*="action"],[data-testid*="processing"],script,style,svg';
+      const messageChromeAttrs = '[hidden],[inert],[aria-hidden="true"],.sr-only,.visually-hidden,[data-message-attribution],h1[data-conversation-role],h2[data-conversation-role],h3[data-conversation-role],h4[data-conversation-role],h5[data-conversation-role],h6[data-conversation-role],[role="button"],[role="status"],[role="toolbar"],[data-testid*="duration"],[data-testid*="status"],[data-testid*="action"],[data-testid*="processing"]';
+      const messageChrome = messageChromeAttrs + ',button,script,style,svg';
+      const chromeSkipTags = new Set(['SCRIPT', 'STYLE', 'SVG', 'BUTTON']);
+      const attachmentMediaTags = new Set(['IMG', 'VIDEO', 'AUDIO']);
+      const attachmentAttrSelector = '[data-attachment-id],[data-file-id],[data-testid*="attachment"],[data-testid*="file-preview"]';
+      const blockTags = new Set(['DIV','P','LI','PRE','BLOCKQUOTE','H1','H2','H3','H4','H5','H6','TR','SECTION','ARTICLE','HR','UL','OL']);
+      const inlineSpaceTags = new Set(['DIV','P','LI','BR','PRE','BLOCKQUOTE','TD','TH']);
       const isVisibleMessage = node => node.isConnected !== false &&
         !node.closest('[hidden],[inert],[aria-hidden="true"]') &&
         node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
@@ -1222,8 +1458,12 @@ enum WebScripts {
         }
         return str.slice(0, end);
       };
-      const isCodeBlockHeader = el => el && el.nodeType === 1 && !el.matches?.('code') &&
-        !el.querySelector?.('code') && !!el.querySelector?.('button,[role="button"]');
+      const isCodeBlockHeader = el => {
+        if (!el || el.nodeType !== 1) return false;
+        const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+        if (tag ? tag === 'CODE' : !!el.matches?.('code')) return false;
+        return !el.querySelector?.('code') && !!el.querySelector?.('button,[role="button"]');
+      };
       const isSiblingCodeHeader = el => {
         if (!el || el.nodeType !== 1 || !isCodeBlockHeader(el)) return false;
         const next = el.nextElementSibling;
@@ -1264,9 +1504,9 @@ enum WebScripts {
         const isVisibleRoot = n => {
           if (!n || (n.nodeType != null && n.nodeType !== 1)) return false;
           if (n.closest?.('[hidden],[inert],[aria-hidden="true"]')) return false;
-          if (typeof n.getClientRects === 'function' && n.getClientRects().length === 0) return false;
-          const st = getComputedStyle(n);
-          return st?.display !== 'none' && st?.visibility !== 'hidden';
+          const st = typeof getComputedStyle === 'function' ? getComputedStyle(n) : null;
+          if (st?.display === 'none' || st?.visibility === 'hidden') return false;
+          return typeof n.getClientRects !== 'function' || n.getClientRects().length > 0;
         };
         const rawPrimary = node.matches?.(bodySelector) ? [node] : Array.from(node.querySelectorAll?.(bodySelector)||[]);
         const primary = rawPrimary.filter(isVisibleRoot);
@@ -1305,11 +1545,12 @@ enum WebScripts {
             parts.push(value);
             return;
           }
-          if(n.matches?.(attachments)){hasAttachment=true;return;}
-          if(n.matches?.(messageChrome))return;
-          const style=n.nodeType===1 ? getComputedStyle(n) : null;
+          const tag = typeof n.tagName === 'string' ? n.tagName.toUpperCase() : '';
+          if(tag ? (attachmentMediaTags.has(tag) || !!n.matches?.(attachmentAttrSelector)) : !!n.matches?.(attachments)){hasAttachment=true;return;}
+          if(tag ? (chromeSkipTags.has(tag) || !!n.matches?.(messageChromeAttrs)) : !!n.matches?.(messageChrome))return;
+          const style=(n.nodeType===1 && typeof getComputedStyle==='function') ? getComputedStyle(n) : null;
           if(style?.display==='none' || style?.visibility==='hidden')return;
-          if(preserveBreaks && (typeof n.tagName==='string' ? n.tagName.toUpperCase()==='BR' : !!n.matches?.('br'))){
+          if(preserveBreaks && (tag ? tag==='BR' : !!n.matches?.('br'))){
             atListItemStart=false;
             if(listStack.length) listStack[listStack.length-1].hasContent=true;
             parts.push('\n');
@@ -1328,7 +1569,7 @@ enum WebScripts {
               }
               return;
             }
-            if(n.matches?.('.katex')){
+            if(n.classList ? n.classList.contains('katex') : !!n.matches?.('.katex')){
               const tex=n.querySelector?.('annotation[encoding="application/x-tex"]')?.textContent?.trim();
               if(tex){
                 atListItemStart=false;
@@ -1337,38 +1578,38 @@ enum WebScripts {
                 return;
               }
             }
-            if(preserveBreaks && n.matches?.('hr')){
+            if(preserveBreaks && (tag ? tag==='HR' : !!n.matches?.('hr'))){
               if(parts.length && !parts[parts.length-1].endsWith('\n')) parts.push('\n');
               parts.push('---\n');
               atListItemStart=false;
               return;
             }
           }
-          const isPreEl=!inPre && !!n.matches?.('pre');
+          const isPreEl=!inPre && (tag ? tag==='PRE' : !!n.matches?.('pre'));
           const nextPreContainer=inPreContainer || isPreEl;
-          const isCodeInPre=!inPre && inPreContainer && !!n.matches?.('code');
+          const isCodeInPre=!inPre && inPreContainer && (tag ? tag==='CODE' : !!n.matches?.('code'));
           if(asMarkdown && isCodeInPre && activePreState && !activePreState.lang) {
             const rawClass=typeof n.className==='string' ? n.className : (n.getAttribute?.('class') || '');
             const langMatch=/(?:^|\s)(?:language|lang)-([a-z0-9][a-z0-9_+#.-]{0,23})(?=$|\s)/i.exec(rawClass);
             if(langMatch) activePreState.lang=langMatch[1];
           }
           const nextPre=inPre || (isPreEl ? !n.querySelector?.('code') : isCodeInPre) ||
-            !!n.matches?.('.whitespace-pre-wrap') ||
+            (n.classList ? n.classList.contains('whitespace-pre-wrap') : !!n.matches?.('.whitespace-pre-wrap')) ||
             (!isPreEl && !inPreContainer && !!(style?.whiteSpace && style.whiteSpace.startsWith('pre')));
           if(n.childNodes) {
-            const isRow=preserveBreaks && !inPre && !!n.matches?.('tr');
-            const isCell=preserveBreaks && !inPre && !!n.matches?.('td,th');
-            const isList=preserveBreaks && !inPre && !!n.matches?.('ul,ol');
-            const isListItem=preserveBreaks && !inPre && !!n.matches?.('li') && listStack.length>0;
-            const isBlock=preserveBreaks && !inPre && !!n.matches?.(blockTag);
+            const isRow=preserveBreaks && !inPre && (tag ? tag==='TR' : !!n.matches?.('tr'));
+            const isCell=preserveBreaks && !inPre && (tag ? (tag==='TD' || tag==='TH') : !!n.matches?.('td,th'));
+            const isList=preserveBreaks && !inPre && (tag ? (tag==='UL' || tag==='OL') : !!n.matches?.('ul,ol'));
+            const isListItem=preserveBreaks && !inPre && (tag ? tag==='LI' : !!n.matches?.('li')) && listStack.length>0;
+            const isBlock=preserveBreaks && !inPre && (tag ? blockTags.has(tag) : !!n.matches?.(blockTag));
             const isFencedPre=asMarkdown && preserveBreaks && !inPre && isPreEl;
-            const isBlockquote=asMarkdown && preserveBreaks && !inPre && !!n.matches?.('blockquote');
-            const isInlineCode=asMarkdown && !inPre && !inPreContainer && !!n.matches?.('code');
+            const isBlockquote=asMarkdown && preserveBreaks && !inPre && (tag ? tag==='BLOCKQUOTE' : !!n.matches?.('blockquote'));
+            const isInlineCode=asMarkdown && !inPre && !inPreContainer && (tag ? tag==='CODE' : !!n.matches?.('code'));
             let headingLevel=0;
             if(asMarkdown && preserveBreaks && !inPre) {
-              const m=typeof n.tagName==='string' && /^H([1-6])$/i.exec(n.tagName);
-              if(m) headingLevel=Number(m[1]);
-              else {
+              if(tag) {
+                if(tag.length===2 && tag[0]==='H' && tag[1]>='1' && tag[1]<='6') headingLevel=Number(tag[1]);
+              } else {
                 for(let lvl=1; lvl<=6; lvl++) {
                   if(n.matches?.('h'+lvl)) { headingLevel=lvl; break; }
                 }
@@ -1389,7 +1630,7 @@ enum WebScripts {
               if(depth>=0) rowCellStack[depth]=count+1;
             }
             if(isList) {
-              const ordered=!!n.matches?.('ol');
+              const ordered=tag ? tag==='OL' : !!n.matches?.('ol');
               const parsedStart=ordered ? parseInt(n.getAttribute?.('start'),10) : 1;
               listStack.push({ordered,index:Number.isFinite(parsedStart) ? parsedStart : 1,hasContent:false});
             }
@@ -1476,7 +1717,7 @@ enum WebScripts {
                 parts.push('\n');
                 atListItemStart=false;
               }
-            } else if(n.matches?.('div,p,li,br,pre,blockquote,td,th')) {
+            } else if(tag ? inlineSpaceTags.has(tag) : !!n.matches?.('div,p,li,br,pre,blockquote,td,th')) {
               parts.push(' ');
             }
           } else if(n.textContent) {
@@ -1494,7 +1735,7 @@ enum WebScripts {
                 if(parts.length && !parts[parts.length-1].endsWith('\n')) parts.push('\n');
                 parts.push(fence+lang+'\n'+codeBody+'\n'+fence+'\n');
               }
-            } else if(asMarkdown && !inPre && !inPreContainer && n.matches?.('code')) {
+            } else if(asMarkdown && !inPre && !inPreContainer && (tag ? tag==='CODE' : !!n.matches?.('code'))) {
               const inlineCode=String(n.textContent);
               const tick='`'.repeat(longestBacktickRun(inlineCode)+1);
               const pad=inlineCode.startsWith('`') || inlineCode.endsWith('`') ? ' ' : '';
@@ -1752,6 +1993,88 @@ enum WebScripts {
         return 'jumped';
       };
 
+      const chatLinksExcluded = excludedLinkContainers + ',[hidden],[inert],[aria-hidden="true"]';
+      const collapseLinkText = s => String(s || '').replace(/\s+/g, ' ').trim();
+      const truncateLinkText = (s, max = 160) => {
+        const chars = Array.from(String(s || ''));
+        return chars.length > max ? chars.slice(0, max - 1).join('').trimEnd() + '…' : String(s || '');
+      };
+      const isDescriptiveLinkLabel = (label, url, host) => {
+        if (!label) return false;
+        const lower = label.toLowerCase();
+        if (lower === url.href.toLowerCase() || lower === url.href.replace(/\/+$/, '').toLowerCase()) return false;
+        if (host && lower === host.toLowerCase()) return false;
+        if (url.hostname && lower === url.hostname.toLowerCase()) return false;
+        if (/^(https?:\/\/|mailto:|tel:|sms:|facetime(?:-audio)?:)/i.test(label) && !/\s/.test(label)) return false;
+        return true;
+      };
+      const readLinkLabel = el => {
+        const own = collapseLinkText(el.getAttribute?.('aria-label')) ||
+          collapseLinkText(el.getAttribute?.('title')) ||
+          collapseLinkText(el.textContent);
+        if (own) return own;
+        const btn = el.closest?.('button,[role="button"]');
+        if (btn && btn !== el) {
+          return collapseLinkText(btn.getAttribute?.('aria-label')) ||
+            collapseLinkText(btn.getAttribute?.('title')) ||
+            collapseLinkText(btn.textContent);
+        }
+        return '';
+      };
+      const chatLinks = () => {
+        const root = document.body || document;
+        if (!root || typeof root.querySelectorAll !== 'function') return {items: []};
+        const items = [];
+        const byHref = new Map();
+        const candidates = root.querySelectorAll(anchorSelector + ',' + linkControlSelector);
+        for (const el of candidates) {
+          if (!el || el.disabled || el.getAttribute?.('aria-disabled') === 'true') continue;
+          if (el.closest?.(chatLinksExcluded)) continue;
+          if (el.style?.display === 'none' || el.style?.visibility === 'hidden') continue;
+          if (typeof getComputedStyle === 'function') {
+            const st = getComputedStyle(el);
+            if (st?.display === 'none' || st?.visibility === 'hidden') continue;
+          }
+          let raw = readHref(el);
+          if (!raw && !el.matches?.(anchorSelector)) raw = resolveUniqueWrappedAnchor(el);
+          if (!raw) continue;
+          let url;
+          try { url = new URL(raw, location.href); } catch (_) { continue; }
+          if (url.username || url.password) continue;
+          const isAppScheme = isExternalAppScheme(url);
+          const isDownload = !isAppScheme && (isDirectFile(url) ||
+            (!!el.hasAttribute?.('download') && ['https:', 'http:'].includes(url.protocol) && !isOAuthProvider(url)));
+          if (!isDownload && !isAppScheme && !isExternalWeb(url)) continue;
+          const canonical = url.href;
+          let host = '';
+          if (isAppScheme) {
+            const scheme = url.protocol.replace(/:$/, '');
+            const target = (url.hostname || url.pathname || '').replace(/^\/+/, '').trim();
+            host = truncateLinkText(target ? scheme + ':' + target : scheme, 120);
+          } else {
+            host = (url.hostname || '').replace(/^www\./i, '');
+          }
+          const rawLabel = readLinkLabel(el);
+          const descriptive = isDescriptiveLinkLabel(rawLabel, url, host);
+          const existing = byHref.get(canonical);
+          if (existing) {
+            if (!existing.hasDescriptiveTitle && descriptive) {
+              existing.title = truncateLinkText(rawLabel, 160);
+              existing.hasDescriptiveTitle = true;
+            }
+            continue;
+          }
+          if (items.length >= 200) continue;
+          const title = truncateLinkText(rawLabel || host || canonical, 160);
+          const entry = {url: canonical, title, host, isDownload, isAppScheme, hasDescriptiveTitle: descriptive};
+          byHref.set(canonical, entry);
+          items.push(entry);
+        }
+        return {
+          items: items.map(({url, title, host, isDownload, isAppScheme}) => ({url, title, host, isDownload, isAppScheme}))
+        };
+      };
+
       window.__chatWrapper = {
         pasteText,
         previousResponse,
@@ -1759,6 +2082,7 @@ enum WebScripts {
         responseText,
         copyLatestResponse,
         exportConversation,
+        chatLinks,
         selectResponse,
         clearResponseList,
         pasteClipboard,
@@ -1854,21 +2178,22 @@ enum WebScripts {
           const roots = Array.from(pending);
           pending.clear();
           for (const n of roots) {
-            if (!n.isConnected || n.closest(transcript)) continue;
-            if (n.matches(selector)) hide(n);
+            if (!n.isConnected || n.closest?.(transcript)) continue;
+            if (n.matches?.(selector)) hide(n);
             else if (n.childElementCount) {
-              for (const a of n.querySelectorAll(selector)) if (!a.closest(transcript)) hide(a);
+              for (const a of n.querySelectorAll?.(selector) || []) if (!a.closest?.(transcript)) hide(a);
             }
           }
         };
         new MutationObserver(records => {
+          if (pending.has(document.body)) return;
           for (const r of records) {
-            if (r.target.closest?.(transcript)) continue;
+            if (r.target?.closest?.(transcript)) continue;
             for (const n of r.addedNodes) {
-              if (!(n instanceof Element) || n.closest(transcript)) continue;
-              if (!n.childElementCount && !n.matches(selector)) continue;
+              if (!n || n.nodeType !== 1) continue;
+              if ((!n.childElementCount && !n.matches?.(selector)) || n.closest?.(transcript)) continue;
               if (pending.size >= 32) { pending.clear(); pending.add(document.body); break; }
-              if (!pending.has(document.body)) pending.add(n);
+              pending.add(n);
             }
             if (pending.has(document.body)) break;
           }

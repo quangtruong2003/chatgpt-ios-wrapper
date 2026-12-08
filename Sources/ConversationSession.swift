@@ -136,3 +136,199 @@ final class ConversationSession {
         }
     }
 }
+
+enum ExternalLinkPolicy {
+    static let allowedAppSchemes: Set<String> = ["mailto", "tel", "sms", "facetime", "facetime-audio"]
+    static let directDownloadExtensions: Set<String> = [
+        "ipa", "apk", "zip", "rar", "7z", "tar", "gz", "xz",
+        "dmg", "exe", "msi", "pdf", "docx", "xlsx", "pptx", "csv", "epub",
+        "mobileconfig", "deb", "pkg"
+    ]
+
+    private static let allowedBridgeCharacters = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#@!$&'()*+,;="
+    )
+
+    static func isInternalURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil,
+              let host = url.host?.lowercased(), !host.isEmpty else { return false }
+        return host == "chatgpt.com" || host.hasSuffix(".chatgpt.com")
+            || host == "openai.com" || host.hasSuffix(".openai.com")
+    }
+
+    static func validatedExternalWebURL(_ url: URL) -> URL? {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil else { return nil }
+        let raw = url.absoluteString
+        guard raw.utf8.count <= 16_384,
+              raw.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              raw.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        return url
+    }
+
+    static func safeExternalAppURL(_ url: URL) -> URL? {
+        guard let scheme = url.scheme?.lowercased(),
+              allowedAppSchemes.contains(scheme),
+              url.user == nil, url.password == nil else { return nil }
+        let raw = url.absoluteString
+        guard raw.utf8.count <= 4_096,
+              raw.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              raw.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        let path = url.path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = url.query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let host = (scheme == "facetime" || scheme == "facetime-audio")
+            ? (url.host?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+            : ""
+        guard !path.isEmpty || !query.isEmpty || !host.isEmpty else { return nil }
+        return url
+    }
+
+    static func parsedExternalBridgeURL(from raw: String) -> URL? {
+        guard !raw.isEmpty,
+              raw.utf8.count <= 16_384,
+              raw.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 16_384 else { return nil }
+        let lower = trimmed.lowercased()
+        let hasAllowedPrefix = lower.hasPrefix("http://") || lower.hasPrefix("https://") ||
+            allowedAppSchemes.contains { lower.hasPrefix($0 + ":") }
+        guard hasAllowedPrefix else { return nil }
+
+        let hasWhitespaceOrNonASCII = trimmed.unicodeScalars.contains { scalar in
+            !scalar.isASCII || CharacterSet.whitespacesAndNewlines.contains(scalar)
+        }
+        if !containsStrayPercent(trimmed) && !hasWhitespaceOrNonASCII,
+           let direct = URL(string: trimmed) {
+            return direct
+        }
+
+        guard let encoded = encodeBridgeURLString(trimmed),
+              encoded.utf8.count <= 16_384 else { return nil }
+        return URL(string: encoded)
+    }
+
+    static func directDownloadURL(_ url: URL) -> Bool {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              url.user == nil, url.password == nil,
+              let host = url.host?.lowercased(), !host.isEmpty else { return false }
+        let path = url.path.lowercased()
+        if host == "github.com" {
+            return path.contains("/releases/download/") || path.contains("/releases/latest/download/")
+        }
+        if host == "release-assets.githubusercontent.com" ||
+            host == "objects.githubusercontent.com" || host == "codeload.github.com" { return true }
+        if host == "chatgpt.com" &&
+            (path.hasPrefix("/backend-api/files/") && path.hasSuffix("/download") ||
+             path == "/backend-api/estuary/content") { return true }
+        if directDownloadExtensions.contains(url.pathExtension.lowercased()) {
+            return true
+        }
+        if let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems {
+            for item in queryItems {
+                let name = item.name.lowercased()
+                if (name == "rscd" || name == "response-content-disposition"),
+                   let value = item.value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                   value.hasPrefix("attachment") {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    static func shouldOpenSubframeLinkExternally(_ url: URL, sourceURL: URL?, isOAuth: Bool) -> Bool {
+        if safeExternalAppURL(url) != nil {
+            return true
+        }
+        guard let webURL = validatedExternalWebURL(url),
+              !isInternalURL(webURL),
+              !isOAuth,
+              let webScheme = webURL.scheme?.lowercased(),
+              let webHost = webURL.host?.lowercased(), !webHost.isEmpty else {
+            return false
+        }
+        let webPort = webURL.port ?? (webScheme == "https" ? 443 : 80)
+
+        guard let sourceURL,
+              let srcScheme = sourceURL.scheme?.lowercased(),
+              srcScheme == "http" || srcScheme == "https",
+              let srcHost = sourceURL.host?.lowercased(), !srcHost.isEmpty else {
+            return true
+        }
+        let srcPort = sourceURL.port ?? (srcScheme == "https" ? 443 : 80)
+        return (webScheme, webHost, webPort) != (srcScheme, srcHost, srcPort)
+    }
+
+    private static func isASCIIHexDigit(_ ch: Character) -> Bool {
+        guard ch.isASCII else { return false }
+        return ("0"..."9").contains(ch) || ("a"..."f").contains(ch) || ("A"..."F").contains(ch)
+    }
+
+    private static func containsStrayPercent(_ value: String) -> Bool {
+        var index = value.startIndex
+        while index < value.endIndex {
+            if value[index] == "%" {
+                let next1 = value.index(after: index)
+                guard next1 < value.endIndex else { return true }
+                let next2 = value.index(after: next1)
+                guard next2 < value.endIndex,
+                      isASCIIHexDigit(value[next1]),
+                      isASCIIHexDigit(value[next2]) else {
+                    return true
+                }
+                index = value.index(after: next2)
+            } else {
+                index = value.index(after: index)
+            }
+        }
+        return false
+    }
+
+    private static func encodeBridgeURLString(_ value: String) -> String? {
+        var result = ""
+        result.reserveCapacity(value.utf8.count)
+        var index = value.startIndex
+        var spanStart = index
+
+        while index < value.endIndex {
+            if value[index] == "%" {
+                if spanStart < index {
+                    guard let encodedSpan = String(value[spanStart..<index])
+                        .addingPercentEncoding(withAllowedCharacters: allowedBridgeCharacters) else {
+                        return nil
+                    }
+                    result.append(encodedSpan)
+                }
+                let next1 = value.index(after: index)
+                if next1 < value.endIndex {
+                    let next2 = value.index(after: next1)
+                    if next2 < value.endIndex,
+                       isASCIIHexDigit(value[next1]),
+                       isASCIIHexDigit(value[next2]) {
+                        let afterHex = value.index(after: next2)
+                        result.append(contentsOf: value[index..<afterHex])
+                        index = afterHex
+                        spanStart = index
+                        continue
+                    }
+                }
+                result.append("%25")
+                index = next1
+                spanStart = index
+            } else {
+                index = value.index(after: index)
+            }
+        }
+
+        if spanStart < value.endIndex {
+            guard let encodedSpan = String(value[spanStart..<value.endIndex])
+                .addingPercentEncoding(withAllowedCharacters: allowedBridgeCharacters) else {
+                return nil
+            }
+            result.append(encodedSpan)
+        }
+        return result
+    }
+}

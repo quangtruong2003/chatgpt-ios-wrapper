@@ -34,6 +34,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
     var openResponseList: () -> Void = {}
     var copyLastResponse: () -> Void = {}
     var copyChatLink: () -> Void = {}
+    var openChatLinks: () -> Void = {}
     var exportChat: () -> Void = {}
     var adjustPageZoom: (Int, Bool) -> Void = { _, _ in }
     var openSettings: () -> Void = {}
@@ -55,6 +56,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
         case findOnPage
         case copyLastResponse
         case responseList
+        case chatLinks
         case exportChat
         case downloads
         case home
@@ -131,6 +133,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
     private let panel = UIVisualEffectView(effect: nil)
     private let actionsScrollView = ToolbarActionsScrollView()
     private var actionsScrollMask: CAGradientLayer?
+    private var lastActionsScrollFadeState: (fadeLeading: Bool, fadeTrailing: Bool, size: CGSize, docked: Bool)?
     private let stack = UIStackView()
     private var accessibilityObservers: [NSObjectProtocol] = []
     private let feedback = UIImpactFeedbackGenerator(style: .light)
@@ -231,6 +234,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             UIAccessibilityCustomAction(name: NSLocalizedString("Find on page", comment: ""), target: self, selector: #selector(accessibilityFindOnPage(_:))),
             UIAccessibilityCustomAction(name: NSLocalizedString("Copy latest response", comment: ""), target: self, selector: #selector(accessibilityCopyLastResponse(_:))),
             UIAccessibilityCustomAction(name: NSLocalizedString("Sent messages", comment: ""), target: self, selector: #selector(accessibilityResponseList(_:))),
+            UIAccessibilityCustomAction(name: NSLocalizedString("Links in chat", comment: ""), target: self, selector: #selector(accessibilityOpenChatLinks(_:))),
             UIAccessibilityCustomAction(name: NSLocalizedString("Export chat", comment: ""), target: self, selector: #selector(accessibilityExportChat(_:))),
             UIAccessibilityCustomAction(name: NSLocalizedString("Downloads", comment: ""), target: self, selector: #selector(accessibilityOpenDownloads(_:))),
             UIAccessibilityCustomAction(name: NSLocalizedString("New chat", comment: ""), target: self, selector: #selector(accessibilityOpenHome(_:))),
@@ -364,6 +368,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             stack.addArrangedSubview(button)
         }
         actionsScrollView.contentOffset = .zero
+        lastActionsScrollFadeState = nil
         laidOutActionCount = nil
         laidOutPanelSize = nil
     }
@@ -473,6 +478,9 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
         case .copyLink:
             btn = makeButton(symbol: action.symbolName, label: action.localizedTitle,
                              identifier: action.accessibilityIdentifier) { [weak self] in self?.copyChatLink() }
+        case .chatLinks:
+            btn = makeButton(symbol: action.symbolName, label: action.localizedTitle,
+                             identifier: action.accessibilityIdentifier) { [weak self] in self?.openChatLinks() }
         case .exportChat:
             btn = makeButton(symbol: action.symbolName, label: action.localizedTitle,
                              identifier: action.accessibilityIdentifier) { [weak self] in self?.exportChat() }
@@ -540,6 +548,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             command("s", modifiers: [.command, .shift], titleKey: "Capture screenshot", selector: #selector(handleScreenshotKeyCommand)),
             command("c", modifiers: [.command, .shift], titleKey: "Copy latest response", selector: #selector(handleCopyLastResponseKeyCommand)),
             command("l", modifiers: [.command, .shift], titleKey: "Copy chat link", selector: #selector(handleCopyLinkKeyCommand)),
+            command("u", modifiers: [.command, .shift], titleKey: "Links in chat", selector: #selector(handleChatLinksKeyCommand)),
             command("e", modifiers: [.command, .shift], titleKey: "Export chat", selector: #selector(handleExportChatKeyCommand)),
             command("j", modifiers: [.command, .shift], titleKey: "Sent messages", selector: #selector(handleResponseListKeyCommand)),
             command(UIKeyCommand.inputUpArrow, modifiers: [.command, .alternate], titleKey: "Previous sent message", selector: #selector(handlePreviousResponseKeyCommand)),
@@ -585,6 +594,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
     @objc private func handleScreenshotKeyCommand() { screenshot() }
     @objc private func handleCopyLastResponseKeyCommand() { copyLastResponse() }
     @objc private func handleCopyLinkKeyCommand() { copyChatLink() }
+    @objc private func handleChatLinksKeyCommand() { openChatLinks() }
     @objc private func handleExportChatKeyCommand() { exportChat() }
     @objc private func handleResponseListKeyCommand() { openResponseList() }
     @objc private func handlePreviousResponseKeyCommand() { scrollToEdge("previousResponse") }
@@ -1772,6 +1782,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
                 actionsScrollView.layer.mask = nil
             }
             actionsScrollMask = nil
+            lastActionsScrollFadeState = nil
             return
         }
         let fadeLeading: Bool
@@ -1792,6 +1803,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             if actionsScrollView.layer.mask != nil {
                 actionsScrollView.layer.mask = nil
             }
+            lastActionsScrollFadeState = nil
             return
         }
         let mask = actionsScrollMask ?? {
@@ -1799,15 +1811,31 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             actionsScrollMask = layer
             return layer
         }()
+        let nextState = (fadeLeading: fadeLeading, fadeTrailing: fadeTrailing, size: actionsScrollView.bounds.size, docked: docked)
+        let styleMatches = lastActionsScrollFadeState.map {
+            $0.fadeLeading == nextState.fadeLeading &&
+            $0.fadeTrailing == nextState.fadeTrailing &&
+            $0.size == nextState.size &&
+            $0.docked == nextState.docked
+        } ?? false
+        let frameMatches = mask.frame == actionsScrollView.bounds
+        if styleMatches && frameMatches && actionsScrollView.layer.mask === mask {
+            return
+        }
         let opaque = UIColor.black.cgColor
         let clear = UIColor.clear.cgColor
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        mask.frame = actionsScrollView.bounds
-        mask.startPoint = docked ? CGPoint(x: 0, y: 0.5) : CGPoint(x: 0.5, y: 0)
-        mask.endPoint = docked ? CGPoint(x: 1, y: 0.5) : CGPoint(x: 0.5, y: 1)
-        mask.colors = [fadeLeading ? clear : opaque, opaque, opaque, fadeTrailing ? clear : opaque]
-        mask.locations = [0, NSNumber(value: edge), NSNumber(value: 1 - edge), 1]
+        if !frameMatches {
+            mask.frame = actionsScrollView.bounds
+        }
+        if !styleMatches {
+            mask.startPoint = docked ? CGPoint(x: 0, y: 0.5) : CGPoint(x: 0.5, y: 0)
+            mask.endPoint = docked ? CGPoint(x: 1, y: 0.5) : CGPoint(x: 0.5, y: 1)
+            mask.colors = [fadeLeading ? clear : opaque, opaque, opaque, fadeTrailing ? clear : opaque]
+            mask.locations = [0, NSNumber(value: edge), NSNumber(value: 1 - edge), 1]
+            lastActionsScrollFadeState = nextState
+        }
         if actionsScrollView.layer.mask !== mask {
             actionsScrollView.layer.mask = mask
         }
@@ -2088,6 +2116,12 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
         return true
     }
 
+    @objc private func accessibilityOpenChatLinks(_ action: UIAccessibilityCustomAction) -> Bool {
+        guard availability?.capturing != true, availability?.pasting != true else { return false }
+        openChatLinks()
+        return true
+    }
+
     @objc private func toolbarStyleHold(_ recognizer: UILongPressGestureRecognizer) {
         switch recognizer.state {
         case .began:
@@ -2137,6 +2171,7 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             (.findOnPage, "Find on page", "magnifyingglass", "toolbar.action.find", false),
             (.copyLastResponse, "Copy latest response", ToolbarAction.copyLastResponse.symbolName, "toolbar.action.copyLastResponse", false),
             (.responseList, "Sent messages", "text.bubble", "toolbar.action.responseList", false),
+            (.chatLinks, "Links in chat", ToolbarAction.chatLinks.symbolName, "toolbar.action.chatLinks", false),
             (.exportChat, "Export chat", ToolbarAction.exportChat.symbolName, "toolbar.action.exportChat", false),
             (.downloads, "Downloads", "arrow.down.circle", "toolbar.action.downloads", false),
             (.home, "New chat", "square.and.pencil", "toolbar.action.home", false),
@@ -2314,6 +2349,10 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
                     row.addSubview(check)
                 }
                 let menuAction = item.action
+                row.configurationUpdateHandler = { [weak self] button in
+                    guard self?.styleFingerSelection == nil else { return }
+                    button.backgroundColor = button.isHighlighted ? UIColor.white.withAlphaComponent(0.18) : .clear
+                }
                 row.addAction(UIAction { [weak self] _ in self?.executeStyleAction(menuAction) }, for: .touchUpInside)
                 scroll.addSubview(row)
                 styleRows.append(row)
@@ -2340,6 +2379,10 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             row.layer.cornerRadius = 9
             row.layer.cornerCurve = .continuous
             row.accessibilityIdentifier = item.identifier
+            row.configurationUpdateHandler = { [weak self] button in
+                guard self?.styleFingerSelection == nil else { return }
+                button.backgroundColor = button.isHighlighted ? UIColor.white.withAlphaComponent(0.18) : .clear
+            }
             let menuAction = item.action
             row.addAction(UIAction { [weak self] _ in self?.executeStyleAction(menuAction) }, for: .touchUpInside)
             scroll.addSubview(row)
@@ -2557,6 +2600,11 @@ final class BrowserSurfaceView: UIView, UIGestureRecognizerDelegate, UIScrollVie
             guard availability?.capturing != true, availability?.pasting != true else { return }
             triggerFeedback()
             openResponseList()
+        case .chatLinks:
+            hideStylePicker()
+            guard availability?.capturing != true, availability?.pasting != true else { return }
+            triggerFeedback()
+            openChatLinks()
         case .exportChat:
             hideStylePicker()
             guard availability?.capturing != true, availability?.pasting != true else { return }

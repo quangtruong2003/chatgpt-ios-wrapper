@@ -149,6 +149,60 @@ struct DownloadLibraryTest {
         precondition(!DownloadLibrary.canAttachToChat(DownloadLibrary.Entry(url: folder.appendingPathComponent("TooHuge.heic"), date: nil, size: 70 * 1024 * 1024)))
         precondition(DownloadLibrary.canAttachToChat(DownloadLibrary.Entry(url: folder.appendingPathComponent("Vector.svg"), date: nil, size: 1024)))
         precondition(!DownloadLibrary.canAttachToChat(DownloadLibrary.Entry(url: folder.appendingPathComponent("HugeVector.svg"), date: nil, size: 20 * 1024 * 1024)))
+
+        // Precomputed metadata & custom-limit attachability edge cases.
+        let defaultMaxBytes = 16 * 1024 * 1024
+        let defaultMaxImageBytes = 64 * 1024 * 1024
+
+        let rasterPng = DownloadLibrary.Entry(url: folder.appendingPathComponent("Photo.png"), date: nil, size: 10)
+        let rasterJpg = DownloadLibrary.Entry(url: folder.appendingPathComponent("Pic.JPEG"), date: nil, size: defaultMaxImageBytes)
+        let rasterOver = DownloadLibrary.Entry(url: folder.appendingPathComponent("Over.heic"), date: nil, size: defaultMaxImageBytes + 1)
+        let svgEntry = DownloadLibrary.Entry(url: folder.appendingPathComponent("Diagram.svg"), date: nil, size: defaultMaxBytes)
+        let svgOver = DownloadLibrary.Entry(url: folder.appendingPathComponent("DiagramOver.svg"), date: nil, size: defaultMaxBytes + 1)
+        let docBoundary = DownloadLibrary.Entry(url: folder.appendingPathComponent("Spec.pdf"), date: nil, size: defaultMaxBytes)
+        let docOver = DownloadLibrary.Entry(url: folder.appendingPathComponent("SpecOver.pdf"), date: nil, size: defaultMaxBytes + 1)
+        let noExtEntry = DownloadLibrary.Entry(url: folder.appendingPathComponent("README"), date: nil, size: nil)
+        let zeroEntry = DownloadLibrary.Entry(url: folder.appendingPathComponent("Empty.png"), date: nil, size: 0)
+        let negativeEntry = DownloadLibrary.Entry(url: folder.appendingPathComponent("Invalid.txt"), date: nil, size: -1)
+
+        precondition(files[0].name == "Báo cáo.txt")
+        precondition(files[0].fileExtensionTag == "TXT")
+        precondition(files[1].fileExtensionTag == "IPA")
+        precondition(rasterPng.fileExtensionTag == "PNG")
+        precondition(rasterJpg.fileExtensionTag == "JPEG")
+        precondition(noExtEntry.fileExtensionTag == nil)
+        precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("Doc.tarbz2"), date: nil, size: 10).fileExtensionTag == "TARBZ2")
+        precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("Guide.markdown"), date: nil, size: 10).fileExtensionTag == nil)
+        precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("Long.1234567"), date: nil, size: 10).fileExtensionTag == nil)
+        precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("TrailingDot."), date: nil, size: 10).fileExtensionTag == nil)
+        precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("WhitespaceExt.   "), date: nil, size: 10).fileExtensionTag == nil)
+        precondition(DownloadLibrary.Entry(url: folder.appendingPathComponent("PaddedExt. pdf "), date: nil, size: 10).fileExtensionTag == "PDF")
+        precondition(rasterPng.isRasterImage && rasterJpg.isRasterImage && rasterOver.isRasterImage)
+        precondition(!svgEntry.isRasterImage && !docBoundary.isRasterImage && !noExtEntry.isRasterImage)
+        precondition(!DownloadLibrary.Entry(url: archive, date: nil, size: 10).isRasterImage)
+        precondition(!DownloadLibrary.Entry(url: folder.appendingPathComponent("Chat.md"), date: nil, size: 10).isRasterImage)
+
+        precondition(rasterPng.isAttachableAtDefaultLimits && DownloadLibrary.canAttachToChat(rasterPng))
+        precondition(rasterJpg.isAttachableAtDefaultLimits && DownloadLibrary.canAttachToChat(rasterJpg))
+        precondition(!rasterOver.isAttachableAtDefaultLimits && !DownloadLibrary.canAttachToChat(rasterOver))
+        precondition(svgEntry.isAttachableAtDefaultLimits && DownloadLibrary.canAttachToChat(svgEntry))
+        precondition(!svgOver.isAttachableAtDefaultLimits && !DownloadLibrary.canAttachToChat(svgOver))
+        precondition(docBoundary.isAttachableAtDefaultLimits && DownloadLibrary.canAttachToChat(docBoundary))
+        precondition(!docOver.isAttachableAtDefaultLimits && !DownloadLibrary.canAttachToChat(docOver))
+        precondition(noExtEntry.isAttachableAtDefaultLimits && DownloadLibrary.canAttachToChat(noExtEntry))
+        precondition(!zeroEntry.isAttachableAtDefaultLimits && !DownloadLibrary.canAttachToChat(zeroEntry))
+        precondition(!negativeEntry.isAttachableAtDefaultLimits && !DownloadLibrary.canAttachToChat(negativeEntry))
+
+        // Custom limits bypass default fast-path and still respect raster vs non-raster/SVG and zero/nil rules.
+        precondition(!DownloadLibrary.canAttachToChat(rasterPng, maxBytes: 5, maxImageSourceBytes: 5))
+        precondition(DownloadLibrary.canAttachToChat(rasterPng, maxBytes: 5, maxImageSourceBytes: 10))
+        precondition(DownloadLibrary.canAttachToChat(rasterOver, maxBytes: 1024, maxImageSourceBytes: defaultMaxImageBytes + 1))
+        precondition(!DownloadLibrary.canAttachToChat(docBoundary, maxBytes: defaultMaxBytes - 1))
+        precondition(DownloadLibrary.canAttachToChat(docOver, maxBytes: defaultMaxBytes + 1))
+        precondition(!DownloadLibrary.canAttachToChat(svgEntry, maxBytes: defaultMaxBytes - 1, maxImageSourceBytes: defaultMaxImageBytes))
+        precondition(DownloadLibrary.canAttachToChat(svgOver, maxBytes: defaultMaxBytes + 1, maxImageSourceBytes: 1024))
+        precondition(DownloadLibrary.canAttachToChat(noExtEntry, maxBytes: 1, maxImageSourceBytes: 1))
+        precondition(!DownloadLibrary.canAttachToChat(zeroEntry, maxBytes: defaultMaxBytes * 10, maxImageSourceBytes: defaultMaxImageBytes * 10))
         print("Download listing, metadata, sorting, safe file filtering and filename search: PASS")
     }
 }

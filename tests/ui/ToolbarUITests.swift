@@ -805,4 +805,171 @@ final class ToolbarUITests: XCTestCase {
         XCTAssertTrue(reached.waitForExistence(timeout: 5))
         XCTAssertTrue(reached.isHittable)
     }
+
+    func testChatLinksSheetListsLinksAndCloses() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--toolbar-ui-test", "--chat-links-ui-test", "-AppleLanguages", "(en)"]
+        app.launch()
+        requireFixture("Chat links ready", in: app)
+
+        let toggle = app.buttons["toolbar.toggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        toggle.press(forDuration: 0.6)
+
+        let chatLinksRow = app.buttons["toolbar.action.chatLinks"]
+        XCTAssertTrue(chatLinksRow.waitForExistence(timeout: 5))
+        XCTAssertEqual(chatLinksRow.label, "Links in chat")
+        chatLinksRow.tap()
+
+        let navBar = app.navigationBars["Links in chat"]
+        XCTAssertTrue(navBar.waitForExistence(timeout: 5))
+        let table = app.tables["chatLinks.list"]
+        XCTAssertTrue(table.waitForExistence(timeout: 5))
+
+        let item0 = app.cells["chatLinks.item.0"]
+        let item1 = app.cells["chatLinks.item.1"]
+        let item2 = app.cells["chatLinks.item.2"]
+        let item3 = app.cells["chatLinks.item.3"]
+        XCTAssertTrue(item0.waitForExistence(timeout: 5))
+        XCTAssertTrue(item1.exists)
+        XCTAssertTrue(item2.exists)
+        XCTAssertTrue(item3.exists)
+        XCTAssertEqual(table.cells.count, 4)
+        XCTAssertTrue(item0.staticTexts["Swift Documentation"].exists || item0.label.contains("Swift Documentation"))
+        XCTAssertTrue(item1.staticTexts["Research Citation"].exists || item1.label.contains("Research Citation"))
+        XCTAssertTrue(item2.staticTexts["Quarterly Report PDF"].exists || item2.label.contains("Quarterly Report PDF"))
+        XCTAssertTrue(item3.staticTexts["Email Support"].exists || item3.label.contains("Email Support"))
+        XCTAssertTrue(
+            (item2.value as? String) == "Download" ||
+            (item2.staticTexts["Quarterly Report PDF"].value as? String) == "Download"
+        )
+        XCTAssertFalse(table.staticTexts["Nav Link"].exists)
+        XCTAssertFalse(table.staticTexts["Internal Chat"].exists)
+
+        let closeButton = navBar.buttons["Close"].exists ? navBar.buttons["Close"] : navBar.buttons.firstMatch
+        XCTAssertTrue(closeButton.waitForExistence(timeout: 5))
+        closeButton.tap()
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: navBar)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
+    }
+
+    func testToolbarSettingsExperienceTogglesExistToggleAndPersist() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--toolbar-ui-test", "-AppleLanguages", "(en)"]
+
+        func openSettings() {
+            let toggle = app.buttons["toolbar.toggle"]
+            XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+            toggle.press(forDuration: 0.6)
+            let settingsRow = app.buttons["toolbar.action.settings"]
+            XCTAssertTrue(settingsRow.waitForExistence(timeout: 5))
+            settingsRow.tap()
+            XCTAssertTrue(app.navigationBars["Toolbar settings"].waitForExistence(timeout: 5))
+        }
+
+        func reveal(_ element: XCUIElement, maxDrags: Int = 14) {
+            let list = app.collectionViews.firstMatch
+            let container = list.exists ? list : app
+            let start = container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+            let end = container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+            for _ in 0..<maxDrags {
+                if element.exists && element.isHittable &&
+                    element.frame.midY < container.frame.maxY - 60 {
+                    return
+                }
+                start.press(forDuration: 0.05, thenDragTo: end)
+            }
+        }
+
+        func switchElement(_ identifier: String) -> XCUIElement {
+            let direct = app.switches[identifier]
+            if direct.exists { return direct }
+            return app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+
+        func switchValue(_ element: XCUIElement) -> String? {
+            if let value = element.value as? String, value == "0" || value == "1" {
+                return value
+            }
+            let nested = element.switches.firstMatch
+            if nested.exists {
+                return nested.value as? String
+            }
+            return element.value as? String
+        }
+
+        func tapSwitch(_ element: XCUIElement) {
+            let nested = element.switches.firstMatch
+            let target = nested.exists ? nested : element
+            if target.frame.width > 80 {
+                target.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            } else {
+                target.tap()
+            }
+        }
+
+        app.launch()
+        requireFixture("Waiting for web tap", in: app)
+        openSettings()
+
+        let openExternal = switchElement("settings.openLinksExternally")
+        reveal(openExternal)
+        XCTAssertTrue(openExternal.waitForExistence(timeout: 5))
+        XCTAssertEqual(switchValue(openExternal), "0")
+
+        let keepAwake = switchElement("settings.keepScreenAwake")
+        reveal(keepAwake)
+        XCTAssertTrue(keepAwake.waitForExistence(timeout: 5))
+        XCTAssertEqual(switchValue(keepAwake), "0")
+
+        tapSwitch(openExternal)
+        let externalEnabled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            switchValue(openExternal) == "1"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [externalEnabled], timeout: 5), .completed)
+
+        tapSwitch(keepAwake)
+        let awakeEnabled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            switchValue(keepAwake) == "1"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [awakeEnabled], timeout: 5), .completed)
+
+        app.buttons["settings.done"].tap()
+        let settingsDismissed = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: app.navigationBars["Toolbar settings"]
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [settingsDismissed], timeout: 5), .completed)
+
+        app.terminate()
+        app.launch()
+        requireFixture("Waiting for web tap", in: app)
+        openSettings()
+
+        let persistedExternal = switchElement("settings.openLinksExternally")
+        reveal(persistedExternal)
+        XCTAssertTrue(persistedExternal.waitForExistence(timeout: 5))
+        XCTAssertEqual(switchValue(persistedExternal), "1")
+
+        let persistedAwake = switchElement("settings.keepScreenAwake")
+        reveal(persistedAwake)
+        XCTAssertTrue(persistedAwake.waitForExistence(timeout: 5))
+        XCTAssertEqual(switchValue(persistedAwake), "1")
+
+        tapSwitch(persistedExternal)
+        let externalDisabled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            switchValue(persistedExternal) == "0"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [externalDisabled], timeout: 5), .completed)
+
+        tapSwitch(persistedAwake)
+        let awakeDisabled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            switchValue(persistedAwake) == "0"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [awakeDisabled], timeout: 5), .completed)
+
+        app.buttons["settings.done"].tap()
+    }
 }

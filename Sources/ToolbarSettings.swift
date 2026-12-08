@@ -2,7 +2,7 @@ import Foundation
 
 /// All user-configurable actions that can appear on the native toolbar.
 /// The dedicated expand/collapse (or composer-toggle) button always stays pinned at the end.
-enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
+enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable, Hashable {
     case reload
     case paste
     case photoPicker
@@ -20,6 +20,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
     case toggleComposer
     case copyLastResponse
     case copyLink
+    case chatLinks
     case exportChat
     case settings
 
@@ -48,6 +49,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
         case .toggleComposer: return "keyboard.chevron.compact.down"
         case .copyLastResponse: return "doc.on.doc"
         case .copyLink: return "link"
+        case .chatLinks: return "link.circle"
         case .exportChat: return "square.and.arrow.up"
         case .settings: return "gearshape"
         }
@@ -72,6 +74,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
         case .toggleComposer: return "toolbar.composer"
         case .copyLastResponse: return "toolbar.copyLastResponse"
         case .copyLink: return "toolbar.copyLink"
+        case .chatLinks: return "toolbar.chatLinks"
         case .exportChat: return "toolbar.exportChat"
         case .settings: return "toolbar.settings"
         }
@@ -96,6 +99,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
         case .toggleComposer: return NSLocalizedString("Toggle composer", comment: "")
         case .copyLastResponse: return NSLocalizedString("Copy latest response", comment: "")
         case .copyLink: return NSLocalizedString("Copy chat link", comment: "")
+        case .chatLinks: return NSLocalizedString("Links in chat", comment: "")
         case .exportChat: return NSLocalizedString("Export chat", comment: "")
         case .settings: return NSLocalizedString("Toolbar settings", comment: "")
         }
@@ -120,6 +124,7 @@ enum ToolbarAction: String, CaseIterable, Codable, Identifiable, Equatable {
         case .toggleComposer: return NSLocalizedString("Shows or hides the message input box", comment: "")
         case .copyLastResponse: return NSLocalizedString("Copies the latest ChatGPT response", comment: "")
         case .copyLink: return NSLocalizedString("Copies the current conversation URL", comment: "")
+        case .chatLinks: return NSLocalizedString("Browse and open links shared in this chat", comment: "")
         case .exportChat: return NSLocalizedString("Saves the conversation as Markdown to Downloads", comment: "")
         case .settings: return NSLocalizedString("Customizes toolbar buttons and layout", comment: "")
         }
@@ -159,6 +164,20 @@ struct ToolbarConfiguration: Codable, Equatable {
     var hapticsEnabled: Bool
     var fastCameraCapture: Bool
     var webPageZoom: Double
+    var openLinksExternally: Bool
+    var keepScreenAwake: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case actions
+        case docked
+        case dockedComposerGap
+        case panelOpacity
+        case hapticsEnabled
+        case fastCameraCapture
+        case webPageZoom
+        case openLinksExternally
+        case keepScreenAwake
+    }
 
     init(actions: [ToolbarAction] = ToolbarAction.defaultActions,
          docked: Bool = false,
@@ -166,7 +185,9 @@ struct ToolbarConfiguration: Codable, Equatable {
          panelOpacity: Double = ToolbarConfiguration.defaultOpacity,
          hapticsEnabled: Bool = true,
          fastCameraCapture: Bool = true,
-         webPageZoom: Double = ToolbarConfiguration.defaultPageZoom) {
+         webPageZoom: Double = ToolbarConfiguration.defaultPageZoom,
+         openLinksExternally: Bool = false,
+         keepScreenAwake: Bool = false) {
         self.actions = Self.sanitizedActions(actions)
         self.docked = docked
         self.dockedComposerGap = Self.clampGap(dockedComposerGap)
@@ -174,6 +195,32 @@ struct ToolbarConfiguration: Codable, Equatable {
         self.hapticsEnabled = hapticsEnabled
         self.fastCameraCapture = fastCameraCapture
         self.webPageZoom = Self.clampPageZoom(webPageZoom)
+        self.openLinksExternally = openLinksExternally
+        self.keepScreenAwake = keepScreenAwake
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let actions = try container.decode([ToolbarAction].self, forKey: .actions)
+        let docked = try container.decode(Bool.self, forKey: .docked)
+        let dockedComposerGap = try container.decode(Double.self, forKey: .dockedComposerGap)
+        let panelOpacity = try container.decode(Double.self, forKey: .panelOpacity)
+        let hapticsEnabled = try container.decode(Bool.self, forKey: .hapticsEnabled)
+        let fastCameraCapture = try container.decode(Bool.self, forKey: .fastCameraCapture)
+        let webPageZoom = try container.decode(Double.self, forKey: .webPageZoom)
+        let openLinksExternally = try container.decodeIfPresent(Bool.self, forKey: .openLinksExternally) ?? false
+        let keepScreenAwake = try container.decodeIfPresent(Bool.self, forKey: .keepScreenAwake) ?? false
+        self.init(
+            actions: actions,
+            docked: docked,
+            dockedComposerGap: dockedComposerGap,
+            panelOpacity: panelOpacity,
+            hapticsEnabled: hapticsEnabled,
+            fastCameraCapture: fastCameraCapture,
+            webPageZoom: webPageZoom,
+            openLinksExternally: openLinksExternally,
+            keepScreenAwake: keepScreenAwake
+        )
     }
 
     var availableToAdd: [ToolbarAction] {
@@ -244,6 +291,8 @@ final class ToolbarSettingsPersistence {
     static let hapticsKey = "toolbarHapticsEnabled"
     static let fastCameraKey = "toolbarFastCameraCapture"
     static let pageZoomKey = "toolbarWebPageZoom"
+    static let openLinksExternallyKey = "toolbarOpenLinksExternally"
+    static let keepScreenAwakeKey = "toolbarKeepScreenAwake"
 
     private let defaults: UserDefaults
 
@@ -265,9 +314,13 @@ final class ToolbarSettingsPersistence {
         let haptics = defaults.object(forKey: Self.hapticsKey) as? Bool ?? true
         let fastCamera = defaults.object(forKey: Self.fastCameraKey) as? Bool ?? true
         let pageZoom = defaults.object(forKey: Self.pageZoomKey) as? Double ?? ToolbarConfiguration.defaultPageZoom
+        let openLinksExternally = defaults.object(forKey: Self.openLinksExternallyKey) as? Bool ?? false
+        let keepScreenAwake = defaults.object(forKey: Self.keepScreenAwakeKey) as? Bool ?? false
         return ToolbarConfiguration(actions: actions, docked: docked, dockedComposerGap: gap,
                                     panelOpacity: opacity, hapticsEnabled: haptics,
-                                    fastCameraCapture: fastCamera, webPageZoom: pageZoom)
+                                    fastCameraCapture: fastCamera, webPageZoom: pageZoom,
+                                    openLinksExternally: openLinksExternally,
+                                    keepScreenAwake: keepScreenAwake)
     }
 
     func save(_ config: ToolbarConfiguration) {
@@ -277,7 +330,9 @@ final class ToolbarSettingsPersistence {
                                              panelOpacity: config.panelOpacity,
                                              hapticsEnabled: config.hapticsEnabled,
                                              fastCameraCapture: config.fastCameraCapture,
-                                             webPageZoom: config.webPageZoom)
+                                             webPageZoom: config.webPageZoom,
+                                             openLinksExternally: config.openLinksExternally,
+                                             keepScreenAwake: config.keepScreenAwake)
         defaults.set(sanitized.actions.map(\.rawValue), forKey: Self.actionsKey)
         defaults.set(sanitized.docked, forKey: Self.dockedKey)
         defaults.set(sanitized.dockedComposerGap, forKey: Self.dockedGapKey)
@@ -285,6 +340,8 @@ final class ToolbarSettingsPersistence {
         defaults.set(sanitized.hapticsEnabled, forKey: Self.hapticsKey)
         defaults.set(sanitized.fastCameraCapture, forKey: Self.fastCameraKey)
         defaults.set(sanitized.webPageZoom, forKey: Self.pageZoomKey)
+        defaults.set(sanitized.openLinksExternally, forKey: Self.openLinksExternallyKey)
+        defaults.set(sanitized.keepScreenAwake, forKey: Self.keepScreenAwakeKey)
     }
 }
 

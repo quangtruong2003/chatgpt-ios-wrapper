@@ -8,20 +8,44 @@ enum DownloadLibrary {
         case largest
     }
 
+    private static let defaultMaxAttachmentBytes = 16 * 1024 * 1024
+    private static let defaultMaxImageSourceBytes = 64 * 1024 * 1024
+    private static let archiveExtensions: Set<String> = [
+        "ipa", "apk", "zip", "rar", "7z", "tar", "gz", "xz", "dmg", "pkg", "deb"
+    ]
+    private static let entryResourceKeys: [URLResourceKey] = [
+        .isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey
+    ]
+    private static let entryResourceKeySet = Set(entryResourceKeys)
+
     struct Entry: Identifiable, Equatable {
         let url: URL
+        let name: String
         let date: Date?
         let size: Int?
         let symbolName: String
+        let fileExtensionTag: String?
+        let isRasterImage: Bool
+        let isAttachableAtDefaultLimits: Bool
 
         var id: URL { url }
-        var name: String { url.lastPathComponent }
 
         init(url: URL, date: Date?, size: Int?) {
             self.url = url
+            self.name = url.lastPathComponent
             self.date = date
             self.size = size
-            self.symbolName = DownloadLibrary.symbolName(for: url)
+            let metadata = DownloadLibrary.fileMetadata(for: url)
+            self.symbolName = metadata.symbolName
+            let trimmedExtension = url.pathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.fileExtensionTag = (!trimmedExtension.isEmpty && trimmedExtension.count <= 6) ? trimmedExtension.uppercased() : nil
+            self.isRasterImage = metadata.isRasterImage
+            self.isAttachableAtDefaultLimits = DownloadLibrary.evaluateAttachability(
+                size: size,
+                isRasterImage: metadata.isRasterImage,
+                maxBytes: DownloadLibrary.defaultMaxAttachmentBytes,
+                maxImageSourceBytes: DownloadLibrary.defaultMaxImageSourceBytes
+            )
         }
 
         static func == (lhs: Entry, rhs: Entry) -> Bool {
@@ -29,38 +53,42 @@ enum DownloadLibrary {
         }
     }
 
-    private static func symbolName(for url: URL) -> String {
+    private static func fileMetadata(for url: URL) -> (symbolName: String, isRasterImage: Bool) {
         let ext = url.pathExtension.lowercased()
-        if ["ipa", "apk", "zip", "rar", "7z", "tar", "gz", "xz", "dmg", "pkg", "deb"].contains(ext) {
-            return "archivebox"
+        if ext.isEmpty {
+            return ("doc", false)
+        }
+        if archiveExtensions.contains(ext) {
+            return ("archivebox", false)
         }
         if ext == "md" || ext == "markdown" {
-            return "doc.text"
+            return ("doc.text", false)
         }
-        guard let type = UTType(filenameExtension: ext) else { return "doc" }
-        if type.conforms(to: .image) { return "photo" }
-        if type.conforms(to: .pdf) { return "doc.richtext" }
-        if type.conforms(to: .spreadsheet) || ext == "csv" || ext == "tsv" { return "tablecells" }
-        if type.conforms(to: .audio) { return "waveform" }
-        if type.conforms(to: .movie) || type.conforms(to: .video) { return "film" }
+        guard let type = UTType(filenameExtension: ext) else { return ("doc", false) }
+        let isImage = type.conforms(to: .image)
+        let isRasterImage = isImage && !type.conforms(to: .svg)
+        if isImage { return ("photo", isRasterImage) }
+        if type.conforms(to: .pdf) { return ("doc.richtext", false) }
+        if type.conforms(to: .spreadsheet) || ext == "csv" || ext == "tsv" { return ("tablecells", false) }
+        if type.conforms(to: .audio) { return ("waveform", false) }
+        if type.conforms(to: .movie) || type.conforms(to: .video) { return ("film", false) }
         if type.conforms(to: .sourceCode) || type.conforms(to: .json) || type.conforms(to: .plainText) {
-            return "doc.text"
+            return ("doc.text", false)
         }
-        return "doc"
+        return ("doc", false)
     }
 
     static func entries(in folder: URL) throws -> [Entry] {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]
         let urls: [URL]
         do {
             urls = try FileManager.default.contentsOfDirectory(
-                at: folder, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
+                at: folder, includingPropertiesForKeys: entryResourceKeys, options: [.skipsHiddenFiles]
             )
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return []
         }
         let items: [Entry] = urls.compactMap { url in
-            guard let values = try? url.resourceValues(forKeys: keys),
+            guard let values = try? url.resourceValues(forKeys: entryResourceKeySet),
                   values.isRegularFile == true, values.isSymbolicLink != true else { return nil }
             return Entry(url: url, date: values.contentModificationDate, size: values.fileSize)
         }
@@ -207,16 +235,27 @@ enum DownloadLibrary {
         return destination
     }
 
-    static func canAttachToChat(_ entry: Entry, maxBytes: Int = 16 * 1024 * 1024,
-                                maxImageSourceBytes: Int = 64 * 1024 * 1024) -> Bool {
-        if let size = entry.size, size <= 0 { return false }
-        let declaredType = UTType(filenameExtension: entry.url.pathExtension)
-        let isRasterImage = declaredType?.conforms(to: .image) == true && declaredType?.conforms(to: .svg) != true
+    private static func evaluateAttachability(size: Int?, isRasterImage: Bool,
+                                              maxBytes: Int, maxImageSourceBytes: Int) -> Bool {
+        if let size, size <= 0 { return false }
         let limit = isRasterImage ? maxImageSourceBytes : maxBytes
-        if let size = entry.size {
+        if let size {
             return size <= limit
         }
         return true
+    }
+
+    static func canAttachToChat(_ entry: Entry, maxBytes: Int = 16 * 1024 * 1024,
+                                maxImageSourceBytes: Int = 64 * 1024 * 1024) -> Bool {
+        if maxBytes == defaultMaxAttachmentBytes && maxImageSourceBytes == defaultMaxImageSourceBytes {
+            return entry.isAttachableAtDefaultLimits
+        }
+        return evaluateAttachability(
+            size: entry.size,
+            isRasterImage: entry.isRasterImage,
+            maxBytes: maxBytes,
+            maxImageSourceBytes: maxImageSourceBytes
+        )
     }
 
     static func matching(_ query: String, in entries: [Entry]) -> [Entry] {

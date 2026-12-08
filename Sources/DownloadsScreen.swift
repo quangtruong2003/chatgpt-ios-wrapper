@@ -314,9 +314,10 @@ struct DownloadsScreen: View {
             }
 
             if !visible.isEmpty {
+                let chatCanAttach = browser.canAttachToActiveChat
                 Section {
                     ForEach(visible) { file in
-                        let canAttach = browser.canAttachToActiveChat && DownloadLibrary.canAttachToChat(file)
+                        let canAttach = chatCanAttach && DownloadLibrary.canAttachToChat(file)
                         DownloadFileRow(
                             file: file,
                             canAttach: canAttach,
@@ -624,10 +625,109 @@ private struct DownloadFileRow: View {
         }
     }
 
-    private var fileExtensionTag: String? {
-        let ext = file.url.pathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !ext.isEmpty, ext.count <= 6 else { return nil }
-        return ext.uppercased()
+    private func extensionTagBadge(_ tag: String) -> some View {
+        Text(tag)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func sizeText(_ size: Int) -> some View {
+        Text(Int64(size), format: .byteCount(style: .file))
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var metadataDot: some View {
+        Text("·")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    private func dateText(_ date: Date, wide: Bool) -> some View {
+        Text(wide
+             ? date.formatted(date: .abbreviated, time: .shortened)
+             : date.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private var metadataLine: some View {
+        if isWide {
+            if file.fileExtensionTag != nil || file.date != nil {
+                HStack(spacing: 5) {
+                    if let tag = file.fileExtensionTag {
+                        extensionTagBadge(tag)
+                    }
+                    if let date = file.date {
+                        dateText(date, wide: true)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+            }
+        } else if let size = file.size, let date = file.date {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) {
+                    if let tag = file.fileExtensionTag {
+                        extensionTagBadge(tag)
+                    }
+                    sizeText(size)
+                    metadataDot
+                    dateText(date, wide: false)
+                        .lineLimit(1)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        if let tag = file.fileExtensionTag {
+                            extensionTagBadge(tag)
+                        }
+                        sizeText(size)
+                    }
+                    dateText(date, wide: false)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                }
+            }
+        } else if let date = file.date {
+            if let tag = file.fileExtensionTag {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        extensionTagBadge(tag)
+                        dateText(date, wide: false)
+                            .lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        extensionTagBadge(tag)
+                        dateText(date, wide: false)
+                            .lineLimit(2)
+                            .truncationMode(.tail)
+                    }
+                }
+            } else {
+                dateText(date, wide: false)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+            }
+        } else if file.fileExtensionTag != nil || file.size != nil {
+            HStack(spacing: 5) {
+                if let tag = file.fileExtensionTag {
+                    extensionTagBadge(tag)
+                }
+                if let size = file.size {
+                    sizeText(size)
+                }
+            }
+        }
     }
 
     var body: some View {
@@ -656,37 +756,7 @@ private struct DownloadFileRow: View {
                             .truncationMode(.middle)
                             .layoutPriority(1)
 
-                        HStack(spacing: 5) {
-                            if let tag = fileExtensionTag {
-                                Text(tag)
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            if !isWide, let size = file.size {
-                                Text(Int64(size), format: .byteCount(style: .file))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                if file.date != nil {
-                                    Text("·")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            if let date = file.date {
-                                Text(isWide
-                                     ? date.formatted(date: .abbreviated, time: .shortened)
-                                     : date.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
-                        }
+                        metadataLine
                     }
                     .layoutPriority(1)
 

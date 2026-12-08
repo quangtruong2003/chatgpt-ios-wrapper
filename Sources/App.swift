@@ -52,7 +52,7 @@ struct ChatGPTWrapperApp: App {
                     guard !Self.toolbarUITest else { return }
                     switch value {
                     case .active:
-                        browser.recover()
+                        browser.handleSceneActive()
                     case .inactive:
                         browser.handleSceneInactive()
                     case .background:
@@ -66,7 +66,7 @@ struct ChatGPTWrapperApp: App {
 }
 
 struct BrowserNotice: Identifiable, Equatable {
-    enum Kind: Equatable { case info, warning, error }
+    enum Kind: Equatable { case info, success, warning, error }
     let id = UUID()
     let text: String
     let kind: Kind
@@ -236,7 +236,7 @@ struct BrowserScreen: View {
                 toolbarState: status.toolbarState,
                 failureState: status.failureState
             )
-            FailureOverlayView(browser: browser, failureState: status.failureState)
+            FailureOverlayView(browser: browser, failureState: status.failureState, bannerState: status.bannerState)
         }
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
@@ -274,11 +274,14 @@ private struct WebSurfaceHost: View {
 private struct FailureOverlayView: View {
     let browser: Browser
     @ObservedObject var failureState: BrowserFailureState
+    @ObservedObject var bannerState: BrowserBannerState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
             if let failure = failureState.failure {
+                let offline = bannerState.isOffline
+                    || failure == NSLocalizedString("You're offline. Check your connection and try again.", comment: "")
                 VStack(spacing: 20) {
                     ZStack {
                         Circle()
@@ -288,7 +291,7 @@ private struct FailureOverlayView: View {
                                 Circle()
                                     .stroke(Color.white.opacity(0.14), lineWidth: 0.5)
                             )
-                        Image(systemName: "wifi.exclamationmark")
+                        Image(systemName: offline ? "wifi.slash" : "exclamationmark.triangle")
                             .font(.system(size: 28, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
@@ -350,7 +353,13 @@ private struct TopProgressStrip: View {
             if let progress = progressState.progress {
                 let clamped = max(0.04, min(progress, 1.0))
                 Rectangle()
-                    .fill(Color.primary.opacity(0.85))
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.accentColor.opacity(0.85), Color.primary.opacity(0.95)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
                     .frame(height: 2)
                     .scaleEffect(x: clamped, y: 1, anchor: .leading)
                     .transition(.opacity)
@@ -446,6 +455,7 @@ private struct TopStatusBanners: View {
     private func noticeSymbol(_ kind: BrowserNotice.Kind) -> String {
         switch kind {
         case .info: return "info.circle.fill"
+        case .success: return "checkmark.circle.fill"
         case .warning: return "exclamationmark.triangle.fill"
         case .error: return "xmark.circle.fill"
         }
@@ -454,8 +464,18 @@ private struct TopStatusBanners: View {
     private func noticeTint(_ kind: BrowserNotice.Kind) -> Color {
         switch kind {
         case .info: return .secondary
+        case .success: return .green
         case .warning: return .yellow
         case .error: return .red
+        }
+    }
+
+    private func noticeBorderColor(_ kind: BrowserNotice.Kind) -> Color {
+        switch kind {
+        case .info: return Color.white.opacity(0.14)
+        case .success: return Color.green.opacity(0.28)
+        case .warning: return Color.yellow.opacity(0.28)
+        case .error: return Color.red.opacity(0.30)
         }
     }
 
@@ -472,6 +492,7 @@ private struct TopStatusBanners: View {
             if bannerState.isOffline {
                 HStack(spacing: 8) {
                     Image(systemName: "wifi.slash")
+                        .foregroundStyle(.orange)
                     Text(NSLocalizedString("No internet connection", comment: ""))
                         .font(.footnote.weight(.medium))
                     Spacer(minLength: 8)
@@ -480,11 +501,16 @@ private struct TopStatusBanners: View {
                     } label: {
                         Text(NSLocalizedString("Retry", comment: ""))
                             .font(.footnote.weight(.semibold))
-                            .padding(.horizontal, 10)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Color.primary.opacity(0.14), in: Capsule())
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .fixedSize()
                 }
                 .padding(.leading, 14)
                 .padding(.trailing, 6)
@@ -496,7 +522,7 @@ private struct TopStatusBanners: View {
                         Capsule().fill(.ultraThinMaterial)
                     }
                 }
-                .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 0.5))
+                .overlay(Capsule().stroke(Color.orange.opacity(0.26), lineWidth: 0.5))
                 .shadow(color: .black.opacity(0.26), radius: 10, y: 4)
                 .frame(maxWidth: 560)
                 .padding(.horizontal, 12)
@@ -551,7 +577,7 @@ private struct TopStatusBanners: View {
                     }
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(Color.white.opacity(0.14), lineWidth: 0.5)
+                            .stroke(noticeBorderColor(notice.kind), lineWidth: 0.5)
                     )
                     .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
                     .frame(maxWidth: 560)
@@ -759,7 +785,7 @@ private struct TopDownloadBanners: View {
                     }
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(Color.white.opacity(0.14), lineWidth: 0.5)
+                            .stroke(Color.green.opacity(0.28), lineWidth: 0.5)
                     )
                     .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
                     .frame(maxWidth: 560)
@@ -861,6 +887,7 @@ struct WebContainer: UIViewRepresentable {
         surface.openResponseList = { [weak browser] in browser?.openResponseList() }
         surface.copyLastResponse = { [weak browser] in browser?.copyLatestResponse() }
         surface.copyChatLink = { [weak browser] in browser?.copyCurrentChatLink() }
+        surface.openChatLinks = { [weak browser] in browser?.openChatLinks() }
         surface.exportChat = { [weak browser] in browser?.exportConversation() }
         surface.adjustPageZoom = { [weak browser] delta, announceVisually in
             browser?.adjustPageZoom(delta, announceVisually: announceVisually)
@@ -919,12 +946,15 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
     private let networkMonitor = NWPathMonitor()
     private let networkQueue = DispatchQueue(label: "com.quangtruong.chatgptweb.network")
+    private let downloadFileQueue = DispatchQueue(label: "com.quangtruong.chatgptweb.downloadFiles")
     private var reconnectPending = false
+    private var isSceneActive = false
     var started = false
     private var terminated = false
     private var restoring: URL?
     private var navigationRevision = 0
     private var openingResponseList = false
+    private var openingChatLinks = false
     private var exportToken: UUID?
     private var exportingConversation: Bool { exportToken != nil }
     private var showImmediateProgressOnStart = false
@@ -1006,7 +1036,22 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         status.notice = nil
     }
 
+    private func updateIdleTimer() {
+        let shouldKeepAwake = isSceneActive && status.toolbarSettings.keepScreenAwake
+        if UIApplication.shared.isIdleTimerDisabled != shouldKeepAwake {
+            UIApplication.shared.isIdleTimerDisabled = shouldKeepAwake
+        }
+    }
+
+    func handleSceneActive() {
+        isSceneActive = true
+        updateIdleTimer()
+        recover()
+    }
+
     func handleSceneInactive() {
+        isSceneActive = false
+        updateIdleTimer()
         // System TCC ("Allow Camera") and pasteboard ("Allow Paste") prompts
         // temporarily transition scenePhase to .inactive; keep in-flight paste
         // and permission requests alive, while releasing an active camera stream.
@@ -1019,6 +1064,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func handleSceneBackground() {
+        isSceneActive = false
+        updateIdleTimer()
         clearPendingImagePreview()
         cancelClipboardPicker()
         cancelQuickCamera()
@@ -1165,21 +1212,24 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             recordScrollSnapshot(body, for: current)
 
         case "download":
-            guard let raw = body["url"] as? String, raw.utf8.count <= 16_384,
-                  let url = URL(string: raw), Self.directDownloadURL(url) else { return }
+            guard let raw = body["url"] as? String,
+                  let url = Self.parsedExternalBridgeURL(from: raw) else { return }
+            let explicit = (body["explicit"] as? Bool) == true
+            guard Self.directDownloadURL(url) ||
+                  (explicit && (Self.internalURL(url) || Self.validatedExternalWebURL(url) != nil)) else { return }
             startFileDownload(URLRequest(url: url))
 
         case "openURL":
-            guard let raw = body["url"] as? String, raw.utf8.count <= 16_384,
-                  let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-                  url.host != nil, url.user == nil, url.password == nil,
-                  !Self.internalURL(url) else { return }
+            guard let raw = body["url"] as? String,
+                  let url = Self.parsedExternalBridgeURL(from: raw) else { return }
             if Self.oauthNavigationURL(url, from: webView.url) {
                 webView.load(URLRequest(url: url))
             } else if Self.directDownloadURL(url) {
                 startFileDownload(URLRequest(url: url))
-            } else {
-                openExternal(url)
+            } else if let externalWebURL = Self.validatedExternalWebURL(url), !Self.internalURL(externalWebURL) {
+                openExternal(externalWebURL)
+            } else if let appURL = Self.safeExternalAppURL(url) {
+                openExternal(appURL)
             }
 
         case "imageLoading":
@@ -1218,60 +1268,81 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             let sourceURL = webView.url
             pendingImageURL = sourceURL
             Task { @MainActor [weak self] in
-                guard let self else { return }
                 do {
                     let file = try await Task.detached(priority: .userInitiated) {
                         try ImagePreviewFile.create(base64: encoded)
                     }.value
-                    guard self.imagePreviewToken == token,
-                          self.navigationRevision == revision,
-                          self.webView.url == sourceURL,
-                          !self.terminated,
-                          self.status.failure == nil else {
-                        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
-                        if self.imagePreviewToken == token {
-                            self.clearPendingImagePreview()
+                    let tempFolder = file.deletingLastPathComponent()
+                    var handedOff = false
+                    defer {
+                        if !handedOff {
+                            try? FileManager.default.removeItem(at: tempFolder)
+                        }
+                    }
+                    guard QLPreviewController.canPreview(file as NSURL) else {
+                        if let browser = self, browser.imagePreviewToken == token {
+                            browser.clearPendingImagePreview()
+                            if browser.navigationRevision == revision,
+                               browser.webView.url == sourceURL,
+                               !browser.terminated,
+                               browser.status.failure == nil {
+                                browser.showNotice("Unable to preview this image.")
+                            }
                         }
                         return
                     }
-                    guard let root = self.presenter(),
-                          root.viewIfLoaded?.window != nil else {
-                        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
-                        self.clearPendingImagePreview()
-                        self.showNotice("Unable to preview this image.")
+                    for attempt in 0...6 {
+                        guard let browser = self else { return }
+                        guard browser.imagePreviewToken == token,
+                              browser.navigationRevision == revision,
+                              browser.webView.url == sourceURL,
+                              !browser.terminated,
+                              browser.status.failure == nil else {
+                            if browser.imagePreviewToken == token {
+                                browser.clearPendingImagePreview()
+                            }
+                            return
+                        }
+                        guard let root = browser.presenter(),
+                              root.viewIfLoaded?.window != nil else {
+                            browser.clearPendingImagePreview()
+                            browser.showNotice("Unable to preview this image.")
+                            return
+                        }
+                        if Self.hasActiveImagePreview(from: root) {
+                            browser.clearPendingImagePreview()
+                            return
+                        }
+                        if Self.isPresentationBusy(on: root) || Self.presentationTarget(from: root) == nil {
+                            if attempt < 6 {
+                                try? await Task.sleep(nanoseconds: 150_000_000)
+                                continue
+                            }
+                            browser.clearPendingImagePreview()
+                            browser.showNotice("Unable to preview this image.")
+                            return
+                        }
+                        guard let target = Self.presentationTarget(from: root) else {
+                            browser.clearPendingImagePreview()
+                            browser.showNotice("Unable to preview this image.")
+                            return
+                        }
+                        let preview = NativeImagePreviewController(file: file)
+                        preview.modalPresentationStyle = .fullScreen
+                        handedOff = true
+                        browser.clearPendingImagePreview()
+                        target.present(preview, animated: true)
+                        browser.playTapFeedback()
                         return
                     }
-                    if Self.hasActiveImagePreview(from: root) {
-                        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
-                        self.clearPendingImagePreview()
-                        return
-                    }
-                    guard !root.isBeingPresented, !root.isBeingDismissed,
-                          let target = Self.presentationTarget(from: root) else {
-                        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
-                        self.clearPendingImagePreview()
-                        self.showNotice("Unable to preview this image.")
-                        return
-                    }
-                    guard QLPreviewController.canPreview(file as NSURL) else {
-                        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
-                        self.clearPendingImagePreview()
-                        self.showNotice("Unable to preview this image.")
-                        return
-                    }
-                    let preview = NativeImagePreviewController(file: file)
-                    preview.modalPresentationStyle = .fullScreen
-                    self.clearPendingImagePreview()
-                    target.present(preview, animated: true)
-                    self.playTapFeedback()
                 } catch {
-                    guard self.imagePreviewToken == token else { return }
-                    self.clearPendingImagePreview()
-                    guard self.navigationRevision == revision,
-                          self.webView.url == sourceURL,
-                          !self.terminated,
-                          self.status.failure == nil else { return }
-                    self.showNotice("Unable to preview this image.")
+                    guard let browser = self, browser.imagePreviewToken == token else { return }
+                    browser.clearPendingImagePreview()
+                    guard browser.navigationRevision == revision,
+                          browser.webView.url == sourceURL,
+                          !browser.terminated,
+                          browser.status.failure == nil else { return }
+                    browser.showNotice("Unable to preview this image.")
                 }
             }
 
@@ -1312,10 +1383,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                text.utf8.count <= 1_000_000 {
                 textItems.append(text)
             }
-            if let rawURL = body["url"] as? String, rawURL.utf8.count <= 16_384,
-               let url = URL(string: rawURL),
-               ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-               url.host != nil, url.user == nil, url.password == nil {
+            if let rawURL = body["url"] as? String,
+               let parsed = Self.parsedExternalBridgeURL(from: rawURL),
+               let url = Self.validatedExternalWebURL(parsed) {
                 textItems.append(url)
             }
             if textItems.isEmpty,
@@ -1376,7 +1446,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 self.showNotice("Unable to open the share menu. Please try again.")
                 return
             }
-            if Self.isPresentationDismissing(on: root) {
+            if Self.isPresentationBusy(on: root) || Self.presentationTarget(from: root) == nil {
                 if remainingRetries > 0 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                         guard let self else {
@@ -1448,7 +1518,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func openSettings() {
-        guard !openingResponseList, !exportingConversation, !status.showSettings, !status.showDownloads, interaction.isIdle,
+        guard !openingResponseList, !openingChatLinks, !exportingConversation, !status.showSettings, !status.showDownloads, interaction.isIdle,
               !status.pasting, !status.capturingScreenshot,
               cameraToken == nil, clipboardToken == nil, photoPickerToken == nil,
               webView.window?.rootViewController?.presentedViewController == nil else { return }
@@ -1465,11 +1535,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             panelOpacity: next.panelOpacity,
             hapticsEnabled: next.hapticsEnabled,
             fastCameraCapture: next.fastCameraCapture,
-            webPageZoom: next.webPageZoom
+            webPageZoom: next.webPageZoom,
+            openLinksExternally: next.openLinksExternally,
+            keepScreenAwake: next.keepScreenAwake
         )
         guard next != status.toolbarSettings else { return }
         let zoomChanged = abs(next.webPageZoom - status.toolbarSettings.webPageZoom) >= 0.005
         let fastCameraChanged = next.fastCameraCapture != status.toolbarSettings.fastCameraCapture
+        let keepScreenAwakeChanged = next.keepScreenAwake != status.toolbarSettings.keepScreenAwake
         status.toolbarSettings = next
         if saveImmediately {
             settingsSaveWorkItem?.cancel()
@@ -1486,6 +1559,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             }
         }
         if fastCameraChanged && cameraToken == nil { releaseIdleResources() }
+        if keepScreenAwakeChanged { updateIdleTimer() }
     }
 
     private func scheduleToolbarSettingsPersistence() {
@@ -1571,7 +1645,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func openResponseList() {
-        guard !openingResponseList, !exportingConversation, !status.showSettings, !status.showDownloads,
+        guard !openingResponseList, !openingChatLinks, !exportingConversation, !status.showSettings, !status.showDownloads,
               status.failure == nil, !terminated, interaction.isIdle,
               let route = webView.url, Self.internalURL(route),
               webView.window?.rootViewController?.presentedViewController == nil,
@@ -1584,6 +1658,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             self.openingResponseList = false
             guard let root, self.navigationRevision == revision,
                   self.webView.url == route, self.interaction.isIdle,
+                  !self.openingChatLinks, !self.exportingConversation,
                   !self.status.showSettings, !self.status.showDownloads,
                   self.webView.window?.rootViewController?.presentedViewController == nil,
                   root.viewIfLoaded?.window != nil,
@@ -1799,7 +1874,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 UIPasteboard.general.string = text
             }
             self.playNotificationFeedback(.success)
-            self.showNotice("Latest response copied.", kind: .info, actionTitle: NSLocalizedString("Share", comment: "")) { [weak self] in
+            self.showNotice("Latest response copied.", kind: .success, actionTitle: NSLocalizedString("Share", comment: "")) { [weak self] in
                 self?.presentShareSheet(items: [text])
             }
         }
@@ -1812,13 +1887,121 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
         UIPasteboard.general.string = url.absoluteString
         playNotificationFeedback(.success)
-        showNotice("Chat link copied.", kind: .info, actionTitle: NSLocalizedString("Share", comment: "")) { [weak self] in
+        showNotice("Chat link copied.", kind: .success, actionTitle: NSLocalizedString("Share", comment: "")) { [weak self] in
             self?.presentShareSheet(items: [url])
         }
     }
 
+    func openChatLinks() {
+        guard !openingChatLinks, !openingResponseList, !exportingConversation,
+              !status.showSettings, !status.showDownloads,
+              status.failure == nil, !terminated, interaction.isIdle,
+              let route = webView.url, Self.internalURL(route),
+              webView.window?.rootViewController?.presentedViewController == nil,
+              let root = presenter(),
+              Self.presentationTarget(from: root) != nil else { return }
+        openingChatLinks = true
+        let revision = navigationRevision
+        webView.evaluateJavaScript("window.__chatWrapper?.chatLinks?.()") { [weak self, weak root] result, error in
+            guard let self else { return }
+            self.openingChatLinks = false
+            guard let root, self.navigationRevision == revision,
+                  self.webView.url == route, !self.terminated, self.status.failure == nil,
+                  self.interaction.isIdle, !self.openingResponseList, !self.exportingConversation,
+                  !self.status.showSettings, !self.status.showDownloads,
+                  self.webView.window?.rootViewController?.presentedViewController == nil,
+                  root.viewIfLoaded?.window != nil,
+                  let target = Self.presentationTarget(from: root) else { return }
+            guard error == nil, let payload = result as? [String: Any],
+                  let rawItems = payload["items"] as? [[String: Any]] else {
+                self.showNotice("Unable to open this link. Please try again.")
+                return
+            }
+
+            var seenURLs: Set<URL> = []
+            let entries: [ChatLinkEntry] = rawItems.compactMap { item in
+                guard let rawURL = item["url"] as? String,
+                      let url = Self.parsedExternalBridgeURL(from: rawURL),
+                      seenURLs.insert(url).inserted else { return nil }
+                let isDownload = item["isDownload"] as? Bool ?? false
+                let rawAppScheme = item["isAppScheme"] as? Bool ?? false
+                if isDownload {
+                    guard ExternalLinkPolicy.directDownloadURL(url) || ExternalLinkPolicy.validatedExternalWebURL(url) != nil else {
+                        return nil
+                    }
+                } else {
+                    let validWeb = ExternalLinkPolicy.validatedExternalWebURL(url) != nil
+                        && !ExternalLinkPolicy.isInternalURL(url)
+                        && !Self.oauthNavigationURL(url, from: route)
+                    let validApp = ExternalLinkPolicy.safeExternalAppURL(url) != nil
+                    guard validWeb || validApp else { return nil }
+                }
+                let isAppScheme = !isDownload && (rawAppScheme || ExternalLinkPolicy.safeExternalAppURL(url) != nil)
+                let rawTitle = ((item["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawHost = ((item["host"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallbackHost: String
+                if isAppScheme {
+                    fallbackHost = url.scheme?.lowercased() ?? ""
+                } else {
+                    let host = (url.host ?? "").lowercased()
+                    fallbackHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+                }
+                let host = rawHost.isEmpty ? fallbackHost : rawHost
+                let title = rawTitle.isEmpty ? (host.isEmpty ? url.absoluteString : host) : rawTitle
+                return ChatLinkEntry(
+                    url: url,
+                    title: String(title.prefix(160)),
+                    host: String(host.prefix(120)),
+                    isDownload: isDownload,
+                    isAppScheme: isAppScheme
+                )
+            }
+
+            let controller = ChatLinksController(
+                entries: entries,
+                onOpen: { [weak self] entry in
+                    guard let self else { return }
+                    if entry.isDownload {
+                        self.startFileDownload(URLRequest(url: entry.url))
+                    } else {
+                        self.openExternal(entry.url)
+                    }
+                },
+                onShare: { [weak self] entry in
+                    self?.presentShareSheet(items: [entry.url])
+                },
+                onCopyFeedback: { [weak self] in
+                    self?.playNotificationFeedback(.success)
+                }
+            )
+            let nav = UINavigationController(rootViewController: controller)
+            nav.modalPresentationStyle = .pageSheet
+            let preferredHeight: CGFloat = entries.count < 6
+                ? min(560, max(280, 120 + CGFloat(entries.count) * 72))
+                : 620
+            nav.preferredContentSize = CGSize(width: 540, height: preferredHeight)
+            if let sheet = nav.sheetPresentationController {
+                let count = entries.count
+                if count < 6 && !root.traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
+                    let compact = UISheetPresentationController.Detent.Identifier("chatLinksCompact")
+                    sheet.detents = [.custom(identifier: compact) { context in
+                        min(context.maximumDetentValue * 0.85, max(220, 110 + CGFloat(count) * 72))
+                    }, .large()]
+                    sheet.selectedDetentIdentifier = compact
+                } else {
+                    sheet.detents = [.medium(), .large()]
+                    sheet.selectedDetentIdentifier = .large
+                }
+                sheet.prefersGrabberVisible = true
+                sheet.preferredCornerRadius = 22
+            }
+            target.present(nav, animated: true)
+            self.playTapFeedback()
+        }
+    }
+
     func exportConversation() {
-        guard !openingResponseList, !exportingConversation,
+        guard !openingResponseList, !openingChatLinks, !exportingConversation,
               interaction.isIdle, !status.pasting, !status.capturingScreenshot,
               cameraToken == nil, clipboardToken == nil, photoPickerToken == nil,
               !status.showSettings, !status.showDownloads,
@@ -1969,7 +2152,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     private func presentNativeUpdateAlert(outcome: UpdateCheckOutcome) {
-        guard interaction.isIdle, !openingResponseList, !exportingConversation,
+        guard interaction.isIdle, !openingResponseList, !openingChatLinks, !exportingConversation,
               cameraToken == nil, clipboardToken == nil, photoPickerToken == nil,
               !status.pasting, !status.capturingScreenshot,
               let root = presenter(),
@@ -2027,7 +2210,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     private func presentUpdateCheckErrorAlert() {
-        guard interaction.isIdle, !openingResponseList, !exportingConversation,
+        guard interaction.isIdle, !openingResponseList, !openingChatLinks, !exportingConversation,
               cameraToken == nil, clipboardToken == nil, photoPickerToken == nil,
               !status.pasting, !status.capturingScreenshot,
               let root = presenter(),
@@ -2129,7 +2312,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func openPhotoPickerFromControl(on surface: BrowserSurfaceView?) {
-        guard !openingResponseList, !exportingConversation,
+        guard !openingResponseList, !openingChatLinks, !exportingConversation,
               interaction.isIdle, !status.pasting, cameraToken == nil, clipboardToken == nil,
               photoPickerToken == nil else { return }
         guard let route = Self.attachmentRoute(webView.url), status.failure == nil, !terminated else {
@@ -2212,7 +2395,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func beginClipboardPicker(on surface: BrowserSurfaceView) -> Bool {
-        guard !openingResponseList, !exportingConversation,
+        guard !openingResponseList, !openingChatLinks, !exportingConversation,
               !status.pasting, cameraToken == nil, clipboardToken == nil,
               let route = Self.attachmentRoute(webView.url), status.failure == nil, !terminated else {
             surface.hideClipboardPicker()
@@ -2294,7 +2477,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func pasteFromControl() {
-        guard !openingResponseList, !exportingConversation,
+        guard !openingResponseList, !openingChatLinks, !exportingConversation,
               interaction.isIdle, !status.pasting, cameraToken == nil, clipboardToken == nil else { return }
         guard let route = Self.attachmentRoute(webView.url), status.failure == nil, !terminated else {
             playNotificationFeedback(.error)
@@ -2401,10 +2584,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         // Paste never interrupts focus with a modal alert; non-modal top banners
         // explain actionable failures while keeping successful/forwarded handoffs silent.
         switch result as? String {
-        case "ok":
+        case "ok", "files-forwarded":
             playNotificationFeedback(.success)
-        case "files-forwarded":
-            break
         case "partial":
             playNotificationFeedback(.warning)
             showNotice("Some clipboard content could not be pasted.", kind: .warning)
@@ -2462,7 +2643,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func beginQuickCamera(on surface: BrowserSurfaceView) -> Bool {
-        guard !openingResponseList, !exportingConversation,
+        guard !openingResponseList, !openingChatLinks, !exportingConversation,
               interaction.isIdle, cameraToken == nil, clipboardToken == nil, photoPickerToken == nil,
               !status.pasting, status.failure == nil, !terminated,
               let route = Self.attachmentRoute(webView.url) else { return false }
@@ -2787,7 +2968,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func captureFromControl(sourceRect: CGRect? = nil) {
-        guard !openingResponseList, !exportingConversation,
+        guard !openingResponseList, !openingChatLinks, !exportingConversation,
               interaction.isIdle, !status.capturingScreenshot else { return }
         guard webView.window != nil, !webView.bounds.isEmpty,
               status.failure == nil, !terminated else {
@@ -2911,6 +3092,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func start() {
         guard !started else { return }
         started = true
+        isSceneActive = (UIApplication.shared.applicationState == .active)
+        updateIdleTimer()
         Task.detached(priority: .utility) {
             ImagePreviewFile.sweepStaleTemporaryItems()
         }
@@ -3026,6 +3209,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         downloadEpoch &+= 1
         openingResponseList = false
+        openingChatLinks = false
         exportToken = nil
         startingDownloads = 0
         recentDownloadRequests.removeAll()
@@ -3141,9 +3325,19 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     private static func internalURL(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
-        return host == "chatgpt.com" || host.hasSuffix(".chatgpt.com")
-            || host == "openai.com" || host.hasSuffix(".openai.com")
+        ExternalLinkPolicy.isInternalURL(url)
+    }
+
+    static func validatedExternalWebURL(_ url: URL) -> URL? {
+        ExternalLinkPolicy.validatedExternalWebURL(url)
+    }
+
+    static func safeExternalAppURL(_ url: URL) -> URL? {
+        ExternalLinkPolicy.safeExternalAppURL(url)
+    }
+
+    static func parsedExternalBridgeURL(from raw: String) -> URL? {
+        ExternalLinkPolicy.parsedExternalBridgeURL(from: raw)
     }
 
     private static func isOAuthHost(_ host: String) -> Bool {
@@ -3194,22 +3388,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     // Only explicit file URLs are diverted from the normal in-app browser.
     // No HEAD probe, no cookie export, and no extra network request for ordinary links.
     private static func directDownloadURL(_ url: URL) -> Bool {
-        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-              url.user == nil, url.password == nil,
-              let host = url.host?.lowercased() else { return false }
-        let path = url.path.lowercased()
-        if host == "github.com" {
-            return path.contains("/releases/download/") || path.contains("/releases/latest/download/")
-        }
-        if host == "release-assets.githubusercontent.com" ||
-            host == "objects.githubusercontent.com" || host == "codeload.github.com" { return true }
-        if host == "chatgpt.com" &&
-            (path.hasPrefix("/backend-api/files/") && path.hasSuffix("/download") ||
-             path == "/backend-api/estuary/content") { return true }
-        let extensions: Set<String> = ["ipa", "apk", "zip", "rar", "7z", "tar", "gz", "xz",
-            "dmg", "exe", "msi", "pdf", "docx", "xlsx", "pptx", "csv", "epub",
-            "mobileconfig", "deb", "pkg"]
-        return extensions.contains(url.pathExtension.lowercased())
+        ExternalLinkPolicy.directDownloadURL(url)
     }
 
     private func startFileDownload(_ request: URLRequest) {
@@ -3507,7 +3686,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func openDownloadsHub() {
-        guard !openingResponseList, !exportingConversation, !status.showDownloads, !status.showSettings, interaction.isIdle,
+        guard !openingResponseList, !openingChatLinks, !exportingConversation, !status.showDownloads, !status.showSettings, interaction.isIdle,
               !status.pasting, !status.capturingScreenshot,
               cameraToken == nil, clipboardToken == nil, photoPickerToken == nil,
               webView.window?.rootViewController?.presentedViewController == nil else { return }
@@ -3523,30 +3702,49 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         return documents.appendingPathComponent("Downloads", isDirectory: true)
     }
 
-    private func openSafariSheet(_ url: URL, remainingRetries: Int = 4) {
-        guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
+    private func showLinkFailureNotice(for url: URL) {
+        if let copyURL = Self.validatedExternalWebURL(url) ?? Self.safeExternalAppURL(url) {
+            showNotice("Unable to open this link. Please try again.", kind: .error,
+                       actionTitle: NSLocalizedString("Copy link", comment: "")) { [weak self] in
+                UIPasteboard.general.string = copyURL.absoluteString
+                self?.playNotificationFeedback(.success)
+                self?.showNotice("Link copied.", kind: .success)
+            }
+        } else {
+            showNotice("Unable to open this link. Please try again.", kind: .error)
+        }
+    }
+
+    private func openSafariSheet(_ url: URL, remainingRetries: Int = 6) {
+        guard let validURL = Self.validatedExternalWebURL(url) else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             guard let root = self.presenter(), root.viewIfLoaded?.window != nil else {
-                self.showNotice("Unable to open this link. Please try again.")
-                return
-            }
-            if Self.isPresentationDismissing(on: root) {
                 if remainingRetries > 0 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                        self?.openSafariSheet(url, remainingRetries: remainingRetries - 1)
+                        self?.openSafariSheet(validURL, remainingRetries: remainingRetries - 1)
                     }
                 } else {
-                    self.showNotice("Unable to open this link. Please try again.")
+                    self.showLinkFailureNotice(for: validURL)
+                }
+                return
+            }
+            if Self.isPresentationBusy(on: root) || Self.presentationTarget(from: root) == nil {
+                if remainingRetries > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                        self?.openSafariSheet(validURL, remainingRetries: remainingRetries - 1)
+                    }
+                } else {
+                    self.showLinkFailureNotice(for: validURL)
                 }
                 return
             }
             guard let target = Self.presentationTarget(from: root) else {
-                self.showNotice("Unable to open this link. Please try again.")
+                self.showLinkFailureNotice(for: validURL)
                 return
             }
 
-            let safari = SFSafariViewController(url: url)
+            let safari = SFSafariViewController(url: validURL)
             safari.dismissButtonStyle = .close
             safari.preferredBarTintColor = UIColor(white: 0.08, alpha: 1)
             safari.preferredControlTintColor = .white
@@ -3561,27 +3759,40 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             }
 
             target.present(safari, animated: true)
+            self.playTapFeedback()
         }
     }
 
     private func openExternal(_ url: URL) {
-        let scheme = url.scheme?.lowercased() ?? ""
-        if scheme == "https" || scheme == "http" {
+        if let webURL = Self.validatedExternalWebURL(url) {
             let now = Date()
             // WKNavigationDelegate and WKUIDelegate can report the same target=_blank tap.
             // Suppress only the duplicate callback, not a later deliberate tap.
-            if lastExternalURL == url && now.timeIntervalSince(lastExternalOpenAt) < 0.8 { return }
-            lastExternalURL = url
+            if lastExternalURL == webURL && now.timeIntervalSince(lastExternalOpenAt) < 0.8 { return }
+            lastExternalURL = webURL
             lastExternalOpenAt = now
-            openSafariSheet(url)
+            if status.toolbarSettings.openLinksExternally {
+                UIApplication.shared.open(webURL) { [weak self] success in
+                    guard !success else { return }
+                    DispatchQueue.main.async {
+                        self?.openSafariSheet(webURL)
+                    }
+                }
+            } else {
+                openSafariSheet(webURL)
+            }
             return
         }
 
-        if scheme == "mailto" || scheme == "tel" {
-            UIApplication.shared.open(url) { [weak self] success in
+        if let appURL = Self.safeExternalAppURL(url) {
+            let now = Date()
+            if lastExternalURL == appURL && now.timeIntervalSince(lastExternalOpenAt) < 0.8 { return }
+            lastExternalURL = appURL
+            lastExternalOpenAt = now
+            UIApplication.shared.open(appURL) { [weak self] success in
                 guard !success else { return }
                 DispatchQueue.main.async {
-                    self?.showNotice("Unable to open this link. Please try again.")
+                    self?.showLinkFailureNotice(for: appURL)
                 }
             }
         }
@@ -3628,6 +3839,16 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
         // Keep embedded HTTPS resources and frames inside the current page.
         if action.targetFrame?.isMainFrame == false {
+            if action.navigationType == .linkActivated,
+               ExternalLinkPolicy.shouldOpenSubframeLinkExternally(
+                   url,
+                   sourceURL: action.sourceFrame.request.url,
+                   isOAuth: Self.oauthNavigationURL(url, from: webView.url)
+               ) {
+                openExternal(url)
+                decisionHandler(.cancel)
+                return
+            }
             decisionHandler(["https", "about", "blob", "data"].contains(url.scheme?.lowercased() ?? "") ? .allow : .cancel)
             return
         }
@@ -3744,23 +3965,61 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if cancellingDownloads.contains(id) { return }
         untrackDownload(download)
         guard let url = downloads.removeValue(forKey: id) else { return }
-        let manager = FileManager.default
+        let epoch = downloadEpoch
+        let targetFolder: URL
         do {
-            let folder = try downloadsDirectory()
-            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-            let destination = DownloadLibrary.uniqueFileURL(
-                in: folder,
-                filename: url.lastPathComponent,
-                fileManager: manager
-            )
-            try manager.moveItem(at: url, to: destination)
-            try? manager.removeItem(at: url.deletingLastPathComponent())
-            status.download = DownloadedFile(url: destination)
-            playNotificationFeedback(.success)
+            targetFolder = try downloadsDirectory()
         } catch {
             // Keep the staged file available even if moving to Documents fails.
             status.download = DownloadedFile(url: url)
             showNotice("File downloaded, but could not be saved to Downloads. Open it to save a copy.", kind: .warning)
+            return
+        }
+        let queue = downloadFileQueue
+        Task { @MainActor [weak self] in
+            do {
+                let destination: URL = try await Task.detached(priority: .userInitiated) {
+                    try await withCheckedThrowingContinuation { continuation in
+                        queue.async {
+                            let manager = FileManager.default
+                            do {
+                                try manager.createDirectory(at: targetFolder, withIntermediateDirectories: true)
+                                let filename = url.lastPathComponent
+                                var movedURL: URL?
+                                for attempt in 0..<8 {
+                                    let candidate = DownloadLibrary.uniqueFileURL(
+                                        in: targetFolder,
+                                        filename: filename,
+                                        fileManager: manager
+                                    )
+                                    do {
+                                        try manager.moveItem(at: url, to: candidate)
+                                        movedURL = candidate
+                                        break
+                                    } catch let error as CocoaError where error.code == .fileWriteFileExists && attempt < 7 {
+                                        continue
+                                    }
+                                }
+                                guard let destination = movedURL else {
+                                    throw CocoaError(.fileWriteFileExists)
+                                }
+                                try? manager.removeItem(at: url.deletingLastPathComponent())
+                                continuation.resume(returning: destination)
+                            } catch {
+                                continuation.resume(throwing: error)
+                            }
+                        }
+                    }
+                }.value
+                guard let self, self.downloadEpoch == epoch else { return }
+                self.status.download = DownloadedFile(url: destination)
+                self.playNotificationFeedback(.success)
+            } catch {
+                guard let self, self.downloadEpoch == epoch else { return }
+                // Keep the staged file available even if moving to Documents fails.
+                self.status.download = DownloadedFile(url: url)
+                self.showNotice("File downloaded, but could not be saved to Downloads. Open it to save a copy.", kind: .warning)
+            }
         }
     }
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
@@ -3821,10 +4080,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         return presented
     }
 
-    private static func isPresentationDismissing(on viewController: UIViewController) -> Bool {
+    private static func isPresentationBusy(on viewController: UIViewController) -> Bool {
         viewController.isBeingDismissed
+            || viewController.isBeingPresented
             || viewController.presentedViewController?.isBeingDismissed == true
+            || viewController.presentedViewController?.isBeingPresented == true
             || viewController.presentedViewController?.presentedViewController?.isBeingDismissed == true
+            || viewController.presentedViewController?.presentedViewController?.isBeingPresented == true
     }
 
     private func presenter() -> UIViewController? {

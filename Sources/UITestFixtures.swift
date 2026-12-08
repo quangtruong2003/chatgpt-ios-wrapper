@@ -148,6 +148,24 @@ extension Browser {
             }
             return
         }
+        if ProcessInfo.processInfo.arguments.contains("--chat-links-ui-test") {
+            let fixture = """
+            <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+            <body style="background:#fff;color:#111;font:18px -apple-system;padding:24px">
+            <main>
+              <p>Chat links ready</p>
+              <p><a href="https://docs.swift.org/swift-book/">Swift Documentation</a></p>
+              <aside><button type="button"><a href="https://example.com/research-paper">Research Citation</a></button></aside>
+              <p><a href="https://example.com/report.pdf" download>Quarterly Report PDF</a></p>
+              <p><a href="mailto:support@example.com">Email Support</a></p>
+              <nav><a href="https://example.com/nav-excluded">Nav Link</a></nav>
+              <p><a href="https://chatgpt.com/c/internal-chat">Internal Chat</a></p>
+            </main>
+            </body></html>
+            """
+            webView.loadHTMLString(fixture, baseURL: home)
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--quick-camera-ui-test") ||
            ProcessInfo.processInfo.arguments.contains("--quick-camera-denied-ui-test") {
             let fixture = """

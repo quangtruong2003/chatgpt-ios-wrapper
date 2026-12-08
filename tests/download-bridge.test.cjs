@@ -1702,6 +1702,976 @@ checkComposerViewportCoalescing();
     sandbox.location.href = prevHref;
   }
 
+  // M1: Shadow DOM composedPath, SVGAElement, link-button resolution, external app schemes,
+  // signed attachment query params, unsafe scheme rejection, gesture refresh, deferred window.open
+  // proxy, HTMLAnchorElement.prototype.click hook, and R2 perf checks.
+  {
+    assert.ok(source.includes('if (!e.isTrusted) return;'), 'ToolbarWebKitTest.swift depends on exact isTrusted literal');
+
+    // Helper for DOM nodes with attributes, download, disabled, querySelectorAll, etc.
+    const makeDomNode = (tag, {attrs={}, parent=null, children=[], href=undefined, target='', isConnected=true, disabled=false, nodeType=1} = {}) => {
+      const node = {
+        nodeType, tagName: tag.toUpperCase(), parentElement: parent, childNodes: [], isConnected, disabled, target,
+        getAttribute: k => Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null,
+        hasAttribute: k => Object.prototype.hasOwnProperty.call(attrs, k),
+        matches(sel) {
+          return sel.split(',').some(part => {
+            let s = part.trim();
+            if (!s) return false;
+            const tagMatch = s.match(/^([a-z0-9-]+)(.*)$/i);
+            if (tagMatch) {
+              if (tagMatch[1].toLowerCase() !== tag.toLowerCase()) return false;
+              s = tagMatch[2];
+            }
+            if (!s) return true;
+            const attrRe = /^\[((?:\\.|[^=\]])+)(?:="([^"]*)")?\]/;
+            while (s.length) {
+              const m = s.match(attrRe);
+              if (!m) return false;
+              const attrName = m[1].replace(/\\:/g, ':');
+              if (m[2] !== undefined ? attrs[attrName] !== m[2] : !Object.prototype.hasOwnProperty.call(attrs, attrName)) return false;
+              s = s.slice(m[0].length);
+            }
+            return true;
+          });
+        },
+        closest(sel) {
+          for (let cur = this; cur; cur = cur.parentElement) {
+            if (cur.matches?.(sel)) return cur;
+          }
+          return null;
+        },
+        querySelectorAll(sel) {
+          const out = [];
+          const walk = n => {
+            for (const c of n.childNodes || []) {
+              if (c.nodeType !== 1) continue;
+              if (c.matches?.(sel)) out.push(c);
+              walk(c);
+            }
+          };
+          walk(this);
+          return out;
+        }
+      };
+      if (href !== undefined) node.href = href;
+      for (const c of children) {
+        if (c.nodeType === 1) c.parentElement = node;
+        node.childNodes.push(c);
+      }
+      return node;
+    };
+
+    // 1) Open Shadow DOM composedPath() scanning (inner anchor & outer light-DOM anchor).
+    const shadowHost = makeDomNode('my-card', { parent: main });
+    const shadowAnchor = makeDomNode('a', { attrs: { href: releaseURL }, href: releaseURL });
+    const shadowSpan = makeDomNode('span', { parent: shadowAnchor });
+    const shadowEvent = click(shadowHost, {
+      composedPath: () => [{ nodeType: 3 }, shadowSpan, shadowAnchor, { nodeType: 11 }, shadowHost, main]
+    });
+    assert.equal(shadowEvent.defaultPrevented, true, 'open shadow DOM anchor resolves via composedPath');
+    assert.equal(messages.at(-1).type, 'openURL');
+    assert.equal(messages.at(-1).url, releaseURL);
+
+    const lightOuterAnchor = makeDomNode('a', { attrs: { href: 'https://example.com/slotted' }, href: 'https://example.com/slotted', parent: main });
+    const slottedHost = makeDomNode('my-badge', { parent: lightOuterAnchor });
+    const slottedInnerSpan = makeDomNode('span'); // parentElement is null (stops at ShadowRoot)
+    const slottedEvent = click(slottedHost, {
+      composedPath: () => [slottedInnerSpan, { nodeType: 11 }, slottedHost, lightOuterAnchor, main]
+    });
+    assert.equal(slottedEvent.defaultPrevented, true, 'light-DOM anchor wrapping shadow host resolves via composedPath');
+    assert.equal(messages.at(-1).type, 'openURL');
+    assert.equal(messages.at(-1).url, 'https://example.com/slotted');
+
+    // 2) SVGAElement (SVGAnimatedString href.baseVal) + placeholder fallback.
+    const svgAnimatedHref = { baseVal: 'https://example.com/svg-target', animVal: 'https://example.com/svg-target', toString: () => '[object SVGAnimatedString]' };
+    const svgAnchor = makeDomNode('a', { attrs: { href: 'https://example.com/svg-target' }, href: svgAnimatedHref, parent: main });
+    const svgRect = makeDomNode('rect', { parent: svgAnchor });
+    assert.equal(click(svgRect).defaultPrevented, true, 'SVGAElement resolves href.baseVal');
+    assert.equal(messages.at(-1).type, 'openURL');
+    assert.equal(messages.at(-1).url, 'https://example.com/svg-target');
+
+    const svgPlaceholder = makeDomNode('a', {
+      attrs: { href: '#', 'data-href': 'https://example.com/svg-data' },
+      href: { baseVal: '#', toString: () => '[object SVGAnimatedString]' },
+      parent: main
+    });
+    assert.equal(click(svgPlaceholder).defaultPrevented, true, 'SVGAElement placeholder falls back to data-href');
+    assert.equal(messages.at(-1).url, 'https://example.com/svg-data');
+
+    const svgXlink = makeDomNode('a', {
+      attrs: { 'xlink:href': 'https://example.com/xlink-svg' },
+      href: { baseVal: '', toString: () => '[object SVGAnimatedString]' },
+      parent: main
+    });
+    const svgXlinkRect = makeDomNode('rect', { parent: svgXlink });
+    assert.equal(click(svgXlinkRect).defaultPrevented, true, 'SVGAElement resolves xlink:href');
+    assert.equal(messages.at(-1).type, 'openURL');
+    assert.equal(messages.at(-1).url, 'https://example.com/xlink-svg');
+
+    const svgNsXlink = makeDomNode('a', {
+      attrs: { 'xlink:href': 'https://example.com/xlink-ns' },
+      href: { baseVal: '', toString: () => '[object SVGAnimatedString]' },
+      parent: main
+    });
+    svgNsXlink.getAttribute = () => null;
+    svgNsXlink.getAttributeNS = (ns, name) => ns === 'http://www.w3.org/1999/xlink' && name === 'href' ? 'https://example.com/xlink-ns' : null;
+    assert.equal(click(svgNsXlink).defaultPrevented, true, 'SVGAElement resolves namespaced xlink:href');
+    assert.equal(messages.at(-1).url, 'https://example.com/xlink-ns');
+
+    // 3) Placeholder href fallback & 3-step resolveLinkTarget precedence.
+    const hashAnchor = makeDomNode('a', { attrs: { href: '#', 'data-href': 'https://example.com/hash-data' }, href: 'https://chatgpt.com/#', parent: main });
+    assert.equal(click(hashAnchor).defaultPrevented, true);
+    assert.equal(messages.at(-1).url, 'https://example.com/hash-data');
+
+    const jsAnchor = makeDomNode('a', { attrs: { href: 'javascript:void(0)', 'data-url': 'https://example.com/js-data' }, href: 'javascript:void(0)', parent: main });
+    assert.equal(click(jsAnchor).defaultPrevented, true);
+    assert.equal(messages.at(-1).url, 'https://example.com/js-data');
+
+    // Placeholder <a href="#"> inside [role="link"][data-href] falls through step 1 -> step 2.
+    const roleLink = makeDomNode('div', { attrs: { role: 'link', 'data-href': 'https://example.com/role-link' }, parent: main });
+    const innerPlaceholder = makeDomNode('a', { attrs: { href: '#' }, href: 'https://chatgpt.com/#', parent: roleLink });
+    assert.equal(click(innerPlaceholder).defaultPrevented, true);
+    assert.equal(messages.at(-1).type, 'openURL');
+    assert.equal(messages.at(-1).url, 'https://example.com/role-link');
+
+    // Internal non-placeholder <a href="https://chatgpt.com/c/123"> inside [role="link"][data-href] must NOT fall through.
+    const roleLinkInternal = makeDomNode('div', { attrs: { role: 'link', 'data-href': 'https://example.com/should-not-open' }, parent: main });
+    const innerRealChat = makeDomNode('a', { attrs: { href: '/c/123' }, href: 'https://chatgpt.com/c/123', parent: roleLinkInternal });
+    assert.equal(click(innerRealChat).defaultPrevented, false);
+
+    // button[data-href], button[data-url], [role="button"][data-url].
+    const dataHrefBtn = makeDomNode('button', { attrs: { 'data-href': 'https://example.com/btn-href' }, parent: main });
+    assert.equal(click(dataHrefBtn).defaultPrevented, true);
+    assert.equal(messages.at(-1).url, 'https://example.com/btn-href');
+
+    const dataUrlRoleBtn = makeDomNode('div', { attrs: { role: 'button', 'data-url': 'https://example.com/role-btn-url' }, parent: main });
+    assert.equal(click(dataUrlRoleBtn).defaultPrevented, true);
+    assert.equal(messages.at(-1).url, 'https://example.com/role-btn-url');
+
+    // Disabled button[data-href] must not open.
+    const disabledBtn = makeDomNode('button', { attrs: { 'data-href': 'https://example.com/disabled' }, parent: main, disabled: true });
+    assert.equal(click(disabledBtn).defaultPrevented, false);
+
+    // Step 3: <button> wrapping a single <a href> (e.g. pointer-events: none) outside excluded containers.
+    const wrappedAnchor = makeDomNode('a', { attrs: { href: 'https://example.com/wrapped' }, href: 'https://example.com/wrapped' });
+    const wrapperBtn = makeDomNode('button', { parent: main, children: [wrappedAnchor] });
+    assert.equal(click(wrapperBtn).defaultPrevented, true);
+    assert.equal(messages.at(-1).url, 'https://example.com/wrapped');
+
+    // Multiple anchors inside <button> -> ambiguous -> not bridged.
+    const multiBtn = makeDomNode('button', {
+      parent: main,
+      children: [
+        makeDomNode('a', { attrs: { href: 'https://a.com' }, href: 'https://a.com' }),
+        makeDomNode('a', { attrs: { href: 'https://b.com' }, href: 'https://b.com' })
+      ]
+    });
+    assert.equal(click(multiBtn).defaultPrevented, false);
+
+    // <button> inside <form> or <nav> wrapping single <a href> -> excluded -> not bridged.
+    const formEl = makeDomNode('form', { parent: main });
+    const formBtn = makeDomNode('button', { parent: formEl, children: [makeDomNode('a', { attrs: { href: 'https://example.com/form' }, href: 'https://example.com/form' })] });
+    assert.equal(click(formBtn).defaultPrevented, false);
+
+    const navEl = makeDomNode('nav', { parent: main });
+    const navBtn = makeDomNode('button', { parent: navEl, children: [makeDomNode('a', { attrs: { href: 'https://example.com/nav' }, href: 'https://example.com/nav' })] });
+    assert.equal(click(navBtn).defaultPrevented, false);
+
+    // <button> wrapping single <a href download> -> preserved -> not bridged.
+    const dlWrapperBtn = makeDomNode('button', { parent: main, children: [makeDomNode('a', { attrs: { href: 'https://example.com/f.zip', download: '' }, href: 'https://example.com/f.zip' })] });
+    assert.equal(click(dlWrapperBtn).defaultPrevented, false);
+
+    // 4) External app schemes (mailto, tel, sms, facetime, facetime-audio) & validation.
+    for (const appURL of [
+      'mailto:hello@example.com',
+      'mailto:?subject=Report',
+      'tel:+15551234567',
+      'sms:+15551234567',
+      'facetime:user@example.com',
+      'facetime://apple.com',
+      'facetime-audio:+15551234567',
+      'facetime-audio://15551234567'
+    ]) {
+      const appBtn = makeDomNode('button', { attrs: { 'data-href': appURL }, parent: main });
+      assert.equal(click(appBtn).defaultPrevented, true, `app scheme should route via click: ${appURL}`);
+      assert.equal(messages.at(-1).type, 'openURL');
+      assert.equal(messages.at(-1).url, appURL);
+      tap();
+      assert.equal(open(appURL), null, `app scheme should route via window.open: ${appURL}`);
+      assert.equal(messages.at(-1).type, 'openURL');
+    }
+    for (const badAppURL of ['mailto:', 'tel:', 'sms:   ', 'facetime:', 'facetime://', 'facetime://user@apple.com', 'facetime://user:pass@apple.com', 'mailto://user:pass@example.com']) {
+      const badBtn = makeDomNode('button', { attrs: { 'data-href': badAppURL }, parent: main });
+      assert.equal(click(badBtn).defaultPrevented, false, `invalid/empty app scheme rejected: ${badAppURL}`);
+    }
+
+    // 5) Signed cloud-storage attachment query params (rscd / response-content-disposition).
+    for (const signedDL of [
+      'https://files.oaiusercontent.com/file-123?rscd=attachment%3B%20filename%3D%22out.csv%22',
+      'https://s3.amazonaws.com/bucket/object?RESPONSE-CONTENT-DISPOSITION=ATTACHMENT%3Bfilename%3Ddata.json',
+      'https://chatgpt.com/backend-api/blob/xyz?RSCD=%20attachment'
+    ]) {
+      assert.equal(click(new MockAnchor(signedDL)).defaultPrevented, true);
+      assert.equal(messages.at(-1).type, 'download', `signed attachment routes to download: ${signedDL}`);
+      assert.equal(messages.at(-1).url, signedDL);
+    }
+    tap();
+    assert.equal(open('https://s3.amazonaws.com/bucket/object?Response-Content-Disposition=attachment%3B%20filename%3D%22out.csv%22'), null);
+    assert.equal(messages.at(-1).type, 'download');
+    assert.equal(click(new MockAnchor('https://example.com/view?rscd=inline')).defaultPrevented, true);
+    assert.equal(messages.at(-1).type, 'openURL', 'rscd=inline opens as web URL, not download');
+    assert.equal(click(new MockAnchor('https://user:pass@example.com/file?rscd=attachment')).defaultPrevented, false, 'credentialed rscd rejected');
+
+    // 6) Unsafe schemes rejected everywhere.
+    tap();
+    for (const unsafeURL of ['javascript:alert(1)', 'data:text/html,<script>1</script>', 'file:///etc/passwd', 'vbscript:msgbox(1)', 'blob:https://chatgpt.com/abc', 'https://user:pass@example.com/']) {
+      const unsafeBtn = makeDomNode('button', { attrs: { 'data-href': unsafeURL }, parent: main });
+      assert.equal(click(unsafeBtn).defaultPrevented, false, `unsafe scheme rejected on button: ${unsafeURL}`);
+      const beforeOpen = messages.length;
+      assert.equal(open(unsafeURL), 'original', `unsafe scheme rejected on window.open: ${unsafeURL}`);
+      assert.equal(messages.length, beforeOpen);
+    }
+
+    // 7) Gesture refresh on pointerup, touchend, and keydown (Enter / Space).
+    for (const [type, extra] of [
+      ['pointerup', {}],
+      ['touchend', {}],
+      ['keydown', { key: 'Enter' }],
+      ['keydown', { key: ' ' }]
+    ]) {
+      clock += 2000; // expire prior gesture
+      assert.equal(open('https://example.com/expired'), 'original');
+      emit(type, main, extra);
+      assert.equal(open('https://example.com/refreshed'), null, `${type} (${extra.key || ''}) refreshes gesture`);
+      assert.equal(messages.at(-1).type, 'openURL');
+    }
+    clock += 2000;
+    emit('keydown', main, { key: 'Escape' });
+    assert.equal(open('https://example.com/non-action-key'), 'original', 'Escape does not refresh gesture');
+    emit('pointerup', main, { isTrusted: false });
+    assert.equal(open('https://example.com/untrusted'), 'original', 'untrusted pointerup does not refresh gesture');
+
+    // 8) Deferred window.open('', ...) / window.open('about:blank', ...) proxy.
+    {
+      const prevAssign = sandbox.location.assign;
+      const assignedLocations = [];
+      sandbox.location.assign = u => { assignedLocations.push(u); sandbox.location.href = u; };
+
+      clock += 2000; // no gesture
+      assert.equal(sandbox.window.open('', '_blank'), 'original', 'blank popup without gesture uses originalOpen');
+      assert.equal(sandbox.window.open('about:blank', '_blank'), 'original');
+
+      tap();
+      const popup = sandbox.window.open('', '_blank', 'noopener');
+      assert.ok(popup && typeof popup === 'object', 'blank popup with gesture returns proxy');
+      popup.opener = null;
+      assert.equal(popup.closed, false);
+      assert.equal(String(popup.location), 'about:blank');
+      assert.equal(popup.location.href, 'about:blank');
+      popup.focus();
+      popup.blur();
+
+      // Pre-navigation resets to '' / 'about:blank' must be ignored.
+      popup.location.href = '';
+      popup.location.href = 'about:blank';
+      popup.location.replace('');
+      popup.location.replace('about:blank');
+      popup.location = '  ABOUT:BLANK  ';
+      assert.equal(assignedLocations.length, 0);
+
+      // External URL, download URL, app scheme, internal chatgpt.com, and OAuth forwarding.
+      popup.location = 'https://example.com/deferred-1';
+      assert.equal(messages.at(-1).type, 'openURL');
+      assert.equal(messages.at(-1).url, 'https://example.com/deferred-1');
+
+      popup.location.href = 'https://example.com/deferred-report.pdf';
+      assert.equal(messages.at(-1).type, 'download');
+      assert.equal(messages.at(-1).url, 'https://example.com/deferred-report.pdf');
+
+      popup.location.replace('mailto:support@example.com');
+      assert.equal(messages.at(-1).type, 'openURL');
+      assert.equal(messages.at(-1).url, 'mailto:support@example.com');
+
+      popup.location.assign('https://chatgpt.com/c/deferred-chat');
+      assert.equal(assignedLocations.at(-1), 'https://chatgpt.com/c/deferred-chat');
+
+      popup.location.href = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=1';
+      assert.equal(assignedLocations.at(-1), 'https://accounts.google.com/o/oauth2/v2/auth?client_id=1');
+
+      popup.location.replace('https://appleid.apple.com/auth/authorize?client_id=2');
+      assert.equal(assignedLocations.at(-1), 'https://appleid.apple.com/auth/authorize?client_id=2');
+
+      // Credentialed & unsafe URLs on deferred popup are ignored.
+      const msgCountBeforeBad = messages.length;
+      const assignCountBeforeBad = assignedLocations.length;
+      popup.location.href = 'https://user:pass@chatgpt.com/c/evil';
+      popup.location.href = 'https://user:pass@accounts.google.com/o/oauth2/v2/auth?client_id=1';
+      popup.location.href = 'javascript:alert(1)';
+      popup.location.href = 'blob:https://chatgpt.com/123';
+      assert.equal(messages.length, msgCountBeforeBad);
+      assert.equal(assignedLocations.length, assignCountBeforeBad);
+
+      // close() disables further navigation.
+      popup.close();
+      assert.equal(popup.closed, true);
+      popup.location.href = 'https://example.com/after-close';
+      assert.equal(messages.length, msgCountBeforeBad);
+
+      // 5000ms window expiry disables navigation.
+      const popup2 = sandbox.window.open('about:blank', '_blank');
+      clock += 5000;
+      popup2.location = 'https://example.com/expired-proxy';
+      assert.equal(messages.length, msgCountBeforeBad);
+
+      // Opening about:blank without setting .location leaves active page untouched.
+      tap();
+      const locBefore = sandbox.location.href;
+      const popup3 = sandbox.window.open('about:blank', '_blank');
+      assert.equal(popup3.closed, false);
+      assert.equal(sandbox.location.href, locBefore);
+
+      if (prevAssign === undefined) delete sandbox.location.assign;
+      else sandbox.location.assign = prevAssign;
+      sandbox.location.href = 'https://chatgpt.com/';
+    }
+
+    // 9) Programmatic HTMLAnchorElement.prototype.click hook (tested in isolated VM with HTMLAnchorElement).
+    {
+      let hookNow = 10000;
+      const hookMsgs = [], hookListeners = {}, nativeAnchorClicks = [];
+      class MockHTMLAnchorElement extends MockHTMLElement {
+        constructor(href, { isConnected = false, target = '', download = false, hiddenAncestor = false } = {}) {
+          super('anchor', null);
+          this.href = href;
+          this.isConnected = isConnected;
+          this.target = target;
+          this._download = download;
+          this._hiddenAncestor = hiddenAncestor;
+        }
+        hasAttribute(k) { return k === 'download' && this._download; }
+        closest(sel) {
+          if (sel.includes('[hidden]') && this._hiddenAncestor) return {};
+          return super.closest(sel);
+        }
+      }
+      MockHTMLAnchorElement.prototype.click = function() { nativeAnchorClicks.push(this.href); };
+      const hookSandbox = {
+        URL, URLSearchParams, Promise, Proxy, Reflect,
+        HTMLElement: MockHTMLElement,
+        HTMLAnchorElement: MockHTMLAnchorElement,
+        AbortController, FileReader: MockFileReader,
+        location: { hostname: 'chatgpt.com', pathname: '/', search: '', href: 'https://chatgpt.com/' },
+        navigator: { userActivation: { isActive: false } },
+        performance: { timeOrigin: 1700000000000, now: () => hookNow },
+        window: {
+          open: () => 'original',
+          webkit: { messageHandlers: { chatWrapper: { postMessage: m => hookMsgs.push(m) } } },
+          getSelection: () => '', scrollY: 0
+        },
+        document: { readyState: 'loading', activeElement: null, querySelector: () => null, addEventListener() {}, execCommand: () => false },
+        addEventListener(name, fn) { (hookListeners[name] ||= []).push(fn); },
+        setTimeout, clearTimeout
+      };
+      vm.runInNewContext(source, hookSandbox);
+      const hookTap = () => hookListeners.click.forEach(fn => fn({ isTrusted: true }));
+
+      // Without gesture -> native click runs, no bridge message.
+      const noGestureAnchor = new MockHTMLAnchorElement('https://example.com/no-gesture');
+      noGestureAnchor.click();
+      assert.equal(nativeAnchorClicks.length, 1);
+      assert.equal(hookMsgs.length, 0);
+
+      // Detached anchor with gesture -> bridged to openURL, native click skipped.
+      hookTap();
+      const detachedAnchor = new MockHTMLAnchorElement('https://example.com/detached', { isConnected: false });
+      detachedAnchor.click();
+      assert.equal(hookMsgs.at(-1).type, 'openURL');
+      assert.equal(hookMsgs.at(-1).url, 'https://example.com/detached');
+      assert.equal(nativeAnchorClicks.length, 1);
+
+      // Connected target="_blank" anchor with active userActivation -> bridged to openURL.
+      hookSandbox.navigator.userActivation.isActive = true;
+      const blankAnchor = new MockHTMLAnchorElement('https://example.com/blank-target', { isConnected: true, target: '_blank' });
+      blankAnchor.click();
+      assert.equal(hookMsgs.at(-1).type, 'openURL');
+      assert.equal(hookMsgs.at(-1).url, 'https://example.com/blank-target');
+
+      // Connected anchor with [download] HTTP(S) -> bridged to download with explicit:true.
+      const dlAnchor = new MockHTMLAnchorElement('https://example.com/export-file', { isConnected: true, target: '_blank', download: true });
+      dlAnchor.click();
+      assert.equal(hookMsgs.at(-1).type, 'download');
+      assert.equal(hookMsgs.at(-1).url, 'https://example.com/export-file');
+      assert.equal(hookMsgs.at(-1).explicit, true);
+
+      // Connected anchor with [download] blob: -> falls through to native click (client-side download).
+      const beforeBlobCount = hookMsgs.length;
+      const blobDlAnchor = new MockHTMLAnchorElement('blob:https://chatgpt.com/export-csv', { isConnected: true, target: '_blank', download: true });
+      blobDlAnchor.click();
+      assert.equal(hookMsgs.length, beforeBlobCount);
+      assert.equal(nativeAnchorClicks.at(-1), 'blob:https://chatgpt.com/export-csv');
+
+      // Hidden ancestor anchor -> bridged even when connected.
+      const hiddenAnchor = new MockHTMLAnchorElement('https://example.com/hidden-link', { isConnected: true, hiddenAncestor: true });
+      hiddenAnchor.click();
+      assert.equal(hookMsgs.at(-1).type, 'openURL');
+      assert.equal(hookMsgs.at(-1).url, 'https://example.com/hidden-link');
+
+      // Credentialed / unsafe anchor -> falls through to native click, never bridged.
+      const beforeUnsafe = hookMsgs.length;
+      new MockHTMLAnchorElement('https://user:pass@example.com/cred').click();
+      new MockHTMLAnchorElement('javascript:alert(1)').click();
+      assert.equal(hookMsgs.length, beforeUnsafe);
+      assert.equal(nativeAnchorClicks.length, 4);
+    }
+
+    // 10) R2 Perf checks: isVisibleRoot avoids getClientRects() on hidden nodes, and
+    //     boot() MutationObserver fast-exits on pending.has(document.body) & non-Element nodes.
+    {
+      let hiddenClientRectCalls = 0;
+      const makePerfEl = (tag, { attrs = {}, hidden = false, text = '', children = [], rects = [{ width: 200, height: 40 }], trackRects = false } = {}) => {
+        const el = {
+          nodeType: 1, tagName: tag.toUpperCase(), parentElement: null, childNodes: [], isConnected: true,
+          getAttribute: k => Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null,
+          matches: sel => sel.split(',').some(p => {
+            const s = p.trim();
+            if (s === tag) return true;
+            const eq = s.match(/^\[([^=\]]+)="([^"]+)"\]$/);
+            if (eq) return attrs[eq[1]] === eq[2];
+            const bare = s.match(/^\[([^\]]+)\]$/);
+            return bare && (Object.prototype.hasOwnProperty.call(attrs, bare[1]) || (bare[1] === 'hidden' && hidden));
+          }),
+          closest(sel) {
+            for (let cur = this; cur; cur = cur.parentElement) if (cur.matches?.(sel)) return cur;
+            return null;
+          },
+          querySelectorAll(sel) {
+            const out = [];
+            for (const c of this.childNodes) {
+              if (c.nodeType !== 1) continue;
+              if (c.matches(sel)) out.push(c);
+              out.push(...c.querySelectorAll(sel));
+            }
+            return out;
+          },
+          querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+          contains: t => t === el || el.childNodes.includes(t),
+          getClientRects: () => { if (trackRects) hiddenClientRectCalls++; return rects; },
+          getBoundingClientRect: () => ({ top: 100 })
+        };
+        if (text) el.childNodes.push({ nodeType: 3, nodeValue: text });
+        for (const c of children) { c.parentElement = el; el.childNodes.push(c); }
+        return el;
+      };
+      const hiddenBody = makePerfEl('div', { attrs: { 'data-assistant-markdown': '' }, hidden: true, trackRects: true, rects: [], children: [makePerfEl('p', { text: 'Hidden' })] });
+      const cssHiddenBody = makePerfEl('div', { attrs: { 'data-assistant-markdown': '', 'data-css-none': '1' }, trackRects: true, rects: [], children: [makePerfEl('p', { text: 'CSS Hidden' })] });
+      const visibleBody = makePerfEl('div', { attrs: { 'data-assistant-markdown': '' }, children: [makePerfEl('p', { text: 'Visible' })] });
+      const turn = makePerfEl('div', { attrs: { 'data-message-author-role': 'assistant' }, children: [hiddenBody, cssHiddenBody, visibleBody] });
+      turn.parentElement = { scrollTop: 0, scrollHeight: 800, clientHeight: 400, clientTop: 0, getBoundingClientRect: () => ({ top: 0 }), closest: () => null };
+      const prevQSA = sandbox.document.querySelectorAll;
+      const prevGCS = sandbox.getComputedStyle;
+      sandbox.document.querySelectorAll = sel => sel.includes('[data-message-author-role="assistant"]') ? [turn] : [];
+      sandbox.getComputedStyle = el => ({
+        overflowY: 'auto',
+        display: el?.getAttribute?.('data-css-none') === '1' ? 'none' : 'block',
+        visibility: 'visible',
+        scrollPaddingTop: '12px'
+      });
+      const res = bridge.copyLatestResponse();
+      assert.equal(res.status, 'ok');
+      assert.equal(res.text, 'Visible');
+      assert.equal(hiddenClientRectCalls, 0, 'isVisibleRoot checks closest/style before calling getClientRects() on hidden/display:none nodes');
+      sandbox.document.querySelectorAll = prevQSA;
+      sandbox.getComputedStyle = prevGCS;
+
+      // boot() MutationObserver perf & banner hiding.
+      let moCallback = null;
+      let nonElementMatchCalls = 0;
+      let overflowMatchCalls = 0;
+      const bannerStyles = {};
+      const bannerLink = {
+        nodeType: 1, isConnected: true, childElementCount: 0,
+        getBoundingClientRect: () => ({ height: 20, width: 100 }),
+        parentElement: {
+          nodeType: 1,
+          getAttribute: k => k === 'role' ? 'banner' : null,
+          getBoundingClientRect: () => ({ height: 60, width: 390 }),
+          style: { setProperty: (k, v) => { bannerStyles[k] = v; } }
+        },
+        closest: () => null,
+        matches: sel => sel.includes('apps.apple.com')
+      };
+      const bodyNode = {
+        nodeType: 1, isConnected: true, childElementCount: 1,
+        closest: () => null,
+        matches: () => false,
+        querySelectorAll: () => [bannerLink]
+      };
+      bannerLink.parentElement.parentElement = bodyNode;
+      const timers = [];
+      const moSandbox = {
+        URL, URLSearchParams, Promise, Proxy, Reflect, HTMLElement: MockHTMLElement,
+        AbortController, FileReader: MockFileReader,
+        innerWidth: 390,
+        location: { hostname: 'chatgpt.com', pathname: '/', search: '', href: 'https://chatgpt.com/' },
+        navigator: { userActivation: { isActive: false } },
+        performance: { timeOrigin: 1700000000000, now: () => 5000 },
+        getComputedStyle: () => ({ position: 'fixed' }),
+        MutationObserver: class { constructor(fn) { moCallback = fn; } observe() {} },
+        window: { open: () => 'original', webkit: { messageHandlers: { chatWrapper: { postMessage() {} } } }, getSelection: () => '', scrollY: 0 },
+        document: { readyState: 'complete', body: bodyNode, activeElement: null, querySelector: () => null, addEventListener() {}, execCommand: () => false },
+        addEventListener() {},
+        setTimeout: fn => { timers.push(fn); return timers.length; },
+        clearTimeout() {}
+      };
+      vm.runInNewContext(source, moSandbox);
+      assert.equal(bannerStyles.display, 'none', 'initial boot hides App Store banner');
+      assert.ok(typeof moCallback === 'function');
+
+      // Text nodes must be skipped before closest/matches.
+      const textNode = {
+        nodeType: 3,
+        closest() { nonElementMatchCalls++; return null; },
+        matches() { nonElementMatchCalls++; return false; }
+      };
+      moCallback([{ target: bodyNode, addedNodes: [textNode] }]);
+      assert.equal(nonElementMatchCalls, 0, 'MutationObserver skips non-Element nodes before closest/matches');
+
+      // Filling >= 32 pending items promotes document.body; subsequent mutation batch fast-exits.
+      const batch = [];
+      for (let i = 0; i < 34; i++) {
+        batch.push({ nodeType: 1, childElementCount: 1, closest: () => null, matches: () => false });
+      }
+      moCallback([{ target: bodyNode, addedNodes: batch }]);
+      const overflowNode = {
+        nodeType: 1, childElementCount: 1,
+        closest() { overflowMatchCalls++; return null; },
+        matches() { overflowMatchCalls++; return false; }
+      };
+      moCallback([{ target: bodyNode, addedNodes: [overflowNode] }]);
+      assert.equal(overflowMatchCalls, 0, 'MutationObserver fast-exits when pending already has document.body');
+      while (timers.length) timers.shift()();
+    }
+
+    // M2: HTMLAnchorElement.prototype.click extensions, <aside> & multi-anchor same-URL resolution,
+    // data-link / data-external-url, visit() attachment-chip + tagName-less mock fallback,
+    // composerVisibility / scroll perf, and window.__chatWrapper.chatLinks().
+    {
+      // 1) HTMLAnchorElement.prototype.click: case-insensitive / named targets, CSS-hidden,
+      //    getClientRects().length === 0 ancestor, and connected [download] without target="_blank".
+      let hookNow = 20000;
+      const hookMsgs = [], hookListeners = {}, nativeAnchorClicks = [];
+      class M2Anchor extends MockHTMLElement {
+        constructor(href, {
+          isConnected = true, target = '', targetAttr = null, download = false,
+          hiddenAncestor = false, ariaHidden = false, style = null, computedStyle = null, clientRects = undefined
+        } = {}) {
+          super('anchor', null);
+          this.href = href;
+          this.isConnected = isConnected;
+          this.target = target;
+          this._targetAttr = targetAttr;
+          this._download = download;
+          this._hiddenAncestor = hiddenAncestor;
+          this._ariaHidden = ariaHidden;
+          if (style) this.style = style;
+          this._computedStyle = computedStyle;
+          if (clientRects !== undefined) this.getClientRects = () => clientRects;
+        }
+        getAttribute(k) {
+          if (k === 'target') return this._targetAttr;
+          return null;
+        }
+        hasAttribute(k) { return k === 'download' && this._download; }
+        closest(sel) {
+          if (this._hiddenAncestor && sel.includes('[hidden]')) return {};
+          if (this._ariaHidden && sel.includes('[aria-hidden="true"]')) return {};
+          return super.closest(sel);
+        }
+      }
+      M2Anchor.prototype.click = function() { nativeAnchorClicks.push(this.href); };
+      const hookSandbox = {
+        URL, URLSearchParams, Promise, Proxy, Reflect,
+        HTMLElement: MockHTMLElement,
+        HTMLAnchorElement: M2Anchor,
+        AbortController, FileReader: MockFileReader,
+        getComputedStyle: el => el._computedStyle || { display: 'inline', visibility: 'visible' },
+        location: { hostname: 'chatgpt.com', pathname: '/', search: '', href: 'https://chatgpt.com/' },
+        navigator: { userActivation: { isActive: true } },
+        performance: { timeOrigin: 1700000000000, now: () => hookNow },
+        window: {
+          open: () => 'original',
+          webkit: { messageHandlers: { chatWrapper: { postMessage: m => hookMsgs.push(m) } } },
+          getSelection: () => '', scrollY: 0
+        },
+        document: { readyState: 'loading', activeElement: null, querySelector: () => null, addEventListener() {}, execCommand: () => false },
+        addEventListener(name, fn) { (hookListeners[name] ||= []).push(fn); },
+        setTimeout, clearTimeout
+      };
+      vm.runInNewContext(source, hookSandbox);
+
+      // Uppercase _BLANK, _new, named window target, and getAttribute('target') fallback -> bridged.
+      for (const [label, opts] of [
+        ['uppercase _BLANK', { target: '_BLANK' }],
+        ['_new target', { target: '_new' }],
+        ['named target', { target: 'external_tab' }],
+        ['attr target fallback', { target: '', targetAttr: 'EXTERNAL' }],
+        ['inline style.display=none', { style: { display: 'none' } }],
+        ['inline style.visibility=hidden', { style: { visibility: 'hidden' } }],
+        ['computed display=none', { computedStyle: { display: 'none', visibility: 'visible' } }],
+        ['computed visibility=hidden', { computedStyle: { display: 'inline', visibility: 'hidden' } }],
+        ['aria-hidden ancestor', { ariaHidden: true }],
+        ['display:none ancestor via empty getClientRects', { clientRects: [] }]
+      ]) {
+        const beforeNative = nativeAnchorClicks.length;
+        const url = `https://example.com/${encodeURIComponent(label)}`;
+        new M2Anchor(url, opts).click();
+        assert.equal(hookMsgs.at(-1).type, 'openURL', `M2 anchor click bridged for ${label}`);
+        assert.equal(hookMsgs.at(-1).url, url);
+        assert.equal(nativeAnchorClicks.length, beforeNative, `native click skipped for ${label}`);
+      }
+
+      // Connected visible _self / _parent / _top -> native click runs (not bridged).
+      for (const sameFrameTarget of ['', '_self', '_SELF', '_parent', '_top']) {
+        const beforeMsg = hookMsgs.length;
+        const url = `https://example.com/same-${sameFrameTarget || 'empty'}`;
+        new M2Anchor(url, { target: sameFrameTarget, clientRects: [{ width: 50, height: 18 }] }).click();
+        assert.equal(hookMsgs.length, beforeMsg, `target=${sameFrameTarget} stays native`);
+        assert.equal(nativeAnchorClicks.at(-1), url);
+      }
+
+      // Connected [download] without target="_blank": HTTP(S) bridges explicitly, blob: falls through to native.
+      new M2Anchor('https://example.com/export-no-target', { target: '', download: true, clientRects: [{ width: 50, height: 18 }] }).click();
+      assert.equal(hookMsgs.at(-1).type, 'download');
+      assert.equal(hookMsgs.at(-1).url, 'https://example.com/export-no-target');
+      assert.equal(hookMsgs.at(-1).explicit, true);
+
+      const beforeBlobMsg = hookMsgs.length;
+      new M2Anchor('blob:https://chatgpt.com/local-csv', { target: '', download: true, clientRects: [{ width: 50, height: 18 }] }).click();
+      assert.equal(hookMsgs.length, beforeBlobMsg, 'blob [download] falls through to native click');
+      assert.equal(nativeAnchorClicks.at(-1), 'blob:https://chatgpt.com/local-csv');
+
+      // 2) Link & button resolution: data-link, data-external-url, <aside> citation buttons,
+      //    and multi-anchor same-URL vs multi-destination wrappers.
+      for (const [tag, extraAttrs, url] of [
+        ['button', { 'data-link': 'https://example.com/btn-data-link' }, 'https://example.com/btn-data-link'],
+        ['button', { 'data-external-url': 'https://example.com/btn-ext-url' }, 'https://example.com/btn-ext-url'],
+        ['div', { role: 'button', 'data-link': 'https://example.com/role-btn-link' }, 'https://example.com/role-btn-link'],
+        ['div', { role: 'button', 'data-external-url': 'https://example.com/role-ext-url' }, 'https://example.com/role-ext-url'],
+        ['span', { role: 'link', 'data-link': 'https://example.com/role-link-data-link' }, 'https://example.com/role-link-data-link'],
+        ['a', { href: '#', 'data-external-url': 'https://example.com/anchor-ext-fallback' }, 'https://example.com/anchor-ext-fallback']
+      ]) {
+        const el = makeDomNode(tag, { attrs: extraAttrs, href: tag === 'a' ? 'https://chatgpt.com/#' : undefined, parent: main });
+        assert.equal(click(el).defaultPrevented, true, `resolved ${tag} with ${Object.keys(extraAttrs).join(',')}`);
+        assert.equal(messages.at(-1).type, 'openURL');
+        assert.equal(messages.at(-1).url, url);
+      }
+
+      // <aside> Sources drawer citation button & multi-anchor same-URL wrapper.
+      const asideEl = makeDomNode('aside', { parent: main });
+      const asideBtn = makeDomNode('button', {
+        parent: asideEl,
+        children: [makeDomNode('a', { attrs: { href: 'https://example.com/aside-source' }, href: 'https://example.com/aside-source' })]
+      });
+      assert.equal(click(asideBtn).defaultPrevented, true, '<aside> citation button wrapping anchor must open');
+      assert.equal(messages.at(-1).url, 'https://example.com/aside-source');
+
+      const sameUrlCardBtn = makeDomNode('button', {
+        parent: asideEl,
+        children: [
+          makeDomNode('a', { attrs: { href: '#' }, href: 'https://chatgpt.com/#' }),
+          makeDomNode('a', { attrs: { href: 'https://example.com/citation' }, href: 'https://example.com/citation' }),
+          makeDomNode('a', { attrs: { href: 'https://example.com/citation' }, href: 'https://example.com/citation' })
+        ]
+      });
+      assert.equal(click(sameUrlCardBtn).defaultPrevented, true, 'multi-anchor same-URL + placeholder button opens unique destination');
+      assert.equal(messages.at(-1).url, 'https://example.com/citation');
+
+      const sameUrlRoleLink = makeDomNode('div', {
+        attrs: { role: 'link' },
+        parent: main,
+        children: [
+          makeDomNode('a', { attrs: { href: 'https://example.com/role-same' }, href: 'https://example.com/role-same' }),
+          makeDomNode('a', { attrs: { href: 'https://example.com/role-same' }, href: 'https://example.com/role-same' })
+        ]
+      });
+      assert.equal(click(sameUrlRoleLink).defaultPrevented, true, '[role="link"] wrapping two identical anchors resolves');
+      assert.equal(messages.at(-1).url, 'https://example.com/role-same');
+
+      const multiWithDownloadBtn = makeDomNode('button', {
+        parent: main,
+        children: [
+          makeDomNode('a', { attrs: { href: 'https://example.com/same' }, href: 'https://example.com/same' }),
+          makeDomNode('a', { attrs: { href: 'https://example.com/same', download: '' }, href: 'https://example.com/same' })
+        ]
+      });
+      assert.equal(click(multiWithDownloadBtn).defaultPrevented, false, 'multi-anchor wrapper with [download] rejected');
+
+      // 3) visit() <button data-testid="attachment-chip"> + minimal tagName-less mock fallback.
+      {
+        const prevQSA = sandbox.document.querySelectorAll;
+        const prevGCS = sandbox.getComputedStyle;
+        const prevTitle = sandbox.document.title;
+        const chatPane = scrollerFor(2000, 400);
+        chatPane.matches = sel => sel.includes('main');
+        sandbox.getComputedStyle = () => ({ overflowY: 'auto', display: 'block', visibility: 'visible', whiteSpace: 'normal', scrollPaddingTop: '12px' });
+
+        // Attachment chip <button data-testid="attachment-chip"> must be evaluated BEFORE BUTTON chrome fast-path.
+        const makePlainEl = (tag, { attrs = {}, children = [], text = '', parent = null, y = 100 } = {}) => {
+          const el = {
+            nodeType: 1, parentElement: parent, childNodes: [], isConnected: true,
+            ...(tag ? { tagName: tag.toUpperCase() } : {}),
+            get textContent() { return this.childNodes.map(c => c.nodeType === 3 ? (c.nodeValue || '') : c.textContent).join(''); },
+            getAttribute: k => Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null,
+            matches(sel) {
+              return sel.split(',').some(p => {
+                const s = p.trim();
+                if (tag && s === tag) return true;
+                if (this._mockMatchTag && s === this._mockMatchTag) return true;
+                const eq = s.match(/^([a-z0-9]*)?\[([^=$*\]]+)="([^"]+)"\]$/);
+                if (eq) return (!eq[1] || eq[1] === tag || eq[1] === this._mockMatchTag) && attrs[eq[2]] === eq[3];
+                const contains = s.match(/^\[([^=\]]+)\*="([^"]+)"\]$/);
+                if (contains) return typeof attrs[contains[1]] === 'string' && attrs[contains[1]].includes(contains[2]);
+                const bare = s.match(/^\[([^\]]+)\]$/);
+                return !!(bare && Object.prototype.hasOwnProperty.call(attrs, bare[1]));
+              });
+            },
+            closest(sel) { for (let c = this; c; c = c.parentElement) if (c.matches?.(sel)) return c; return null; },
+            querySelectorAll(sel) {
+              const out = [];
+              for (const c of this.childNodes) {
+                if (c.nodeType !== 1) continue;
+                if (c.matches(sel)) out.push(c);
+                out.push(...c.querySelectorAll(sel));
+              }
+              return out;
+            },
+            querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+            contains: t => t === el || el.childNodes.includes(t),
+            getClientRects: () => [{ width: 200, height: 40 }],
+            getBoundingClientRect: () => ({ top: y + 40 })
+          };
+          if (text) el.childNodes.push({ nodeType: 3, nodeValue: text });
+          for (const c of children) { if (c.nodeType === 1) c.parentElement = el; el.childNodes.push(c); }
+          return el;
+        };
+        const chipTurn = makePlainEl('div', {
+          attrs: { 'data-message-author-role': 'user' }, parent: chatPane, y: 100,
+          children: [makePlainEl('div', {
+            attrs: { 'data-user-message-bubble': '' },
+            children: [makePlainEl('button', { attrs: { 'data-testid': 'attachment-chip' }, text: 'spec.pdf' })]
+          })]
+        });
+        // Minimal tagName-less mock fallback turn testing h2, blockquote, ul/li, hr, br, inline code, pre/code, and button chrome.
+        const noTagNode = (mockTag, opts = {}) => {
+          const el = makePlainEl('', opts);
+          el._mockMatchTag = mockTag;
+          return el;
+        };
+        const noTagTurn = makePlainEl('div', {
+          attrs: { 'data-message-author-role': 'assistant' }, parent: chatPane, y: 200,
+          children: [makePlainEl('div', {
+            attrs: { 'data-assistant-markdown': '' },
+            children: [
+              noTagNode('h2', { text: 'Heading' }),
+              noTagNode('blockquote', { children: [noTagNode('p', { text: 'Quote' })] }),
+              noTagNode('ul', { children: [noTagNode('li', { children: [{ nodeType: 3, nodeValue: 'Line1' }, noTagNode('br'), { nodeType: 3, nodeValue: 'Line2' }] })] }),
+              noTagNode('hr'),
+              noTagNode('p', { children: [{ nodeType: 3, nodeValue: 'Run ' }, noTagNode('code', { text: 'x()' })] }),
+              noTagNode('pre', { children: [noTagNode('code', { text: 'let a = 1' })] }),
+              noTagNode('button', { text: 'Copy' })
+            ]
+          })]
+        });
+        sandbox.document.querySelectorAll = sel => {
+          if (sel.includes('[data-message-author-role="user"]')) return [chipTurn];
+          if (sel.includes('[data-message-author-role="assistant"]')) return [noTagTurn];
+          return [];
+        };
+        sandbox.document.title = 'Perf Fallback Test';
+        const fallbackExport = bridge.exportConversation('You', 'ChatGPT');
+        assert.equal(fallbackExport.status, 'ok');
+        assert.equal(fallbackExport.turnCount, 2);
+        assert.ok(fallbackExport.markdown.includes('## You\n\n[Attachment]'), '<button data-testid="attachment-chip"> sets hasAttachment before BUTTON chrome fast-path');
+        assert.ok(fallbackExport.markdown.includes('## Heading\n> Quote\n- Line1\nLine2\n---\nRun `x()`\n```\nlet a = 1\n```'), 'minimal tagName-less mock falls back to matches() cleanly');
+        assert.ok(!fallbackExport.markdown.includes('Copy'), 'tagName-less button chrome still stripped');
+        sandbox.document.querySelectorAll = prevQSA;
+        sandbox.getComputedStyle = prevGCS;
+        sandbox.document.title = prevTitle;
+      }
+
+      // 4) composerVisibility hasElementNode & scroll nodeType fast-path.
+      {
+        let cvMutationCb = null, cvQueryCalls = 0;
+        const cvEditor = { nodeType: 1, matches: () => false, closest: () => null, getClientRects: () => [{}], contains: () => false, getAttribute: () => null, setAttribute() {}, removeAttribute() {} };
+        const cvSandbox = {
+          location: { hostname: 'chatgpt.com' },
+          document: {
+            documentElement: {}, head: null, activeElement: null,
+            getElementById: () => ({ id: 'native-composer-visibility-style' }),
+            createElement: () => ({ id: '', textContent: '' }),
+            querySelectorAll: () => { cvQueryCalls++; return [cvEditor]; }
+          },
+          MutationObserver: class { constructor(fn) { cvMutationCb = fn; } observe() {} disconnect() {} },
+          requestAnimationFrame: fn => fn(),
+          window: {}
+        };
+        vm.runInNewContext(composerVisibilitySource, cvSandbox);
+        cvSandbox.window.__nativeComposerVisibility(true);
+        const beforeTextMutations = cvQueryCalls;
+        let textClosestCalls = 0;
+        const textTarget = { nodeType: 1, closest: () => { textClosestCalls++; return null; } };
+        cvMutationCb([{ type: 'childList', target: textTarget, addedNodes: [{ nodeType: 3 }], removedNodes: [{ nodeType: 3 }] }]);
+        assert.equal(textClosestCalls, 0, 'composerVisibility skips text-only childList mutations via hasElementNode');
+        assert.equal(cvQueryCalls, beforeTextMutations);
+
+        // scroll listener checks nodeType === 1 fast-path without invoking Element[Symbol.hasInstance].
+        const prevElement = sandbox.Element;
+        const prevPath = sandbox.location.pathname;
+        let hasInstanceCalls = 0;
+        sandbox.Element = class { static [Symbol.hasInstance]() { hasInstanceCalls++; return false; } };
+        sandbox.location.pathname = '/gpts';
+        emit('scroll', { nodeType: 9, closest() { throw new Error('document should not call closest'); } });
+        emit('scroll', { nodeType: 1, isConnected: true, scrollHeight: 500, clientHeight: 200, scrollTop: 10 });
+        assert.equal(hasInstanceCalls, 0, 'scroll listener uses nodeType fast-path for DOM nodes');
+        sandbox.location.pathname = prevPath;
+        sandbox.Element = prevElement;
+      }
+
+      // 5) window.__chatWrapper.chatLinks(): discovery, deduplication, title-upgrade, filtering, and 200-cap.
+      {
+        const prevBody = sandbox.document.body;
+        const prevQSA = sandbox.document.querySelectorAll;
+        const prevGCS = sandbox.getComputedStyle;
+        sandbox.getComputedStyle = el => el._computedStyle || { display: 'block', visibility: 'visible' };
+
+        const makeLinkEl = (tag, { attrs = {}, href = undefined, text = '', parent = null, disabled = false, style = null, computedStyle = null, children = [] } = {}) => {
+          const el = makeDomNode(tag, { attrs, href, parent, disabled, children });
+          if (style) el.style = style;
+          if (computedStyle) el._computedStyle = computedStyle;
+          Object.defineProperty(el, 'textContent', {
+            get() {
+              if (text) return text;
+              return (this.childNodes || []).map(c => c.nodeType === 3 ? (c.nodeValue || '') : (c.textContent || '')).join('');
+            }
+          });
+          return el;
+        };
+
+        const chatBody = makeLinkEl('body');
+        const transcriptDiv = makeLinkEl('div', { parent: chatBody });
+        const asideDrawer = makeLinkEl('aside', { parent: chatBody });
+        const formBox = makeLinkEl('form', { parent: chatBody });
+        const composerBox = makeLinkEl('div', { attrs: { 'data-testid': 'composer' }, parent: chatBody });
+        const headerBox = makeLinkEl('header', { parent: chatBody });
+        const navBox = makeLinkEl('nav', { parent: chatBody });
+        const editableBox = makeLinkEl('div', { attrs: { contenteditable: 'true' }, parent: chatBody });
+        const hiddenBox = makeLinkEl('div', { attrs: { hidden: '' }, parent: chatBody });
+        const inertBox = makeLinkEl('div', { attrs: { inert: '' }, parent: chatBody });
+        const ariaHiddenBox = makeLinkEl('div', { attrs: { 'aria-hidden': 'true' }, parent: chatBody });
+
+        // Valid external links (including duplicate title-upgrade, descriptive preservation, 160-char truncation, www. strip).
+        const l1RawUrl = makeLinkEl('a', { attrs: { href: 'https://www.example.com/guide' }, href: 'https://www.example.com/guide', text: 'https://www.example.com/guide', parent: transcriptDiv });
+        const l1Better = makeLinkEl('a', { attrs: { href: 'https://www.example.com/guide' }, href: 'https://www.example.com/guide', text: '  Official   Guide  ', parent: asideDrawer });
+        const l2Descriptive = makeLinkEl('a', { attrs: { href: 'https://docs.swift.org/book' }, href: 'https://docs.swift.org/book', text: 'Swift Book', parent: transcriptDiv });
+        const l2Later = makeLinkEl('a', { attrs: { href: 'https://docs.swift.org/book' }, href: 'https://docs.swift.org/book', text: 'Another Label', parent: transcriptDiv });
+        const l3BtnDataLink = makeLinkEl('button', { attrs: { 'data-link': 'https://news.ycombinator.com/item?id=1', 'aria-label': 'HN Discussion' }, parent: asideDrawer });
+        const l4RoleBtnExt = makeLinkEl('div', { attrs: { role: 'button', 'data-external-url': 'https://developer.apple.com/documentation' }, text: 'Apple Docs', parent: transcriptDiv });
+        const l5SvgAnchor = makeLinkEl('a', { attrs: { 'xlink:href': 'https://example.org/diagram' }, href: { baseVal: 'https://example.org/diagram' }, attrs2: {}, text: 'SVG Diagram', parent: transcriptDiv });
+        const l6WrappedEmpty = makeLinkEl('button', {
+          attrs: { 'aria-label': 'Wrapped Action Label' },
+          parent: transcriptDiv,
+          children: [makeLinkEl('a', { attrs: { href: 'https://example.net/wrapped-only' }, href: 'https://example.net/wrapped-only' })]
+        });
+        const l7LongTitle = makeLinkEl('a', { attrs: { href: 'https://example.com/long' }, href: 'https://example.com/long', text: 'A'.repeat(200), parent: transcriptDiv });
+
+        // Direct downloads: extension, signed rscd, internal ChatGPT file download, and [download] attr.
+        const d1Pdf = makeLinkEl('a', { attrs: { href: 'https://cdn.example.com/report.pdf' }, href: 'https://cdn.example.com/report.pdf', text: 'Report PDF', parent: transcriptDiv });
+        const d2Signed = makeLinkEl('a', { attrs: { href: 'https://s3.amazonaws.com/bucket/item?rscd=attachment%3B%20filename%3Dx.csv' }, href: 'https://s3.amazonaws.com/bucket/item?rscd=attachment%3B%20filename%3Dx.csv', text: 'CSV Export', parent: transcriptDiv });
+        const d3ChatGPTFile = makeLinkEl('a', { attrs: { href: 'https://chatgpt.com/backend-api/files/file-9/download' }, href: 'https://chatgpt.com/backend-api/files/file-9/download', text: 'Generated File', parent: transcriptDiv });
+        const d4AttrDownload = makeLinkEl('a', { attrs: { href: 'https://example.com/custom-export', download: '' }, href: 'https://example.com/custom-export', text: 'Export', parent: transcriptDiv });
+
+        // App schemes.
+        const a1Mail = makeLinkEl('a', { attrs: { href: 'mailto:team@example.com' }, href: 'mailto:team@example.com', text: 'Email Team', parent: transcriptDiv });
+        const a2Tel = makeLinkEl('button', { attrs: { 'data-url': 'tel:+15551234567' }, parent: transcriptDiv });
+
+        // Rejected items: excluded containers, hidden CSS, disabled, internal non-download, OAuth, credentialed, unsafe.
+        const rejected = [
+          makeLinkEl('a', { attrs: { href: 'https://example.com/in-form' }, href: 'https://example.com/in-form', text: 'Form', parent: formBox }),
+          makeLinkEl('a', { attrs: { href: 'https://example.com/in-composer' }, href: 'https://example.com/in-composer', text: 'Composer', parent: composerBox }),
+          makeLinkEl('a', { attrs: { href: 'https://example.com/in-header' }, href: 'https://example.com/in-header', text: 'Header', parent: headerBox }),
+          makeLinkEl('a', { attrs: { href: 'https://example.com/in-nav' }, href: 'https://example.com/in-nav', text: 'Nav', parent: navBox }),
+          makeLinkEl('a', { attrs: { href: 'https://example.com/in-editable' }, href: 'https://example.com/in-editable', text: 'Editable', parent: editableBox }),
+          makeLinkEl('a', { attrs: { href: 'https://example.com/in-hidden' }, href: 'https://example.com/in-hidden', text: 'Hidden', parent: hiddenBox }),
+          makeLinkEl('a', { attrs: { href: 'https://example.com/in-inert' }, href: 'https://example.com/in-inert', text: 'Inert', parent: inertBox }),
+          makeLinkEl('a', { attrs: { href: 'https://example.com/in-aria-hidden' }, href: 'https://example.com/in-aria-hidden', text: 'AriaHidden', parent: ariaHiddenBox }),
+          makeLinkEl('a', { attrs: { href: 'https://example.com/style-none' }, href: 'https://example.com/style-none', text: 'StyleNone', style: { display: 'none' }, parent: transcriptDiv }),
+          makeLinkEl('a', { attrs: { href: 'https://example.com/css-vis-hidden' }, href: 'https://example.com/css-vis-hidden', text: 'VisHidden', computedStyle: { display: 'inline', visibility: 'hidden' }, parent: transcriptDiv }),
+          makeLinkEl('button', { attrs: { 'data-href': 'https://example.com/disabled-btn' }, text: 'Disabled', disabled: true, parent: transcriptDiv }),
+          makeLinkEl('a', { attrs: { href: 'https://chatgpt.com/c/12345' }, href: 'https://chatgpt.com/c/12345', text: 'Internal Chat', parent: transcriptDiv }),
+          makeLinkEl('a', { attrs: { href: 'https://openai.com/research' }, href: 'https://openai.com/research', text: 'OpenAI Internal', parent: transcriptDiv }),
+          makeLinkEl('a', { attrs: { href: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=1' }, href: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=1', text: 'Google OAuth', parent: transcriptDiv }),
+          makeLinkEl('a', { attrs: { href: 'https://user:pass@example.com/secret' }, href: 'https://user:pass@example.com/secret', text: 'Cred', parent: transcriptDiv }),
+          makeLinkEl('a', { attrs: { href: 'javascript:alert(1)' }, href: 'javascript:alert(1)', text: 'JS', parent: transcriptDiv }),
+          makeLinkEl('a', { attrs: { href: 'data:text/html,hi' }, href: 'data:text/html,hi', text: 'Data', parent: transcriptDiv }),
+          makeLinkEl('a', { attrs: { href: 'file:///etc/passwd' }, href: 'file:///etc/passwd', text: 'File', parent: transcriptDiv }),
+          makeLinkEl('a', { attrs: { href: 'vbscript:msgbox(1)' }, href: 'vbscript:msgbox(1)', text: 'VBS', parent: transcriptDiv }),
+          makeLinkEl('a', { attrs: { href: 'blob:https://chatgpt.com/abc', download: '' }, href: 'blob:https://chatgpt.com/abc', text: 'BlobDL', parent: transcriptDiv })
+        ];
+
+        const allCandidates = [
+          l1RawUrl, l2Descriptive, l2Later, l3BtnDataLink, l4RoleBtnExt, l5SvgAnchor,
+          l6WrappedEmpty.childNodes[0], l7LongTitle, d1Pdf, d2Signed, d3ChatGPTFile, d4AttrDownload,
+          a1Mail, a2Tel, l1Better, ...rejected
+        ];
+        chatBody.querySelectorAll = () => allCandidates;
+        sandbox.document.body = chatBody;
+
+        const linksRes = bridge.chatLinks();
+        assert.equal(linksRes.items.length, 13, 'chatLinks returns 13 deduplicated valid items');
+        assert.deepEqual({ ...linksRes.items[0] }, {
+          url: 'https://www.example.com/guide',
+          title: 'Official Guide',
+          host: 'example.com',
+          isDownload: false,
+          isAppScheme: false
+        }, 'URL-only title is upgraded by later descriptive duplicate in <aside> while preserving DOM order & stripping www.');
+        assert.equal(linksRes.items[1].title, 'Swift Book', 'already descriptive title is not overwritten by later duplicate');
+        assert.equal(linksRes.items[2].url, 'https://news.ycombinator.com/item?id=1');
+        assert.equal(linksRes.items[2].title, 'HN Discussion');
+        assert.equal(linksRes.items[3].url, 'https://developer.apple.com/documentation');
+        assert.equal(linksRes.items[4].url, 'https://example.org/diagram');
+        assert.equal(linksRes.items[5].title, 'Wrapped Action Label', 'enclosing button aria-label used as fallback title');
+        assert.equal(linksRes.items[6].title.length, 160, 'title truncated to 160 chars');
+        assert.ok(linksRes.items[6].title.endsWith('…'));
+        assert.equal(linksRes.items[7].isDownload, true, 'PDF marked as download');
+        assert.equal(linksRes.items[8].isDownload, true, 'rscd=attachment marked as download');
+        assert.equal(linksRes.items[9].isDownload, true, 'chatgpt.com /backend-api/files/.../download included as download');
+        assert.equal(linksRes.items[10].isDownload, true, '[download] attribute marked as download');
+        assert.equal(linksRes.items[11].isAppScheme, true, 'mailto marked as app scheme');
+        assert.equal(linksRes.items[11].isDownload, false);
+        assert.equal(linksRes.items[12].url, 'tel:+15551234567');
+        assert.equal(linksRes.items[12].host, 'tel:+15551234567');
+        assert.equal(linksRes.items[12].title, 'tel:+15551234567', 'empty app-scheme label falls back to host summary');
+
+        // 200-item cap check.
+        const many = [];
+        for (let i = 0; i < 230; i++) {
+          many.push(makeLinkEl('a', { attrs: { href: `https://example.com/item-${i}` }, href: `https://example.com/item-${i}`, text: `Item ${i}`, parent: transcriptDiv }));
+        }
+        chatBody.querySelectorAll = () => many;
+        const capped = bridge.chatLinks();
+        assert.equal(capped.items.length, 200, 'chatLinks caps results at 200 items');
+        assert.equal(capped.items[0].url, 'https://example.com/item-0');
+        assert.equal(capped.items[199].url, 'https://example.com/item-199');
+
+        sandbox.document.body = prevBody;
+        sandbox.document.querySelectorAll = prevQSA;
+        sandbox.getComputedStyle = prevGCS;
+      }
+    }
+  }
+
   // Verify 100% zero-waste localization parity across Swift sources and .strings bundles.
   const parseStrings = filePath => {
     const raw = fs.readFileSync(filePath, 'utf8');

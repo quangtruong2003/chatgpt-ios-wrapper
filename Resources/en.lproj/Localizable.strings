@@ -15,6 +15,8 @@
 "Could not prepare the download." = "Could not prepare the download.";
 "Download failed. Please try again." = "Download failed. Please try again.";
 "Unable to open this link. Please try again." = "Unable to open this link. Please try again.";
+"Copy link" = "Copy link";
+"Link copied." = "Link copied.";
 "Unable to open the share menu. Please try again." = "Unable to open the share menu. Please try again.";
 "Unable to complete sharing. Please try again." = "Unable to complete sharing. Please try again.";
 
@@ -213,3 +215,15 @@
 "Archives" = "Archives";
 "Jump to current" = "Jump to current";
 "Show all files" = "Show all files";
+
+"Links in chat" = "Links in chat";
+"Browse and open links shared in this chat" = "Browse and open links shared in this chat";
+"Search links" = "Search links";
+"No links in this chat." = "No links in this chat.";
+"No matching links" = "No matching links";
+"Open link" = "Open link";
+"1 link" = "1 link";
+"%d links" = "%d links";
+"Open links in external browser" = "Open links in external browser";
+"Keep screen awake" = "Keep screen awake";
+"External browser opens web links outside the app. Keep screen awake prevents auto-lock while ChatGPT is active." = "External browser opens web links outside the app. Keep screen awake prevents auto-lock while ChatGPT is active.";

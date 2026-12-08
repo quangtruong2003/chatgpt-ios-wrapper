@@ -15,6 +15,8 @@
 "Could not prepare the download." = "Không thể chuẩn bị tệp tải xuống.";
 "Download failed. Please try again." = "Tải tệp thất bại. Vui lòng thử lại.";
 "Unable to open this link. Please try again." = "Không thể mở liên kết này. Vui lòng thử lại.";
+"Copy link" = "Sao chép liên kết";
+"Link copied." = "Đã sao chép liên kết.";
 "Unable to open the share menu. Please try again." = "Không thể mở bảng chia sẻ. Vui lòng thử lại.";
 "Unable to complete sharing. Please try again." = "Không thể hoàn tất thao tác chia sẻ. Vui lòng thử lại.";
 
@@ -213,3 +215,15 @@
 "Archives" = "Tệp nén";
 "Jump to current" = "Về tin nhắn hiện tại";
 "Show all files" = "Hiện tất cả tệp";
+
+"Links in chat" = "Liên kết trong đoạn chat";
+"Browse and open links shared in this chat" = "Xem và mở các liên kết được chia sẻ trong đoạn chat";
+"Search links" = "Tìm liên kết";
+"No links in this chat." = "Không có liên kết nào trong đoạn chat này.";
+"No matching links" = "Không có liên kết phù hợp";
+"Open link" = "Mở liên kết";
+"1 link" = "1 liên kết";
+"%d links" = "%d liên kết";
+"Open links in external browser" = "Mở liên kết bằng trình duyệt ngoài";
+"Keep screen awake" = "Giữ màn hình luôn sáng";
+"External browser opens web links outside the app. Keep screen awake prevents auto-lock while ChatGPT is active." = "Mở liên kết ngoài sẽ chuyển sang trình duyệt mặc định. Giữ màn hình luôn sáng giúp tránh tự khóa máy khi ChatGPT đang hoạt động.";

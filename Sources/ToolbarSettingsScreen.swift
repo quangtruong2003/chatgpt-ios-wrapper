@@ -36,6 +36,8 @@ private final class ToolbarExperienceSlice: ObservableObject {
     struct Preferences: Equatable {
         var fastCameraCapture: Bool
         var hapticsEnabled: Bool
+        var openLinksExternally: Bool
+        var keepScreenAwake: Bool
     }
 
     @Published private(set) var prefs: Preferences
@@ -66,7 +68,9 @@ private final class ToolbarSettingsSliceCoordinator: ObservableObject {
         self.availableActions = ToolbarAvailableActionsSlice(availableActions: initial.availableToAdd)
         self.experience = ToolbarExperienceSlice(prefs: ToolbarExperienceSlice.Preferences(
             fastCameraCapture: initial.fastCameraCapture,
-            hapticsEnabled: initial.hapticsEnabled
+            hapticsEnabled: initial.hapticsEnabled,
+            openLinksExternally: initial.openLinksExternally,
+            keepScreenAwake: initial.keepScreenAwake
         ))
         self.hasAvailableActions = !initial.availableToAdd.isEmpty
         self.cancellable = toolbarState.$toolbarSettings.sink { [weak self] config in
@@ -79,7 +83,9 @@ private final class ToolbarSettingsSliceCoordinator: ObservableObject {
         availableActions.update(config.availableToAdd)
         experience.update(ToolbarExperienceSlice.Preferences(
             fastCameraCapture: config.fastCameraCapture,
-            hapticsEnabled: config.hapticsEnabled
+            hapticsEnabled: config.hapticsEnabled,
+            openLinksExternally: config.openLinksExternally,
+            keepScreenAwake: config.keepScreenAwake
         ))
         let available = !config.availableToAdd.isEmpty
         if hasAvailableActions != available {
@@ -504,7 +510,7 @@ private struct ActionIconBadge: View {
             return .blue
         case .paste, .photoPicker, .screenshot, .camera:
             return .indigo
-        case .newChat, .temporaryChat, .copyLastResponse, .copyLink, .exportChat:
+        case .newChat, .temporaryChat, .copyLastResponse, .copyLink, .chatLinks, .exportChat:
             return .teal
         case .findOnPage, .downloads, .toggleComposer, .settings:
             return .orange
@@ -675,10 +681,26 @@ private struct ExperienceSection: View {
                 Label(NSLocalizedString("Haptic feedback", comment: ""), systemImage: "iphone.radiowaves.left.and.right")
             }
             .accessibilityIdentifier("settings.haptics")
+
+            Toggle(isOn: Binding(
+                get: { slice.prefs.openLinksExternally },
+                set: { external in mutateSettings(true) { $0.openLinksExternally = external } }
+            )) {
+                Label(NSLocalizedString("Open links in external browser", comment: ""), systemImage: "safari")
+            }
+            .accessibilityIdentifier("settings.openLinksExternally")
+
+            Toggle(isOn: Binding(
+                get: { slice.prefs.keepScreenAwake },
+                set: { awake in mutateSettings(true) { $0.keepScreenAwake = awake } }
+            )) {
+                Label(NSLocalizedString("Keep screen awake", comment: ""), systemImage: "sun.max.fill")
+            }
+            .accessibilityIdentifier("settings.keepScreenAwake")
         } header: {
             Text(NSLocalizedString("Experience", comment: ""))
         } footer: {
-            Text(NSLocalizedString("1080p starts Quick Camera fastest. Turn off to capture up to 4K when battery and thermals allow.", comment: ""))
+            Text("\(NSLocalizedString("1080p starts Quick Camera fastest. Turn off to capture up to 4K when battery and thermals allow.", comment: "")) \(NSLocalizedString("External browser opens web links outside the app. Keep screen awake prevents auto-lock while ChatGPT is active.", comment: ""))")
         }
     }
 }

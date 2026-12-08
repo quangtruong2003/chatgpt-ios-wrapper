@@ -550,6 +550,513 @@ struct ToolbarWebKitTest {
             web.load(URLRequest(url: URL(string: "http://127.0.0.1:\(server.port)/")!))
             try wait("loopback origin page") { bridgeDelegate.finished }
             messageSink.messages.removeAll()
+            let r1Result = try js(web, """
+                const main = document.querySelector('main');
+                const cleanupNodes = [];
+                window.__allowSyntheticClick = true;
+                window.openedURLs.length = 0;
+                try {
+                    const fireClick = el => {
+                        const ev = new MouseEvent('click', {bubbles: true, cancelable: true, composed: true, button: 0});
+                        el.dispatchEvent(ev);
+                        return ev;
+                    };
+
+                    // 1) Detached document.createElement('a') with href and .click() inside a button handler.
+                    const detachedTrigger = document.createElement('button');
+                    detachedTrigger.type = 'button';
+                    detachedTrigger.textContent = 'Open Report';
+                    detachedTrigger.addEventListener('click', () => {
+                        const a = document.createElement('a');
+                        a.href = 'https://example.com/report';
+                        a.target = '_blank';
+                        a.rel = 'noopener';
+                        a.click();
+                    });
+                    main.append(detachedTrigger);
+                    cleanupNodes.push(detachedTrigger);
+                    fireClick(detachedTrigger);
+
+                    // 2) Connected hidden and attached target="_blank" <a>.click().
+                    const hiddenHost = document.createElement('div');
+                    hiddenHost.hidden = true;
+                    const hiddenAnchor = document.createElement('a');
+                    hiddenAnchor.href = 'https://example.com/hidden-attached';
+                    hiddenHost.append(hiddenAnchor);
+                    main.append(hiddenHost);
+                    cleanupNodes.push(hiddenHost);
+                    hiddenAnchor.click();
+
+                    const blankAnchor = document.createElement('a');
+                    blankAnchor.href = 'https://example.com/blank-attached';
+                    blankAnchor.target = '_blank';
+                    main.append(blankAnchor);
+                    cleanupNodes.push(blankAnchor);
+                    blankAnchor.click();
+
+                    // 3) Deferred window.open('', '_blank') and window.open('about:blank', '_blank') with w.location = '' reset.
+                    const w1 = window.open('', '_blank');
+                    if (!w1 || typeof w1 !== 'object') return 'FAIL:deferred-w1';
+                    w1.opener = null;
+                    w1.location.href = 'https://example.com/deferred';
+
+                    const w2 = window.open('about:blank', '_blank');
+                    if (!w2 || typeof w2 !== 'object') return 'FAIL:deferred-w2';
+                    w2.location = '';
+                    w2.location = 'about:blank';
+                    w2.location = 'https://example.com/deferred-after-reset';
+
+                    // 4) <svg><a href="https://example.com/svg">...</a></svg> (SVGAElement).
+                    const svgNS = 'http://www.w3.org/2000/svg';
+                    const svg = document.createElementNS(svgNS, 'svg');
+                    const svgLink = document.createElementNS(svgNS, 'a');
+                    svgLink.setAttribute('href', 'https://example.com/svg');
+                    const svgRect = document.createElementNS(svgNS, 'rect');
+                    svgRect.setAttribute('width', '24');
+                    svgRect.setAttribute('height', '24');
+                    svgLink.append(svgRect);
+                    svg.append(svgLink);
+                    main.append(svg);
+                    cleanupNodes.push(svg);
+                    if (!fireClick(svgRect).defaultPrevented) return 'FAIL:svg-anchor';
+
+                    const xlinkSvg = document.createElementNS(svgNS, 'svg');
+                    const xlinkAnchor = document.createElementNS(svgNS, 'a');
+                    xlinkAnchor.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', 'https://example.com/xlink-svg');
+                    const xlinkRect = document.createElementNS(svgNS, 'rect');
+                    xlinkRect.setAttribute('width', '24');
+                    xlinkRect.setAttribute('height', '24');
+                    xlinkAnchor.append(xlinkRect);
+                    xlinkSvg.append(xlinkAnchor);
+                    main.append(xlinkSvg);
+                    cleanupNodes.push(xlinkSvg);
+                    if (!fireClick(xlinkRect).defaultPrevented) return 'FAIL:svg-xlink-anchor';
+
+                    // 5) [role="link"][data-href], button[data-href], and <button><a href="..." style="pointer-events:none">Open</a></button>.
+                    const roleLink = document.createElement('div');
+                    roleLink.setAttribute('role', 'link');
+                    roleLink.setAttribute('data-href', 'https://example.com/role-link');
+                    roleLink.textContent = 'Role Link';
+                    main.append(roleLink);
+                    cleanupNodes.push(roleLink);
+                    if (!fireClick(roleLink).defaultPrevented) return 'FAIL:role-link';
+
+                    const dataHrefBtn = document.createElement('button');
+                    dataHrefBtn.type = 'button';
+                    dataHrefBtn.setAttribute('data-href', 'https://example.com/button-data-href');
+                    dataHrefBtn.textContent = 'Data Href Button';
+                    main.append(dataHrefBtn);
+                    cleanupNodes.push(dataHrefBtn);
+                    if (!fireClick(dataHrefBtn).defaultPrevented) return 'FAIL:button-data-href';
+
+                    const wrappedBtn = document.createElement('button');
+                    wrappedBtn.type = 'button';
+                    const wrappedAnchor = document.createElement('a');
+                    wrappedAnchor.href = 'https://example.com/button-wrapped';
+                    wrappedAnchor.style.pointerEvents = 'none';
+                    wrappedAnchor.textContent = 'Open';
+                    wrappedBtn.append(wrappedAnchor);
+                    main.append(wrappedBtn);
+                    cleanupNodes.push(wrappedBtn);
+                    if (!fireClick(wrappedBtn).defaultPrevented) return 'FAIL:button-wrapped';
+
+                    // 6) Open Shadow DOM <a href="https://example.com/shadow">.
+                    const shadowHost = document.createElement('div');
+                    const shadowRoot = shadowHost.attachShadow({mode: 'open'});
+                    const shadowAnchor = document.createElement('a');
+                    shadowAnchor.href = 'https://example.com/shadow';
+                    const shadowLabel = document.createElement('span');
+                    shadowLabel.textContent = 'Shadow Link';
+                    shadowAnchor.append(shadowLabel);
+                    shadowRoot.append(shadowAnchor);
+                    main.append(shadowHost);
+                    cleanupNodes.push(shadowHost);
+                    if (!fireClick(shadowLabel).defaultPrevented) return 'FAIL:shadow-anchor';
+
+                    // 7) Signed cloud downloads with ?rscd=attachment and ?Response-Content-Disposition=attachment...
+                    const rscdAnchor = document.createElement('a');
+                    rscdAnchor.href = 'https://files.oaiusercontent.com/file-1?rscd=attachment';
+                    main.append(rscdAnchor);
+                    cleanupNodes.push(rscdAnchor);
+                    if (!fireClick(rscdAnchor).defaultPrevented) return 'FAIL:rscd-download';
+
+                    const rcdAnchor = document.createElement('a');
+                    rcdAnchor.href = 'https://s3.amazonaws.com/bucket/export?Response-Content-Disposition=attachment%3B%20filename%3D%22out.csv%22';
+                    main.append(rcdAnchor);
+                    cleanupNodes.push(rcdAnchor);
+                    if (!fireClick(rcdAnchor).defaultPrevented) return 'FAIL:rcd-download';
+
+                    // 8) mailto:user@example.com & host-only facetime://apple.com link-buttons (credentialed facetime rejected).
+                    const mailBtn = document.createElement('button');
+                    mailBtn.type = 'button';
+                    mailBtn.setAttribute('data-href', 'mailto:user@example.com');
+                    mailBtn.textContent = 'Email';
+                    main.append(mailBtn);
+                    cleanupNodes.push(mailBtn);
+                    if (!fireClick(mailBtn).defaultPrevented) return 'FAIL:mailto-btn';
+
+                    const ftBtn = document.createElement('button');
+                    ftBtn.type = 'button';
+                    ftBtn.setAttribute('data-href', 'facetime://apple.com');
+                    ftBtn.textContent = 'FaceTime';
+                    main.append(ftBtn);
+                    cleanupNodes.push(ftBtn);
+                    if (!fireClick(ftBtn).defaultPrevented) return 'FAIL:facetime-host-btn';
+
+                    const badFtBtn = document.createElement('button');
+                    badFtBtn.type = 'button';
+                    badFtBtn.setAttribute('data-href', 'facetime://user@apple.com');
+                    badFtBtn.textContent = 'Bad FaceTime';
+                    main.append(badFtBtn);
+                    cleanupNodes.push(badFtBtn);
+                    if (fireClick(badFtBtn).defaultPrevented) return 'FAIL:facetime-cred-btn';
+
+                    // 8b) Detached and connected <a href="..." download>.click() -> explicit download.
+                    const detachedDl = document.createElement('a');
+                    detachedDl.href = 'https://example.com/export-file';
+                    detachedDl.setAttribute('download', '');
+                    detachedDl.click();
+
+                    const connectedDl = document.createElement('a');
+                    connectedDl.href = 'https://example.com/export-file-connected';
+                    connectedDl.target = '_blank';
+                    connectedDl.setAttribute('download', '');
+                    main.append(connectedDl);
+                    cleanupNodes.push(connectedDl);
+                    connectedDl.click();
+
+                    // 9) Unsafe scheme rejection (javascript:, data:text/html, credentialed URL) never bridges.
+                    for (const unsafeURL of ['javascript:alert(1)', 'data:text/html,<script>1</script>', 'https://user:pass@example.com/']) {
+                        const unsafeBtn = document.createElement('button');
+                        unsafeBtn.type = 'button';
+                        unsafeBtn.setAttribute('data-href', unsafeURL);
+                        main.append(unsafeBtn);
+                        cleanupNodes.push(unsafeBtn);
+                        if (fireClick(unsafeBtn).defaultPrevented) return 'FAIL:unsafe-btn:' + unsafeURL;
+
+                        const unsafeAnchor = document.createElement('a');
+                        unsafeAnchor.href = unsafeURL;
+                        let sawDefaultPrevented = true;
+                        unsafeAnchor.addEventListener('click', ev => {
+                            sawDefaultPrevented = ev.defaultPrevented;
+                            ev.preventDefault();
+                        });
+                        main.append(unsafeAnchor);
+                        cleanupNodes.push(unsafeAnchor);
+                        fireClick(unsafeAnchor);
+                        if (sawDefaultPrevented) return 'FAIL:unsafe-anchor:' + unsafeURL;
+
+                        if (window.open(unsafeURL, '_blank') === null) return 'FAIL:unsafe-open:' + unsafeURL;
+                    }
+
+                    return 'ok';
+                } catch (err) {
+                    return 'ERR:' + String(err && (err.stack || err.message || err));
+                } finally {
+                    window.__allowSyntheticClick = false;
+                    for (const node of cleanupNodes) node.remove();
+                }
+                """) as? String ?? "nil"
+            try require(r1Result == "ok", "Real WKWebView R1 link and link-button checks failed: \(r1Result)")
+            try wait("WKScriptMessageHandler R1 link messages") {
+                let msgs = messageSink.messages
+                let hasOpenURL: (String) -> Bool = { target in
+                    msgs.contains { ($0["type"] as? String) == "openURL" && ($0["url"] as? String) == target }
+                }
+                let hasDownload: (String) -> Bool = { target in
+                    msgs.contains { ($0["type"] as? String) == "download" && ($0["url"] as? String) == target }
+                }
+                let hasExplicitDownload: (String) -> Bool = { target in
+                    msgs.contains {
+                        ($0["type"] as? String) == "download" &&
+                        ($0["url"] as? String) == target &&
+                        ($0["explicit"] as? Bool) == true
+                    }
+                }
+                return hasOpenURL("https://example.com/report") &&
+                       hasOpenURL("https://example.com/hidden-attached") &&
+                       hasOpenURL("https://example.com/blank-attached") &&
+                       hasOpenURL("https://example.com/deferred") &&
+                       hasOpenURL("https://example.com/deferred-after-reset") &&
+                       hasOpenURL("https://example.com/svg") &&
+                       hasOpenURL("https://example.com/xlink-svg") &&
+                       hasOpenURL("https://example.com/role-link") &&
+                       hasOpenURL("https://example.com/button-data-href") &&
+                       hasOpenURL("https://example.com/button-wrapped") &&
+                       hasOpenURL("https://example.com/shadow") &&
+                       hasOpenURL("mailto:user@example.com") &&
+                       hasOpenURL("facetime://apple.com") &&
+                       hasExplicitDownload("https://example.com/export-file") &&
+                       hasExplicitDownload("https://example.com/export-file-connected") &&
+                       hasDownload("https://files.oaiusercontent.com/file-1?rscd=attachment") &&
+                       hasDownload("https://s3.amazonaws.com/bucket/export?Response-Content-Disposition=attachment%3B%20filename%3D%22out.csv%22")
+            }
+            let r1Messages = messageSink.messages
+            try require(!r1Messages.contains {
+                let type = $0["type"] as? String
+                let url = ($0["url"] as? String ?? "").lowercased()
+                return (type == "openURL" || type == "download") &&
+                    (url.hasPrefix("javascript:") || url.hasPrefix("data:") || url.contains("user:pass@") || url.contains("user@apple.com"))
+            }, "Unsafe or credentialed URLs never reach native download/openURL handler")
+            messageSink.messages.removeAll()
+
+            let r2Result = try js(web, """
+                const main = document.querySelector('main');
+                const cleanupNodes = [];
+                window.__allowSyntheticClick = true;
+                try {
+                    const fireClick = el => {
+                        const ev = new MouseEvent('click', {bubbles: true, cancelable: true, composed: true, button: 0});
+                        el.dispatchEvent(ev);
+                        return ev;
+                    };
+
+                    // 1) Uppercase/named target <a>.click(), connected CSS-hidden <a>.click(), and connected [download] without target="_blank".
+                    const upperBlank = document.createElement('a');
+                    upperBlank.href = 'https://example.com/r2-upper-blank';
+                    upperBlank.setAttribute('target', '_BLANK');
+                    main.append(upperBlank);
+                    cleanupNodes.push(upperBlank);
+                    upperBlank.click();
+
+                    const namedTarget = document.createElement('a');
+                    namedTarget.href = 'https://example.com/r2-named-target';
+                    namedTarget.target = 'external';
+                    main.append(namedTarget);
+                    cleanupNodes.push(namedTarget);
+                    namedTarget.click();
+
+                    const displayNoneAnchor = document.createElement('a');
+                    displayNoneAnchor.href = 'https://example.com/r2-display-none';
+                    displayNoneAnchor.style.display = 'none';
+                    main.append(displayNoneAnchor);
+                    cleanupNodes.push(displayNoneAnchor);
+                    displayNoneAnchor.click();
+
+                    const visHiddenAnchor = document.createElement('a');
+                    visHiddenAnchor.href = 'https://example.com/r2-visibility-hidden';
+                    visHiddenAnchor.style.visibility = 'hidden';
+                    main.append(visHiddenAnchor);
+                    cleanupNodes.push(visHiddenAnchor);
+                    visHiddenAnchor.click();
+
+                    const hiddenParent = document.createElement('div');
+                    hiddenParent.style.display = 'none';
+                    const hiddenParentAnchor = document.createElement('a');
+                    hiddenParentAnchor.href = 'https://example.com/r2-hidden-parent';
+                    hiddenParent.append(hiddenParentAnchor);
+                    main.append(hiddenParent);
+                    cleanupNodes.push(hiddenParent);
+                    hiddenParentAnchor.click();
+
+                    const connectedDlNoTarget = document.createElement('a');
+                    connectedDlNoTarget.href = 'https://example.com/r2-connected-dl';
+                    connectedDlNoTarget.setAttribute('download', '');
+                    main.append(connectedDlNoTarget);
+                    cleanupNodes.push(connectedDlNoTarget);
+                    connectedDlNoTarget.click();
+
+                    // 2) <aside> Sources/Citations drawer button wrapping a link.
+                    const aside = document.createElement('aside');
+                    const asideBtn = document.createElement('button');
+                    asideBtn.type = 'button';
+                    const asideAnchor = document.createElement('a');
+                    asideAnchor.href = 'https://example.com/cite';
+                    asideAnchor.style.pointerEvents = 'none';
+                    asideAnchor.textContent = 'Citation Source';
+                    asideBtn.append(asideAnchor);
+                    aside.append(asideBtn);
+                    main.append(aside);
+                    cleanupNodes.push(aside);
+                    if (!fireClick(asideBtn).defaultPrevented) return 'FAIL:aside-btn';
+
+                    // 3) Multi-anchor <button>: same-URL favicon+title (opens) vs 2 distinct URLs (does not hijack).
+                    const sameCardBtn = document.createElement('button');
+                    sameCardBtn.type = 'button';
+                    const placeholderAnchor = document.createElement('a');
+                    placeholderAnchor.href = '#';
+                    placeholderAnchor.style.pointerEvents = 'none';
+                    const faviconAnchor = document.createElement('a');
+                    faviconAnchor.href = 'https://example.com/r2-same-card';
+                    faviconAnchor.style.pointerEvents = 'none';
+                    faviconAnchor.textContent = 'Favicon';
+                    const titleAnchor = document.createElement('a');
+                    titleAnchor.href = 'https://example.com/r2-same-card';
+                    titleAnchor.style.pointerEvents = 'none';
+                    titleAnchor.textContent = 'Title';
+                    sameCardBtn.append(placeholderAnchor, faviconAnchor, titleAnchor);
+                    main.append(sameCardBtn);
+                    cleanupNodes.push(sameCardBtn);
+                    if (!fireClick(sameCardBtn).defaultPrevented) return 'FAIL:same-card-btn';
+
+                    const diffCardBtn = document.createElement('button');
+                    diffCardBtn.type = 'button';
+                    const diffAnchorA = document.createElement('a');
+                    diffAnchorA.href = 'https://example.com/r2-diff-a';
+                    diffAnchorA.style.pointerEvents = 'none';
+                    diffAnchorA.textContent = 'Destination A';
+                    const diffAnchorB = document.createElement('a');
+                    diffAnchorB.href = 'https://example.com/r2-diff-b';
+                    diffAnchorB.style.pointerEvents = 'none';
+                    diffAnchorB.textContent = 'Destination B';
+                    diffCardBtn.append(diffAnchorA, diffAnchorB);
+                    main.append(diffCardBtn);
+                    cleanupNodes.push(diffCardBtn);
+                    if (fireClick(diffCardBtn).defaultPrevented) return 'FAIL:diff-card-btn';
+
+                    // 4) data-link and data-external-url buttons/links.
+                    const dataLinkBtn = document.createElement('button');
+                    dataLinkBtn.type = 'button';
+                    dataLinkBtn.setAttribute('data-link', 'https://example.com/r2-data-link');
+                    dataLinkBtn.textContent = 'Data Link';
+                    main.append(dataLinkBtn);
+                    cleanupNodes.push(dataLinkBtn);
+                    if (!fireClick(dataLinkBtn).defaultPrevented) return 'FAIL:data-link-btn';
+
+                    const dataExtRoleBtn = document.createElement('div');
+                    dataExtRoleBtn.setAttribute('role', 'button');
+                    dataExtRoleBtn.setAttribute('data-external-url', 'https://example.com/r2-data-external-url');
+                    dataExtRoleBtn.textContent = 'External URL Button';
+                    main.append(dataExtRoleBtn);
+                    cleanupNodes.push(dataExtRoleBtn);
+                    if (!fireClick(dataExtRoleBtn).defaultPrevented) return 'FAIL:data-external-url-btn';
+
+                    const anchorDataLink = document.createElement('a');
+                    anchorDataLink.href = '#';
+                    anchorDataLink.setAttribute('data-link', 'https://example.com/r2-anchor-data-link');
+                    anchorDataLink.textContent = 'Anchor Data Link';
+                    main.append(anchorDataLink);
+                    cleanupNodes.push(anchorDataLink);
+                    if (!fireClick(anchorDataLink).defaultPrevented) return 'FAIL:anchor-data-link';
+
+                    // 5) window.__chatWrapper.chatLinks() real WKWebView discovery, dedup, and exclusions.
+                    for (const node of cleanupNodes) node.remove();
+                    cleanupNodes.length = 0;
+
+                    const chatRoot = document.createElement('div');
+                    cleanupNodes.push(chatRoot);
+                    main.append(chatRoot);
+
+                    const addAnchor = (parent, href, text, attrs = {}) => {
+                        const a = document.createElement('a');
+                        a.href = href;
+                        a.textContent = text;
+                        for (const [k, v] of Object.entries(attrs)) a.setAttribute(k, v);
+                        parent.append(a);
+                        return a;
+                    };
+
+                    addAnchor(chatRoot, 'https://www.example.com/r2-guide', 'https://www.example.com/r2-guide');
+
+                    const citeAside = document.createElement('aside');
+                    const citeWrap = document.createElement('button');
+                    citeWrap.type = 'button';
+                    addAnchor(citeWrap, 'https://example.com/cite', 'Citation Source');
+                    citeAside.append(citeWrap);
+                    addAnchor(citeAside, 'https://www.example.com/r2-guide', '  R2 Official   Guide  ');
+                    chatRoot.append(citeAside);
+
+                    const dlLinkBtn = document.createElement('button');
+                    dlLinkBtn.type = 'button';
+                    dlLinkBtn.setAttribute('data-link', 'https://example.com/r2-data-link');
+                    dlLinkBtn.textContent = 'Data Link';
+                    chatRoot.append(dlLinkBtn);
+
+                    const extRole = document.createElement('div');
+                    extRole.setAttribute('role', 'button');
+                    extRole.setAttribute('data-external-url', 'https://example.com/r2-data-external-url');
+                    extRole.textContent = 'External URL';
+                    chatRoot.append(extRole);
+
+                    addAnchor(chatRoot, 'mailto:help@example.com', 'Mail Help');
+                    addAnchor(chatRoot, 'https://cdn.example.com/r2-spec.pdf', 'Spec PDF');
+                    addAnchor(chatRoot, 'https://example.com/r2-export', 'Export Data', {download: ''});
+                    addAnchor(chatRoot, 'https://chatgpt.com/backend-api/files/file-r2/download', 'ChatGPT File');
+
+                    // Excluded containers, hidden, unsafe, credentialed, and internal non-download URLs.
+                    const composer = document.createElement('div');
+                    composer.setAttribute('data-testid', 'composer');
+                    addAnchor(composer, 'https://example.com/excluded-composer', 'Composer');
+                    const nav = document.createElement('nav');
+                    addAnchor(nav, 'https://example.com/excluded-nav', 'Nav');
+                    const hiddenAttr = document.createElement('div');
+                    hiddenAttr.hidden = true;
+                    addAnchor(hiddenAttr, 'https://example.com/excluded-hidden', 'Hidden');
+                    const hiddenCss = addAnchor(chatRoot, 'https://example.com/excluded-css-none', 'CSS None');
+                    hiddenCss.style.display = 'none';
+                    const visCss = addAnchor(chatRoot, 'https://example.com/excluded-css-vis', 'CSS Vis');
+                    visCss.style.visibility = 'hidden';
+                    addAnchor(chatRoot, 'javascript:alert(1)', 'Unsafe JS');
+                    addAnchor(chatRoot, 'data:text/html,hi', 'Unsafe Data');
+                    addAnchor(chatRoot, 'https://user:pass@example.com/secret', 'Credentialed');
+                    addAnchor(chatRoot, 'https://chatgpt.com/c/r2-internal', 'Internal Chat');
+                    addAnchor(chatRoot, 'https://openai.com/r2-internal', 'Internal OpenAI');
+                    chatRoot.append(composer, nav, hiddenAttr);
+
+                    const linksPayload = window.__chatWrapper.chatLinks();
+                    if (!linksPayload || !Array.isArray(linksPayload.items)) return 'FAIL:chatLinks-payload';
+                    if (linksPayload.items.length !== 8) return 'FAIL:chatLinks-count:' + linksPayload.items.length;
+
+                    const expected = [
+                        {url: 'https://www.example.com/r2-guide', title: 'R2 Official Guide', host: 'example.com', isDownload: false, isAppScheme: false},
+                        {url: 'https://example.com/cite', title: 'Citation Source', host: 'example.com', isDownload: false, isAppScheme: false},
+                        {url: 'https://example.com/r2-data-link', title: 'Data Link', host: 'example.com', isDownload: false, isAppScheme: false},
+                        {url: 'https://example.com/r2-data-external-url', title: 'External URL', host: 'example.com', isDownload: false, isAppScheme: false},
+                        {url: 'mailto:help@example.com', title: 'Mail Help', host: 'mailto:help@example.com', isDownload: false, isAppScheme: true},
+                        {url: 'https://cdn.example.com/r2-spec.pdf', title: 'Spec PDF', host: 'cdn.example.com', isDownload: true, isAppScheme: false},
+                        {url: 'https://example.com/r2-export', title: 'Export Data', host: 'example.com', isDownload: true, isAppScheme: false},
+                        {url: 'https://chatgpt.com/backend-api/files/file-r2/download', title: 'ChatGPT File', host: 'chatgpt.com', isDownload: true, isAppScheme: false}
+                    ];
+                    for (let i = 0; i < expected.length; i++) {
+                        const actual = linksPayload.items[i];
+                        const exp = expected[i];
+                        for (const key of ['url', 'title', 'host', 'isDownload', 'isAppScheme']) {
+                            if (actual[key] !== exp[key]) {
+                                return 'FAIL:chatLinks-item-' + i + '-' + key + ':' + String(actual[key]) + '!=' + String(exp[key]);
+                            }
+                        }
+                    }
+                    return 'ok';
+                } catch (err) {
+                    return 'ERR:' + String(err && (err.stack || err.message || err));
+                } finally {
+                    window.__allowSyntheticClick = false;
+                    for (const node of cleanupNodes) node.remove();
+                }
+                """) as? String ?? "nil"
+            try require(r2Result == "ok", "Real WKWebView R2 link, button, and chatLinks checks failed: \(r2Result)")
+            try wait("WKScriptMessageHandler R2 link messages") {
+                let msgs = messageSink.messages
+                let hasOpenURL: (String) -> Bool = { target in
+                    msgs.contains { ($0["type"] as? String) == "openURL" && ($0["url"] as? String) == target }
+                }
+                let hasExplicitDownload: (String) -> Bool = { target in
+                    msgs.contains {
+                        ($0["type"] as? String) == "download" &&
+                        ($0["url"] as? String) == target &&
+                        ($0["explicit"] as? Bool) == true
+                    }
+                }
+                return hasOpenURL("https://example.com/r2-upper-blank") &&
+                       hasOpenURL("https://example.com/r2-named-target") &&
+                       hasOpenURL("https://example.com/r2-display-none") &&
+                       hasOpenURL("https://example.com/r2-visibility-hidden") &&
+                       hasOpenURL("https://example.com/r2-hidden-parent") &&
+                       hasExplicitDownload("https://example.com/r2-connected-dl") &&
+                       hasOpenURL("https://example.com/cite") &&
+                       hasOpenURL("https://example.com/r2-same-card") &&
+                       hasOpenURL("https://example.com/r2-data-link") &&
+                       hasOpenURL("https://example.com/r2-data-external-url") &&
+                       hasOpenURL("https://example.com/r2-anchor-data-link")
+            }
+            let r2Messages = messageSink.messages
+            try require(!r2Messages.contains {
+                let type = $0["type"] as? String
+                let url = $0["url"] as? String ?? ""
+                return (type == "openURL" || type == "download") &&
+                    (url.contains("r2-diff-a") || url.contains("r2-diff-b"))
+            }, "Multi-destination button never triggers openURL or download")
+            messageSink.messages.removeAll()
             let bridgeResult = try js(web, """
                 const main = document.querySelector('main');
                 const origFetch = window.fetch;

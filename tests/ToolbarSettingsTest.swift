@@ -6,21 +6,37 @@ struct ToolbarSettingsTest {
         var config = ToolbarConfiguration()
         precondition(ToolbarAction.defaultActions == [.reload, .paste, .photoPicker, .screenshot, .back, .forward, .camera])
         precondition(!ToolbarAction.defaultActions.contains(.exportChat))
+        precondition(!ToolbarAction.defaultActions.contains(.chatLinks))
         precondition(config.actions == ToolbarAction.defaultActions)
         precondition(config.actions.contains(.photoPicker))
         precondition(config.dockedComposerGap == 5.0)
         precondition(config.fastCameraCapture == true)
         precondition(config.hapticsEnabled == true)
         precondition(config.webPageZoom == 1.0)
+        precondition(config.openLinksExternally == false)
+        precondition(config.keepScreenAwake == false)
         precondition(config.availableToAdd.contains(.copyLastResponse))
+        precondition(config.availableToAdd.contains(.chatLinks))
         precondition(config.availableToAdd.contains(.exportChat))
         precondition(ToolbarAction.copyLastResponse.accessibilityIdentifier == "toolbar.copyLastResponse")
+        precondition(ToolbarAction.chatLinks.symbolName == "link.circle")
+        precondition(ToolbarAction.chatLinks.accessibilityIdentifier == "toolbar.chatLinks")
+        precondition(ToolbarAction.chatLinks.localizedTitle == NSLocalizedString("Links in chat", comment: "") &&
+                     !ToolbarAction.chatLinks.localizedTitle.isEmpty)
+        precondition(ToolbarAction.chatLinks.localizedSubtitle == NSLocalizedString("Browse and open links shared in this chat", comment: "") &&
+                     !ToolbarAction.chatLinks.localizedSubtitle.isEmpty)
         precondition(ToolbarAction.exportChat.symbolName == "square.and.arrow.up")
         precondition(ToolbarAction.exportChat.accessibilityIdentifier == "toolbar.exportChat")
         precondition(ToolbarAction.exportChat.localizedTitle == NSLocalizedString("Export chat", comment: "") &&
                      !ToolbarAction.exportChat.localizedTitle.isEmpty)
         precondition(ToolbarAction.exportChat.localizedSubtitle == NSLocalizedString("Saves the conversation as Markdown to Downloads", comment: "") &&
                      !ToolbarAction.exportChat.localizedSubtitle.isEmpty)
+
+        config.add(.chatLinks)
+        precondition(config.actions.last == .chatLinks)
+        precondition(!config.availableToAdd.contains(.chatLinks))
+        precondition(config.remove(.chatLinks))
+        precondition(config.availableToAdd.contains(.chatLinks))
 
         // Add, deduplicate, reorder, and prevent removing the last remaining button.
         config.add(.exportChat)
@@ -88,23 +104,59 @@ struct ToolbarSettingsTest {
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = ToolbarSettingsPersistence(defaults: defaults)
         var custom = ToolbarConfiguration(
-            actions: [.photoPicker, .camera, .scrollBottom, .previousResponse, .copyLastResponse, .exportChat, .settings],
+            actions: [.photoPicker, .camera, .scrollBottom, .previousResponse, .copyLastResponse, .chatLinks, .exportChat, .settings],
             docked: true,
             dockedComposerGap: 14,
             panelOpacity: 0.84,
             hapticsEnabled: false,
             fastCameraCapture: false,
-            webPageZoom: 1.15
+            webPageZoom: 1.15,
+            openLinksExternally: true,
+            keepScreenAwake: true
         )
         store.save(custom)
         precondition(store.load() == custom)
+        precondition(store.load().actions.contains(.chatLinks))
         precondition(store.load().actions.contains(.exportChat))
+        precondition(store.load().openLinksExternally == true)
+        precondition(store.load().keepScreenAwake == true)
         precondition(defaults.bool(forKey: ToolbarSettingsPersistence.dockedKey) == true)
         precondition(defaults.double(forKey: ToolbarSettingsPersistence.pageZoomKey) == 1.15)
+        precondition(defaults.bool(forKey: ToolbarSettingsPersistence.openLinksExternallyKey) == true)
+        precondition(defaults.bool(forKey: ToolbarSettingsPersistence.keepScreenAwakeKey) == true)
+
+        let encodedCustom = try! JSONEncoder().encode(custom)
+        let decodedCustom = try! JSONDecoder().decode(ToolbarConfiguration.self, from: encodedCustom)
+        precondition(decodedCustom == custom)
+
+        // Backwards-compatible decoding when legacy JSON omits openLinksExternally & keepScreenAwake.
+        let legacyJSON = """
+        {
+          "actions": ["reload", "paste", "chatLinks"],
+          "docked": true,
+          "dockedComposerGap": 12,
+          "panelOpacity": 0.9,
+          "hapticsEnabled": false,
+          "fastCameraCapture": true,
+          "webPageZoom": 1.1
+        }
+        """.data(using: .utf8)!
+        let decodedLegacy = try! JSONDecoder().decode(ToolbarConfiguration.self, from: legacyJSON)
+        precondition(decodedLegacy.actions == [.reload, .paste, .chatLinks])
+        precondition(decodedLegacy.docked == true)
+        precondition(decodedLegacy.dockedComposerGap == 12)
+        precondition(decodedLegacy.panelOpacity == 0.9)
+        precondition(decodedLegacy.hapticsEnabled == false)
+        precondition(decodedLegacy.fastCameraCapture == true)
+        precondition(decodedLegacy.webPageZoom == 1.1)
+        precondition(decodedLegacy.openLinksExternally == false)
+        precondition(decodedLegacy.keepScreenAwake == false)
 
         custom.resetToDefaults(preservingDocked: false)
         precondition(custom == ToolbarConfiguration())
         precondition(custom.actions == ToolbarAction.defaultActions)
+        precondition(custom.openLinksExternally == false)
+        precondition(custom.keepScreenAwake == false)
 
         // Semantic version comparison for in-app update checking.
         precondition(AppUpdateChecker.isVersion("v1.10.0", newerThan: "1.9.1"))

@@ -89,6 +89,154 @@ struct ConversationSessionTest {
         precondition(hostlessLabel.title == "about:blank" && hostlessLabel.subtitle == nil)
         let multilineLabel = ConversationSession.historyLabel(title: "  Swift\n\tGuide  ", url: URL(string: "https://chatgpt.com/c/multi")!)
         precondition(multilineLabel.title == "Swift Guide" && multilineLabel.subtitle == nil)
-        print("Conversation route, legacy migration, bounded offsets and restart: PASS")
+
+        // ExternalLinkPolicy: internal URL checks
+        precondition(ExternalLinkPolicy.isInternalURL(URL(string: "https://chatgpt.com/c/123")!))
+        precondition(ExternalLinkPolicy.isInternalURL(URL(string: "https://chat.chatgpt.com/")!))
+        precondition(ExternalLinkPolicy.isInternalURL(URL(string: "https://openai.com/blog")!))
+        precondition(ExternalLinkPolicy.isInternalURL(URL(string: "https://auth.openai.com/authorize")!))
+        precondition(!ExternalLinkPolicy.isInternalURL(URL(string: "http://chatgpt.com/")!))
+        precondition(!ExternalLinkPolicy.isInternalURL(URL(string: "https://notchatgpt.com/")!))
+        precondition(!ExternalLinkPolicy.isInternalURL(URL(string: "https://evilopenai.com/")!))
+        precondition(!ExternalLinkPolicy.isInternalURL(URL(string: "https://user@chatgpt.com/")!))
+        precondition(!ExternalLinkPolicy.isInternalURL(URL(string: "https://user:pass@openai.com/")!))
+
+        // ExternalLinkPolicy: validatedExternalWebURL & safeExternalAppURL
+        precondition(ExternalLinkPolicy.validatedExternalWebURL(URL(string: "https://example.com/page")!) != nil)
+        precondition(ExternalLinkPolicy.validatedExternalWebURL(URL(string: "http://example.com:8080/path?q=1")!) != nil)
+        precondition(ExternalLinkPolicy.validatedExternalWebURL(URL(string: "ftp://example.com/file")!) == nil)
+        precondition(ExternalLinkPolicy.validatedExternalWebURL(URL(string: "javascript:alert(1)")!) == nil)
+        precondition(ExternalLinkPolicy.validatedExternalWebURL(URL(string: "https://user@example.com/")!) == nil)
+        precondition(ExternalLinkPolicy.validatedExternalWebURL(URL(string: "https://user:pass@example.com/")!) == nil)
+        if let noHost = URL(string: "https:///nohost") {
+            precondition(ExternalLinkPolicy.validatedExternalWebURL(noHost) == nil)
+        }
+        let overlongWeb = URL(string: "https://example.com/" + String(repeating: "a", count: 16_400))!
+        precondition(ExternalLinkPolicy.validatedExternalWebURL(overlongWeb) == nil)
+
+        precondition(ExternalLinkPolicy.safeExternalAppURL(URL(string: "mailto:user@example.com")!) != nil)
+        precondition(ExternalLinkPolicy.safeExternalAppURL(URL(string: "tel:+1-555-123-4567")!) != nil)
+        precondition(ExternalLinkPolicy.safeExternalAppURL(URL(string: "sms:+15551234567")!) != nil)
+        precondition(ExternalLinkPolicy.safeExternalAppURL(URL(string: "facetime://apple.com")!) != nil)
+        precondition(ExternalLinkPolicy.safeExternalAppURL(URL(string: "facetime-audio://apple.com")!) != nil)
+        precondition(ExternalLinkPolicy.safeExternalAppURL(URL(string: "facetime://user@apple.com")!) == nil)
+        precondition(ExternalLinkPolicy.safeExternalAppURL(URL(string: "facetime-audio://user:pass@apple.com")!) == nil)
+        for emptyAppRaw in ["mailto:", "tel:", "sms:", "facetime://", "mailto:%20%20"] {
+            if let emptyAppURL = URL(string: emptyAppRaw) {
+                precondition(ExternalLinkPolicy.safeExternalAppURL(emptyAppURL) == nil)
+            }
+        }
+        precondition(ExternalLinkPolicy.safeExternalAppURL(URL(string: "http://example.com")!) == nil)
+        let overlongApp = URL(string: "mailto:a@b.com?body=" + String(repeating: "x", count: 4_100))!
+        precondition(ExternalLinkPolicy.safeExternalAppURL(overlongApp) == nil)
+
+        // ExternalLinkPolicy: parsedExternalBridgeURL (stray %, valid %XX, app schemes, Unicode, rejections)
+        let trimmedURL = ExternalLinkPolicy.parsedExternalBridgeURL(from: "  https://example.com/ok  ")
+        precondition(trimmedURL?.absoluteString == "https://example.com/ok")
+
+        let strayPercent = ExternalLinkPolicy.parsedExternalBridgeURL(from: "https://example.com/sale/50%off")
+        precondition(strayPercent?.absoluteString == "https://example.com/sale/50%25off")
+
+        let mixedPercent = ExternalLinkPolicy.parsedExternalBridgeURL(from: "https://example.com/q?a=100%working&b=hello%20world")
+        precondition(mixedPercent?.absoluteString == "https://example.com/q?a=100%25working&b=hello%20world")
+
+        let trailingPercent = ExternalLinkPolicy.parsedExternalBridgeURL(from: "https://example.com/trailing%")
+        precondition(trailingPercent?.absoluteString == "https://example.com/trailing%25")
+
+        let shortHexPercent = ExternalLinkPolicy.parsedExternalBridgeURL(from: "https://example.com/trailing%a")
+        precondition(shortHexPercent?.absoluteString == "https://example.com/trailing%25a")
+
+        let doublePercent = ExternalLinkPolicy.parsedExternalBridgeURL(from: "https://example.com/%%20")
+        precondition(doublePercent?.absoluteString == "https://example.com/%25%20")
+
+        let unicodeSpaceURL = ExternalLinkPolicy.parsedExternalBridgeURL(from: "https://example.com/path with spaces/Việt Nam")
+        precondition(unicodeSpaceURL != nil && ExternalLinkPolicy.validatedExternalWebURL(unicodeSpaceURL!) != nil)
+        precondition(unicodeSpaceURL?.absoluteString == "https://example.com/path%20with%20spaces/Vi%E1%BB%87t%20Nam")
+
+        let spacedTel = ExternalLinkPolicy.parsedExternalBridgeURL(from: "tel:+1 (555) 123-4567")
+        precondition(spacedTel?.absoluteString == "tel:+1%20(555)%20123-4567")
+        precondition(spacedTel.flatMap(ExternalLinkPolicy.safeExternalAppURL) != nil)
+
+        let spacedMailto = ExternalLinkPolicy.parsedExternalBridgeURL(from: "mailto:user@example.com?subject=Meeting Notes&body=50% done")
+        precondition(spacedMailto?.absoluteString == "mailto:user@example.com?subject=Meeting%20Notes&body=50%25%20done")
+        precondition(spacedMailto.flatMap(ExternalLinkPolicy.safeExternalAppURL) != nil)
+
+        let spacedSMS = ExternalLinkPolicy.parsedExternalBridgeURL(from: "sms:+1 (555) 123-4567")
+        precondition(spacedSMS?.absoluteString == "sms:+1%20(555)%20123-4567")
+        precondition(spacedSMS.flatMap(ExternalLinkPolicy.safeExternalAppURL) != nil)
+
+        let hostFaceTime = ExternalLinkPolicy.parsedExternalBridgeURL(from: "facetime://apple.com")
+        precondition(hostFaceTime.flatMap(ExternalLinkPolicy.safeExternalAppURL) != nil)
+
+        let spacedFaceTimeAudio = ExternalLinkPolicy.parsedExternalBridgeURL(from: "facetime-audio:+1 (555) 123-4567")
+        precondition(spacedFaceTimeAudio?.absoluteString == "facetime-audio:+1%20(555)%20123-4567")
+        precondition(spacedFaceTimeAudio.flatMap(ExternalLinkPolicy.safeExternalAppURL) != nil)
+
+        let ipv6URL = ExternalLinkPolicy.parsedExternalBridgeURL(from: "http://[::1]:8080/health")
+        precondition(ipv6URL?.absoluteString == "http://[::1]:8080/health")
+
+        precondition(ExternalLinkPolicy.parsedExternalBridgeURL(from: "") == nil)
+        precondition(ExternalLinkPolicy.parsedExternalBridgeURL(from: "   ") == nil)
+        precondition(ExternalLinkPolicy.parsedExternalBridgeURL(from: "javascript:alert(1)") == nil)
+        precondition(ExternalLinkPolicy.parsedExternalBridgeURL(from: "javascript:alert(1) // x") == nil)
+        precondition(ExternalLinkPolicy.parsedExternalBridgeURL(from: "data:text/html,<script>alert(1)</script>") == nil)
+        precondition(ExternalLinkPolicy.parsedExternalBridgeURL(from: "file:///etc/passwd") == nil)
+        precondition(ExternalLinkPolicy.parsedExternalBridgeURL(from: "https://example.com/a\nb") == nil)
+        precondition(ExternalLinkPolicy.parsedExternalBridgeURL(from: "https://example.com/a\rb") == nil)
+        precondition(ExternalLinkPolicy.parsedExternalBridgeURL(from: "https://example.com/a\0b") == nil)
+        precondition(ExternalLinkPolicy.parsedExternalBridgeURL(from: "https://example.com/" + String(repeating: "a", count: 16_400)) == nil)
+        precondition(ExternalLinkPolicy.parsedExternalBridgeURL(from: "https://example.com/" + String(repeating: " ", count: 6_000)) == nil)
+
+        // ExternalLinkPolicy: directDownloadURL
+        precondition(ExternalLinkPolicy.directDownloadURL(URL(string: "https://example.com/report.pdf")!))
+        precondition(ExternalLinkPolicy.directDownloadURL(URL(string: "https://example.com/archive.ZIP")!))
+        precondition(ExternalLinkPolicy.directDownloadURL(URL(string: "https://github.com/org/repo/releases/download/v1.0/app.bin")!))
+        precondition(ExternalLinkPolicy.directDownloadURL(URL(string: "https://github.com/org/repo/releases/latest/download/app")!))
+        precondition(!ExternalLinkPolicy.directDownloadURL(URL(string: "https://github.com/org/repo/blob/main/report.pdf")!))
+        precondition(ExternalLinkPolicy.directDownloadURL(URL(string: "https://objects.githubusercontent.com/some/path")!))
+        precondition(ExternalLinkPolicy.directDownloadURL(URL(string: "https://release-assets.githubusercontent.com/some/path")!))
+        precondition(ExternalLinkPolicy.directDownloadURL(URL(string: "https://codeload.github.com/org/repo/zip/main")!))
+        precondition(ExternalLinkPolicy.directDownloadURL(URL(string: "https://chatgpt.com/backend-api/files/file-123/download")!))
+        precondition(ExternalLinkPolicy.directDownloadURL(URL(string: "https://chatgpt.com/backend-api/estuary/content?id=1")!))
+        precondition(ExternalLinkPolicy.directDownloadURL(URL(string: "https://example.com/export?rscd=attachment%3B%20filename%3Dreport.txt")!))
+        precondition(ExternalLinkPolicy.directDownloadURL(URL(string: "https://example.com/export?Response-Content-Disposition=ATTACHMENT")!))
+        precondition(!ExternalLinkPolicy.directDownloadURL(URL(string: "https://example.com/export?rscd=inline")!))
+        precondition(!ExternalLinkPolicy.directDownloadURL(URL(string: "https://user:pass@example.com/report.pdf")!))
+        precondition(!ExternalLinkPolicy.directDownloadURL(URL(string: "ftp://example.com/report.pdf")!))
+
+        // ExternalLinkPolicy: shouldOpenSubframeLinkExternally
+        let widgetHTTPS = URL(string: "https://widget.example.com/embed")!
+        precondition(ExternalLinkPolicy.shouldOpenSubframeLinkExternally(
+            URL(string: "mailto:help@example.com")!, sourceURL: URL(string: "https://chatgpt.com/c/1")!, isOAuth: false))
+        precondition(ExternalLinkPolicy.shouldOpenSubframeLinkExternally(
+            URL(string: "tel:+15551234567")!, sourceURL: widgetHTTPS, isOAuth: false))
+        precondition(!ExternalLinkPolicy.shouldOpenSubframeLinkExternally(
+            URL(string: "facetime://user@apple.com")!, sourceURL: widgetHTTPS, isOAuth: false))
+        precondition(!ExternalLinkPolicy.shouldOpenSubframeLinkExternally(
+            URL(string: "javascript:alert(1)")!, sourceURL: widgetHTTPS, isOAuth: false))
+        precondition(!ExternalLinkPolicy.shouldOpenSubframeLinkExternally(
+            URL(string: "https://chatgpt.com/c/2")!, sourceURL: widgetHTTPS, isOAuth: false))
+        precondition(!ExternalLinkPolicy.shouldOpenSubframeLinkExternally(
+            URL(string: "https://accounts.google.com/o/oauth2/v2/auth")!, sourceURL: widgetHTTPS, isOAuth: true))
+        precondition(!ExternalLinkPolicy.shouldOpenSubframeLinkExternally(
+            URL(string: "https://widget.example.com/next")!, sourceURL: widgetHTTPS, isOAuth: false))
+        precondition(!ExternalLinkPolicy.shouldOpenSubframeLinkExternally(
+            URL(string: "https://widget.example.com:443/next")!, sourceURL: widgetHTTPS, isOAuth: false))
+        precondition(ExternalLinkPolicy.shouldOpenSubframeLinkExternally(
+            URL(string: "https://widget.example.com:8443/next")!, sourceURL: widgetHTTPS, isOAuth: false))
+        precondition(ExternalLinkPolicy.shouldOpenSubframeLinkExternally(
+            URL(string: "http://widget.example.com/next")!, sourceURL: widgetHTTPS, isOAuth: false))
+        precondition(ExternalLinkPolicy.shouldOpenSubframeLinkExternally(
+            URL(string: "https://other.example.com/article")!, sourceURL: widgetHTTPS, isOAuth: false))
+        precondition(ExternalLinkPolicy.shouldOpenSubframeLinkExternally(
+            URL(string: "https://other.example.com/article")!, sourceURL: URL(string: "about:blank")!, isOAuth: false))
+        precondition(ExternalLinkPolicy.shouldOpenSubframeLinkExternally(
+            URL(string: "https://other.example.com/article")!, sourceURL: URL(string: "about:srcdoc")!, isOAuth: false))
+        precondition(ExternalLinkPolicy.shouldOpenSubframeLinkExternally(
+            URL(string: "https://other.example.com/article")!, sourceURL: nil, isOAuth: false))
+        precondition(!ExternalLinkPolicy.shouldOpenSubframeLinkExternally(
+            URL(string: "https://user:pass@other.example.com/article")!, sourceURL: widgetHTTPS, isOAuth: false))
+
+        print("Conversation route, legacy migration, bounded offsets, ExternalLinkPolicy and restart: PASS")
     }
 }
